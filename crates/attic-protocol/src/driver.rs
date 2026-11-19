@@ -1039,6 +1039,13 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
 
         self.last_go = Some(limits.clone());
 
+        if self.pos.opponent_in_check() {
+            self.info_string(
+                "invalid position: side to move is already attacking the opposing king",
+            )?;
+            return self.bestmove("resign");
+        }
+
         // Stochastic_Ponder ponders one move earlier than the retained
         // position; `ponderMode` stays set.
         self.stochastic_ponder_rewound = limits.ponder
@@ -2852,6 +2859,22 @@ mod tests {
         driver.run().expect("driver run");
         let bytes = output.lock().expect("output lock").clone();
         String::from_utf8(bytes).expect("utf-8")
+    }
+
+    #[test]
+    fn go_rejects_a_position_with_the_opposing_king_in_check() {
+        for sfen in [
+            "4k4/9/4R4/9/9/9/9/9/4K4 b - 1",
+            "4k4/9/9/9/9/9/4r4/9/4K4 w - 1",
+            "9/9/9/9/4k4/4K4/9/9/9 b - 1",
+        ] {
+            let output = run_with(&format!("position sfen {sfen}\ngo nodes 100\nquit\n"));
+            assert_eq!(
+                output,
+                "info string invalid position: side to move is already attacking the opposing king\n\
+                 bestmove resign\n",
+            );
+        }
     }
 
     /// A fixed `PvInfo`, so the emitted line is byte-comparable.
