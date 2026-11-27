@@ -124,6 +124,15 @@ pub struct Accumulator {
     /// a sum kept across many crossings is summed from nothing again once it passes [`LINEAGE_LIMIT`].
     #[cfg(feature = "sym_token")]
     lineage: [u32; Color::COUNT],
+    /// `ATTIC_SYNN_HALFPP=3` only: the black frame's `active` in two lists by owner, as the offsets the split
+    /// kernel reads at (`halfpp::Split`). `None` when the net is not read so.
+    #[cfg(all(
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    ))]
+    split: Option<super::halfpp::Split>,
 }
 
 /// The most touches a pair sum taken from [`FinnyCache`] may carry: past it, the frame is summed from nothing.
@@ -166,6 +175,13 @@ impl Accumulator {
             folded: [false; Color::COUNT],
             #[cfg(feature = "sym_token")]
             lineage: [0; Color::COUNT],
+            #[cfg(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            ))]
+            split: None,
         }
     }
 
@@ -201,6 +217,28 @@ impl Accumulator {
         {
             let black = std::mem::take(&mut self.active[Color::Black.index()]);
             let folded = pair_folds(self.folded);
+            #[cfg(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            ))]
+            {
+                self.split = None;
+                if let Some(table) = net.pair.half().and_then(|half| half.as_split()) {
+                    let mut split = super::halfpp::Split::new();
+                    for &token in &black {
+                        let totals = table.totals(token, &split, folded, [true, true]);
+                        for (frame, sum) in self.pair.iter_mut().enumerate() {
+                            super::pair::add_frame(sum, &totals, frame, 1.0);
+                        }
+                        split.push(token);
+                    }
+                    self.split = Some(split);
+                    self.active[Color::Black.index()] = black;
+                    return;
+                }
+            }
             for (at, &token) in black.iter().enumerate() {
                 let others = &black[..at];
                 if HM {
@@ -278,6 +316,18 @@ impl Accumulator {
     #[cfg(all(test, feature = "sym_token"))]
     pub(super) fn tokens(&self, color: Color) -> &[FeatureIndex] {
         &self.active[color.index()]
+    }
+
+    /// The lists by owner of a split accumulator (`ATTIC_SYNN_HALFPP=3`).
+    #[cfg(all(
+        test,
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    ))]
+    pub(super) fn split_for_test(&self) -> super::halfpp::Split {
+        self.split.expect("a split accumulator")
     }
 }
 
@@ -540,12 +590,54 @@ impl Accumulator {
         };
         let (black, white) = (halves[0], halves[1]);
         let (b, w) = (Color::Black.index(), Color::White.index());
+        // A split accumulator's lists index the split tables; checked once here, not at each touch.
+        #[cfg(all(
+            feature = "sym_hm",
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ))]
+        let table = dst.split.is_some().then(|| split_table(net));
         for (&token, &other) in black.removed().iter().zip(white.removed()) {
             for (i, token) in [(b, token), (w, other)] {
                 let at = position_of(&dst.active[i], token)
                     .expect("a removed token was not in the accumulator it is removed from");
                 dst.active[i].swap_remove(at);
             }
+            #[cfg(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            ))]
+            if let (Some(split), Some(table)) = (dst.split.as_mut(), table) {
+                split.remove(token);
+                touch_split(
+                    &mut dst.pair,
+                    table,
+                    token,
+                    split,
+                    -1.0,
+                    pair_fold,
+                    pair_keep,
+                );
+            } else {
+                touch_pairs_hm(
+                    &mut dst.pair,
+                    net,
+                    token,
+                    &dst.active[b],
+                    -1.0,
+                    pair_fold,
+                    pair_keep,
+                );
+            }
+            #[cfg(not(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            )))]
             touch_pairs_hm(
                 &mut dst.pair,
                 net,
@@ -568,6 +660,40 @@ impl Accumulator {
             }
         }
         for (&token, &other) in black.added().iter().zip(white.added()) {
+            #[cfg(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            ))]
+            if let (Some(split), Some(table)) = (dst.split.as_mut(), table) {
+                touch_split(
+                    &mut dst.pair,
+                    table,
+                    token,
+                    split,
+                    1.0,
+                    pair_fold,
+                    pair_keep,
+                );
+                split.push(token);
+            } else {
+                touch_pairs_hm(
+                    &mut dst.pair,
+                    net,
+                    token,
+                    &dst.active[b],
+                    1.0,
+                    pair_fold,
+                    pair_keep,
+                );
+            }
+            #[cfg(not(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            )))]
             touch_pairs_hm(
                 &mut dst.pair,
                 net,
@@ -682,7 +808,45 @@ impl Accumulator {
             }
         }
 
+        // A split table is read through lists by owner, kept beside `list` as a derive keeps them.
+        #[cfg(all(
+            feature = "sym_hm",
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ))]
+        let split_net = net.pair.half().is_some_and(|half| half.is_split());
+        #[cfg(not(all(
+            feature = "sym_hm",
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        )))]
+        let split_net = false;
         let (list, lineage) = match changes {
+            Some((entry, went, came, lineage)) if split_net => {
+                sums[i].copy_from_slice(&entry.pair);
+                Self::split_moves(
+                    net,
+                    &mut sums,
+                    entry.tokens,
+                    &went,
+                    &came,
+                    folded,
+                    update,
+                    lineage,
+                )
+            }
+            None if split_net => Self::split_moves(
+                net,
+                &mut sums,
+                TokenList::new(),
+                &TokenList::new(),
+                now,
+                folded,
+                update,
+                0,
+            ),
             Some((entry, went, came, lineage)) => {
                 sums[i].copy_from_slice(&entry.pair);
                 let mut list = entry.tokens;
@@ -713,6 +877,14 @@ impl Accumulator {
                 (list, 0)
             }
         };
+        #[cfg(test)]
+        if split_net {
+            if lineage == 0 {
+                cache.from_nothing += 1;
+            } else {
+                cache.from_entry += 1;
+            }
+        }
         FoldEntry {
             tokens: list,
             pair: sums[i]
@@ -721,6 +893,64 @@ impl Accumulator {
                 .expect("a pair sum is PAIR long"),
             lineage,
         }
+    }
+
+    /// [`Self::pair_from`]'s moves for a split table: `list` taken to `list − went + came` with lists by owner
+    /// beside it, each token's pairs out before it leaves and in before it joins.
+    #[cfg(all(
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn split_moves(
+        net: &SymNetwork,
+        sums: &mut [Vec<PairSum>; Color::COUNT],
+        mut list: TokenList,
+        went: &TokenList,
+        came: &TokenList,
+        folded: [bool; Color::COUNT],
+        update: [bool; Color::COUNT],
+        lineage: u32,
+    ) -> (TokenList, u32) {
+        // A fold entry for the board as it is: its sum is the frame's, and there is nothing to touch.
+        if went.len() == 0 && came.len() == 0 {
+            return (list, lineage);
+        }
+        let table = split_table(net);
+        let mut split = super::halfpp::Split::from_tokens(list.as_slice());
+        for &t in went.as_slice() {
+            list.remove(t);
+            split.remove(t);
+            touch_split(sums, table, t, &split, -1.0, folded, update);
+        }
+        for &t in came.as_slice() {
+            touch_split(sums, table, t, &split, 1.0, folded, update);
+            list.push(t);
+            split.push(t);
+        }
+        (list, lineage)
+    }
+
+    #[cfg(not(all(
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    )))]
+    #[allow(clippy::too_many_arguments)]
+    fn split_moves(
+        _net: &SymNetwork,
+        _sums: &mut [Vec<PairSum>; Color::COUNT],
+        _list: TokenList,
+        _went: &TokenList,
+        _came: &TokenList,
+        _folded: [bool; Color::COUNT],
+        _update: [bool; Color::COUNT],
+        _lineage: u32,
+    ) -> (TokenList, u32) {
+        unreachable!("a split table is read only by an hm build with AVX2")
     }
 
     /// Frame `i`'s pair, moment and field sums and its tokens, copied from `src`'s.
@@ -745,6 +975,17 @@ impl Accumulator {
         }
         self.active[i].clone_from(&src.active[i]);
         self.lineage[i] = src.lineage[i];
+        #[cfg(all(
+            feature = "sym_hm",
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ))]
+        // The lists are copied only where there are lists: a full table's accumulator has none, and copying
+        // the 162 bytes of an empty one on every derive cost it about 1% of its nodes per second.
+        if i == Color::Black.index() && (src.split.is_some() || self.split.is_some()) {
+            self.split = src.split;
+        }
     }
 
     /// The pair, moment and field sums and the sets of tokens of both halves,
@@ -780,6 +1021,51 @@ impl Accumulator {
                 touch_field(&mut self.field[i], net, token, 1.0);
                 self.active[i].push(token);
             }
+        }
+    }
+}
+
+/// `net`'s pair table as a split accumulator reads it.
+///
+/// # Panics
+/// Panics if the table was not built for `HalfMode::Split`: the accumulator's lists would index it past its
+/// end. Checked in release as in debug.
+#[cfg(all(
+    feature = "sym_hm",
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    target_feature = "f16c"
+))]
+#[inline]
+fn split_table(net: &SymNetwork) -> super::halfpp::SplitTable<'_> {
+    net.pair
+        .half()
+        .and_then(|half| half.as_split())
+        .expect("a split accumulator touched a pair table that is not split")
+}
+
+/// A touch of `token`'s pairs through the accumulator's lists by owner (`halfpp::Split`), into the frames
+/// `update` names: what `touch_pairs_hm` does, with the others already sorted and turned to offsets.
+#[cfg(all(
+    feature = "sym_hm",
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    target_feature = "f16c"
+))]
+#[inline]
+fn touch_split(
+    sums: &mut [Vec<PairSum>; Color::COUNT],
+    table: super::halfpp::SplitTable<'_>,
+    token: FeatureIndex,
+    split: &super::halfpp::Split,
+    sign: PairSum,
+    folded: [bool; Color::COUNT],
+    update: [bool; Color::COUNT],
+) {
+    let totals = table.totals(token, split, folded, update);
+    for (frame, sum) in sums.iter_mut().enumerate() {
+        if update[frame] {
+            super::pair::add_frame(sum, &totals, frame, sign);
         }
     }
 }

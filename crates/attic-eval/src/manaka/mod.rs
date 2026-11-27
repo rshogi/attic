@@ -125,6 +125,13 @@ pub use cache::FinnyCache;
 use forward::value_from_sums;
 pub use loader::{load_network, load_network_with_warnings};
 pub use pair_table::{PairPrecision, PairTable};
+#[cfg(all(
+    feature = "sym_hm",
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    target_feature = "f16c"
+))]
+mod halfpp;
 pub use qdense::QuantW1;
 pub use qdense_i8::QuantW1I8;
 pub use shape::{
