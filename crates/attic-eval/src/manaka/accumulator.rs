@@ -115,7 +115,8 @@ pub struct Accumulator {
     /// The tokens present in each half, which a table over pairs of tokens is
     /// read against. The KP and HalfKP shapes have no such table and keep no
     /// list: the delta names what changes, and a half that is rebuilt is
-    /// rebuilt from the position.
+    /// rebuilt from the position. Empty in a split accumulator, whose lists by
+    /// owner hold the same tokens (`split`).
     #[cfg(feature = "sym_token")]
     active: [Vec<FeatureIndex>; Color::COUNT],
     /// Whether each frame is read mirrored (`hm`): its own king is on the sixth to ninth file. The sums above
@@ -130,8 +131,9 @@ pub struct Accumulator {
     /// a sum kept across many crossings is summed from nothing again once it passes [`LINEAGE_LIMIT`].
     #[cfg(feature = "sym_token")]
     lineage: [u32; Color::COUNT],
-    /// `ATTIC_SYNN_HALFPP=3` only: the black frame's `active` in two lists by owner, as the offsets the split
-    /// kernel reads at (`halfpp::Split`). `None` when the net is not read so.
+    /// `ATTIC_SYNN_HALFPP=3` only: the black frame's tokens in two lists by owner, as the offsets the split
+    /// kernel reads at (`halfpp::Split`), kept in place of `active`: a derive moves one list where it would
+    /// move three, and a crossing reads the board from them. `None` when the net is not read so.
     #[cfg(all(
         feature = "sym_hm",
         target_arch = "x86_64",
@@ -234,14 +236,15 @@ impl Accumulator {
                 if let Some(table) = net.pair.half().and_then(|half| half.as_split()) {
                     let mut split = super::halfpp::Split::new();
                     for &token in &black {
-                        let totals = table.totals(token, &split, folded, [true, true]);
-                        for (frame, sum) in self.pair.iter_mut().enumerate() {
-                            super::pair::add_frame(sum, &totals, frame, 1.0);
-                        }
+                        table.touch(&mut self.pair, token, &split, 1.0, folded, [true, true]);
                         split.push(token);
                     }
                     self.split = Some(split);
+                    // The lists hold the tokens, and a split accumulator keeps no `active` beside them.
+                    let mut black = black;
+                    black.clear();
                     self.active[Color::Black.index()] = black;
+                    self.active[Color::White.index()].clear();
                     return;
                 }
             }
@@ -318,7 +321,7 @@ impl Accumulator {
         self.folded
     }
 
-    /// The tokens present in one perspective, in no particular order.
+    /// The tokens present in one perspective, in no particular order; none for a split accumulator.
     #[cfg(all(test, feature = "sym_token"))]
     pub(super) fn tokens(&self, color: Color) -> &[FeatureIndex] {
         &self.active[color.index()]

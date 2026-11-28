@@ -3,9 +3,10 @@
 
 use std::arch::x86_64::*;
 
-use crate::tokens::{FeatureIndex, MAX_ACTIVE_FEATURES};
+use crate::tokens::{FeatureIndex, MAX_ACTIVE_FEATURES, other_frame};
 
-use super::{CHUNK, KW, M_BYTES, OWN, PAIR, ROW, S_AT, S_BYTES};
+use super::super::cache::TokenList;
+use super::{CHUNK, KW, M_BYTES, OWN, PAIR, ROW, S_AT, S_BYTES, first_side_token};
 
 /// Tables built for [`HalfMode::Split`](super::HalfMode::Split), as
 /// [`HalfPairs::as_split`](super::HalfPairs::as_split) gives them: only it makes one, so a
@@ -25,16 +26,84 @@ impl SplitTable<'_> {
         folded: [bool; 2],
         update: [bool; 2],
     ) -> [f32; ROW] {
-        let base = self.0.as_ptr().cast::<u8>();
+        let mut out = [0.0f32; ROW];
         // SAFETY: this module is compiled only for a build that enables AVX2 and F16C; the tables are split
         // ones (only `as_split` makes a `SplitTable`), and every offset a list holds is a block of M or of S
-        // inside them (see `Split`).
+        // inside them (see `Split`). `out` is `ROW` floats, eight to a register; the stores are unaligned.
+        unsafe {
+            let totals = self.registers(token, split, folded, update);
+            for (chunk, total) in out.as_chunks_mut::<8>().0.iter_mut().zip(totals) {
+                _mm256_storeu_ps(chunk.as_mut_ptr(), total);
+            }
+        }
+        out
+    }
+
+    /// [`Self::totals`] times `sign` added to the pair sums of the frames `update` names, from the registers
+    /// the totals are in: what storing them and adding each frame's channels (`pair::add_frame`) gives, to the
+    /// bit, without the store, the reload and the call.
+    #[inline]
+    pub(crate) fn touch(
+        self,
+        sums: &mut [Vec<f64>; 2],
+        token: FeatureIndex,
+        split: &Split,
+        sign: f64,
+        folded: [bool; 2],
+        update: [bool; 2],
+    ) {
+        // SAFETY: as in `totals`; each sum is checked to be `PAIR` long before its four registers are loaded
+        // and stored, unaligned.
+        unsafe {
+            let totals = self.registers(token, split, folded, update);
+            let sign = _mm256_set1_pd(sign);
+            for (frame, sum) in sums.iter_mut().enumerate() {
+                if !update[frame] {
+                    continue;
+                }
+                let sum: &mut [f64; PAIR] = sum
+                    .as_mut_slice()
+                    .try_into()
+                    .expect("a pair sum is PAIR long");
+                let at = sum.as_mut_ptr();
+                for g in 0..2 {
+                    let total = totals[frame * 2 + g];
+                    let halves = [
+                        _mm256_cvtps_pd(_mm256_castps256_ps128(total)),
+                        _mm256_cvtps_pd(_mm256_extractf128_ps::<1>(total)),
+                    ];
+                    for (h, half) in halves.into_iter().enumerate() {
+                        let p = at.add(g * 8 + h * 4);
+                        _mm256_storeu_pd(
+                            p,
+                            _mm256_add_pd(_mm256_loadu_pd(p), _mm256_mul_pd(sign, half)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The totals of [`Self::totals`], eight channels to a register: black's two, then white's.
+    ///
+    /// # Safety
+    /// As [`split_avx2`].
+    #[inline]
+    unsafe fn registers(
+        self,
+        token: FeatureIndex,
+        split: &Split,
+        folded: [bool; 2],
+        update: [bool; 2],
+    ) -> [__m256; 4] {
+        let base = self.0.as_ptr().cast::<u8>();
+        // SAFETY: the caller's.
         unsafe {
             match update {
                 [true, true] => split_avx2::<true, true>(base, token, split, folded),
                 [true, false] => split_avx2::<true, false>(base, token, split, folded),
                 [false, true] => split_avx2::<false, true>(base, token, split, folded),
-                [false, false] => [0.0; ROW],
+                [false, false] => [_mm256_setzero_ps(); 4],
             }
         }
     }
@@ -108,6 +177,19 @@ impl Split {
         self.len[side] -= 1;
     }
 
+    /// The tokens the lists hold, as the black frame numbers them: owner 0's, then owner 1's, each in its
+    /// list's order.
+    pub(in crate::manaka) fn black_tokens(&self) -> TokenList {
+        let mut list = TokenList::new();
+        for side in 0..2 {
+            for &own in self.same(side) {
+                let token = first_side_token(usize::from(own));
+                list.push(if side == 0 { token } else { other_frame(token) });
+            }
+        }
+        list
+    }
+
     /// Owner `side`'s tokens, as their own numbers.
     #[inline]
     pub(crate) fn same(&self, side: usize) -> &[u16] {
@@ -164,7 +246,7 @@ pub(super) unsafe fn find_avx2(
     }
 }
 
-/// [`SplitTable::totals`] for the frames `B` (black) and `W` (white).
+/// [`SplitTable::totals`] for the frames `B` (black) and `W` (white), eight channels to a register.
 ///
 /// # Safety
 /// The running CPU must support AVX2 and F16C, and `base` must be the first block of tables built for
@@ -175,7 +257,7 @@ unsafe fn split_avx2<const B: bool, const W: bool>(
     token: FeatureIndex,
     split: &Split,
     folded: [bool; 2],
-) -> [f32; ROW] {
+) -> [__m256; 4] {
     let kw = KW[token as usize];
     let (own, side) = ((kw & 0xFFFF) as usize, (kw >> 16) as usize);
     let other = 1 - side;
@@ -230,11 +312,7 @@ unsafe fn split_avx2<const B: bool, const W: bool>(
     for &a in last {
         add(&mut even, a);
     }
-    let mut out = [0.0f32; ROW];
-    for ((chunk, e), o) in out.as_chunks_mut::<8>().0.iter_mut().zip(even).zip(odd) {
-        // SAFETY: `chunk` is eight `f32`s long; the store is unaligned.
-        unsafe { _mm256_storeu_ps(chunk.as_mut_ptr(), _mm256_add_ps(e, o)) };
-    }
+    let mut out: [__m256; 4] = std::array::from_fn(|g| _mm256_add_ps(even[g], odd[g]));
     // The pairs of the token's own side, which only its own frame reads.
     if (side == 0 && B) || (side == 1 && W) {
         // SAFETY: inside the tables, as the caller says.
@@ -263,11 +341,7 @@ unsafe fn split_avx2<const B: bool, const W: bool>(
             one(&mut even, a);
         }
         for (g, (e, o)) in even.into_iter().zip(odd).enumerate() {
-            // SAFETY: `side · 16 + g · 8 + 8 <= 32`; the load and the store are unaligned.
-            unsafe {
-                let at = out.as_mut_ptr().add(side * PAIR + g * 8);
-                _mm256_storeu_ps(at, _mm256_add_ps(_mm256_loadu_ps(at), _mm256_add_ps(e, o)));
-            }
+            out[side * 2 + g] = _mm256_add_ps(out[side * 2 + g], _mm256_add_ps(e, o));
         }
     }
     out

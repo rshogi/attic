@@ -38,7 +38,8 @@ impl Accumulator {
     /// not read.
     ///
     /// The set of tokens `active` is the board as each frame numbers it, never reflected; the reflection is
-    /// applied where the rows are read.
+    /// applied where the rows are read. A split accumulator keeps the board in its lists by owner instead, and a
+    /// crossing reads it from them.
     pub(super) fn derive_hm(
         src: &Accumulator,
         dst: &mut Accumulator,
@@ -113,11 +114,28 @@ impl Accumulator {
             target_feature = "f16c"
         ))]
         let table = dst.split.is_some().then(|| split_table(net));
+        // A split accumulator keeps its tokens in the lists and no `active` beside them.
+        #[cfg(all(
+            feature = "sym_hm",
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ))]
+        let lists = table.is_some();
+        #[cfg(not(all(
+            feature = "sym_hm",
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        )))]
+        let lists = false;
         for (&token, &other) in black.removed().iter().zip(white.removed()) {
-            for (i, token) in [(b, token), (w, other)] {
-                let at = position_of(&dst.active[i], token)
-                    .expect("a removed token was not in the accumulator it is removed from");
-                dst.active[i].swap_remove(at);
+            if !lists {
+                for (i, token) in [(b, token), (w, other)] {
+                    let at = position_of(&dst.active[i], token)
+                        .expect("a removed token was not in the accumulator it is removed from");
+                    dst.active[i].swap_remove(at);
+                }
             }
             #[cfg(all(
                 feature = "sym_hm",
@@ -228,7 +246,9 @@ impl Accumulator {
                     touch_moment(&mut dst.moment[i], net, row, 1.0);
                     touch_field(&mut dst.field[i], net, row, 1.0);
                 }
-                dst.active[i].push(token);
+                if !lists {
+                    dst.active[i].push(token);
+                }
             }
         }
 
@@ -239,9 +259,10 @@ impl Accumulator {
         for (i, _) in rebuild.iter().enumerate().filter(|(_, crossed)| **crossed) {
             dst.moment[i].fill(0.0);
             dst.field[i].fill(0.0);
-            let tokens = std::mem::take(&mut dst.active[i]);
-            dst.sum_frame(net, i, &tokens);
-            dst.active[i] = tokens;
+            // The board the frame now reads, in the black frame's numbering and then as the frame numbers it
+            // (`TokenList::black` turns a list either way, `other_frame` being its own inverse).
+            let now = dst.black_tokens(i);
+            dst.sum_frame(net, i, TokenList::black(now.as_slice(), i).as_slice());
             // Its pair sum was moved by the move above, as the unfolded table it is read in is.
             if HM_NOPAIRFOLD {
                 continue;
@@ -249,7 +270,7 @@ impl Accumulator {
 
             // The state the frame leaves, in the fold it leaves, for when its king comes back.
             cache.folds[i][usize::from(src.folded[i])] = Some(FoldEntry {
-                tokens: TokenList::black(&src.active[i], i),
+                tokens: src.black_tokens(i),
                 pair: src.pair[i]
                     .as_slice()
                     .try_into()
@@ -258,13 +279,27 @@ impl Accumulator {
             });
             // The pair sum it enters, read in the black frame's numbering (`touch_pairs_hm` reads the table in
             // it), and the state it now has kept for a sibling that crosses the same way.
-            let now = TokenList::black(&dst.active[i], i);
             let entering = cache.folds[i][usize::from(dst.folded[i])];
             let built = Self::pair_from(net, i, dst.folded, entering.as_ref(), &now, cache);
             dst.pair[i].copy_from_slice(&built.pair);
             dst.lineage[i] = built.lineage;
             cache.folds[i][usize::from(dst.folded[i])] = Some(built);
         }
+    }
+
+    /// Frame `i`'s tokens in the black frame's numbering: from `active`, or from the lists by owner of a split
+    /// accumulator, which keeps no `active`.
+    fn black_tokens(&self, i: usize) -> TokenList {
+        #[cfg(all(
+            feature = "sym_hm",
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ))]
+        if let Some(split) = &self.split {
+            return split.black_tokens();
+        }
+        TokenList::black(&self.active[i], i)
     }
 
     /// Frame `i`'s pair sum over `now` (the black frame's numbering) in the folds `folded`: from `entry`, the
@@ -506,10 +541,5 @@ fn touch_split(
     folded: [bool; Color::COUNT],
     update: [bool; Color::COUNT],
 ) {
-    let totals = table.totals(token, split, folded, update);
-    for (frame, sum) in sums.iter_mut().enumerate() {
-        if update[frame] {
-            super::super::pair::add_frame(sum, &totals, frame, sign);
-        }
-    }
+    table.touch(sums, token, split, sign, folded, update);
 }

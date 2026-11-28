@@ -217,3 +217,34 @@ fn the_list_search_finds_what_position_finds_and_nothing_past_the_length() {
         assert_eq!(got, want, "len {len}, key {key}, {list:?}");
     }
 }
+
+/// The lists turn back into the tokens they were made from, as the black frame numbers them: a split
+/// accumulator, which keeps no other list, reads the board from them when a king crosses the fifth file.
+#[test]
+fn the_lists_give_back_the_tokens_they_hold() {
+    let mut state = 0x853C_49E6_748F_EA9Bu64;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % bound
+    };
+    for count in 0..=MAX_ACTIVE_FEATURES {
+        for _ in 0..50 {
+            let mut tokens: Vec<FeatureIndex> = Vec::new();
+            while tokens.len() < count {
+                let token = next(TOKENS) as FeatureIndex;
+                if !tokens.contains(&token) {
+                    tokens.push(token);
+                }
+            }
+            let mut got = Split::from_tokens(&tokens)
+                .black_tokens()
+                .as_slice()
+                .to_vec();
+            got.sort_unstable();
+            tokens.sort_unstable();
+            assert_eq!(got, tokens, "{count} tokens");
+        }
+    }
+}
