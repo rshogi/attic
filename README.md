@@ -18,6 +18,31 @@ cargo build --release -p attic --no-default-features --features nnue_kp_256x2_32
 - `usi` はオプション一覧を返します。`setoption` で設定し、`isready` で評価関数や定跡を読み込みます。
 - `position` で局面を設定し、`go` で探索します。`bench` で NPS を計測できます。
 
+## ブラウザ / Node.js 向け WebAssembly
+
+`wasm-v*` タグの [GitHub Release](https://github.com/rshogi/attic/releases) に、
+評価構成ごとの npm tarball を公開します。評価ファイルは別途必要です。
+ブラウザでは SharedArrayBuffer を利用するため、COOP `same-origin` と
+COEP `require-corp` を付けた環境で JS と WASM を配信してください。
+
+```sh
+rustup component add rust-src
+rustup target add wasm32-unknown-emscripten
+# Emscripten 7.0.1 を PATH に追加してから実行
+scripts/build-wasm.sh sirius
+scripts/build-wasm.sh hce
+node tests/wasm/smoke.mjs "$PWD/dist/wasm/hce/engine.mjs"
+```
+
+`dist/wasm/<variant>/engine.mjs` の default export でインスタンスを生成し、
+`addMessageListener` と `postMessage` で USI をやり取りします。
+評価ファイルは `FS.writeFile` で仮想ファイルシステムに配置してから
+`isready` を送ります。使用後は `terminate()` で pthread を破棄します。
+バンドラーで配信する場合、WASM は `/wasm` エクスポートから取得して
+`wasmBinary` として渡せます。Vite では使用する
+`@rshogi/attic-wasm-<variant>/engine` を `optimizeDeps.exclude` に追加し、
+開発時も pthread の JS をパッケージから解決できるようにしてください。
+
 ## 対応している評価関数
 
 Cargo feature は、表の種類を小文字にして名前の前に付けます。区切りは `_` です。
