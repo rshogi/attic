@@ -33,7 +33,7 @@ RUSTC_BOOTSTRAP=1 cargo rustc -Z build-std=std,panic_abort --locked --release --
   -C link-arg=-sPROXY_TO_PTHREAD=1 -C link-arg=-sPTHREAD_POOL_SIZE=2 \
   -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sSTACK_SIZE=2097152 \
   -C link-arg=-sFORCE_FILESYSTEM=1 \
-  -C 'link-arg=-sINCOMING_MODULE_JS_API=["wasmBinary","locateFile","mainScriptUrlOrBlob","print","printErr"]' \
+  -C 'link-arg=-sINCOMING_MODULE_JS_API=["wasmBinary","locateFile","mainScriptUrlOrBlob","print","printErr","onRuntimeInitialized","postRun"]' \
   -C 'link-arg=-sEXPORTED_FUNCTIONS=["_main","_attic_command"]' \
   -C 'link-arg=-sEXPORTED_RUNTIME_METHODS=["ccall","FS","PThread"]'
 

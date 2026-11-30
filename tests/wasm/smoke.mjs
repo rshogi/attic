@@ -4,7 +4,11 @@ import { pathToFileURL } from 'node:url';
 
 const [entry, evalFile] = process.argv.slice(2);
 const { default: createAttic } = await import(pathToFileURL(entry));
+const oldExitCode = process.exitCode;
+process.exitCode = 42;
 const engine = await createAttic();
+const engineExitCode = process.exitCode;
+process.exitCode = oldExitCode;
 const received = [];
 let wait;
 engine.addMessageListener(line => {
@@ -29,8 +33,10 @@ function until(predicate, send) {
 }
 
 try {
+  assert.equal(engineExitCode, 42, 'engine must not change the host exit status');
   await until(line => line === 'usiok', () => engine.postMessage('usi'));
   assert(received.some(line => line.startsWith('id name Attic ')));
+  assert(received.includes('option name USI_Hash type spin default 64 min 1 max 1024'));
   if (evalFile) {
     engine.FS.mkdirTree('/eval');
     engine.FS.writeFile('/eval/nn.bin', await readFile(evalFile));
