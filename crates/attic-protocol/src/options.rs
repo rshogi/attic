@@ -146,9 +146,18 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
     let mut decls = vec![
         OptionDecl::Spin {
             name: "USI_Hash",
-            default: 1024,
+            // wasm32's address space also holds the network, book and worker stacks.
+            default: if cfg!(target_os = "emscripten") {
+                64
+            } else {
+                1024
+            },
             min: 1,
-            max: 33_554_432,
+            max: if cfg!(target_os = "emscripten") {
+                1024
+            } else {
+                33_554_432
+            },
         },
         OptionDecl::Spin {
             name: "Threads",

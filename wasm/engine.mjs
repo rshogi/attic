@@ -4,9 +4,18 @@ export default async function createAttic(options = {}) {
   const runtime = new URL('./attic.js', import.meta.url);
   const { default: createModule } = await import(/* @vite-ignore */ runtime.href);
   const listeners = new Set();
+  const node = globalThis.process?.versions?.node ? globalThis.process : undefined;
+  let hostExitCode;
   const module = await createModule({
     ...options,
-    ...(globalThis.process?.versions?.node ? {} : { mainScriptUrlOrBlob: runtime.href }),
+    ...(node
+      ? {
+          // Emscripten treats proxied main startup as a CLI exit. Only restore
+          // the status around that synchronous call, not across module loading.
+          onRuntimeInitialized() { hostExitCode = node.exitCode; },
+          postRun() { node.exitCode = hostExitCode; },
+        }
+      : { mainScriptUrlOrBlob: runtime.href }),
     print(line) {
       options.print?.(line);
       for (const listener of listeners) listener(line);
