@@ -1,0 +1,80 @@
+name: Browser WASM
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/wasm.yaml'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+      - 'crates/**'
+      - 'wasm/**'
+      - 'scripts/build-wasm.sh'
+      - 'tests/wasm/**'
+  push:
+    tags: ['wasm-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(github.event_name == 'pull_request' && '["hce"]' || '["hce","kp256","halfkp256","halfkp768","halfka1024","halfka2304","ka2048","ka4096","sirius"]') }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Install Emscripten and the Rust target
+        run: |
+          git clone --depth 1 --branch 7.0.1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 7.0.1
+          "$RUNNER_TEMP/emsdk/emsdk" activate 7.0.1
+          rustup component add rust-src
+          rustup target add wasm32-unknown-emscripten
+      - name: Build package and run USI smoke test
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          scripts/build-wasm.sh "$VARIANT"
+          if [ "$VARIANT" = hce ]; then
+            node tests/wasm/smoke.mjs "$PWD/dist/wasm/hce/engine.mjs"
+          else
+            mkdir -p dist/packages
+            npm pack "./dist/wasm/$VARIANT" --pack-destination dist/packages
+          fi
+      - if: matrix.variant != 'hce'
+        uses: actions/upload-artifact@v6
+        with:
+          name: wasm-${{ matrix.variant }}
+          path: dist/packages/*.tgz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/wasm-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: wasm-*
+          merge-multiple: true
+          path: packages
+      - name: Publish WASM tarballs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          test "$(find packages -maxdepth 1 -name '*.tgz' | wc -l)" -eq 8
+          gh release create "$TAG" packages/*.tgz --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Attic WASM ${TAG#wasm-v}" \
+            --notes "Browser and Node.js WebAssembly packages. Evaluation files are not included." \
+            --latest=false
