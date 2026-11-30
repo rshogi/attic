@@ -14,9 +14,8 @@ name: Deployment
 #                                      before a tag is cut.
 #
 # What is not here, on purpose:
-#   * WebAssembly (browser and Node). `std::thread::spawn` per `go`, the
-#     file-based `EvalDir` and the mimalloc C dependency do not exist there, so
-#     it needs engine changes and a JS entry point, not a workflow.
+#   * WebAssembly (browser and Node). See the separate Browser WASM workflow
+#     and its wasm-v* tags.
 #   * PGO. `cargo xtask build-pgo` runs the instrumented binary against a
 #     network file, which a release job does not have, and cannot do so for a
 #     cross-compiled target. Release binaries are plain `--release` builds,

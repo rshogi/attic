@@ -13,6 +13,7 @@ path = "tests/parity/perft.rs"
 attic-protocol = { path = "../attic-protocol", default-features = false }
 attic-state = { path = "../attic-state", default-features = false }
 
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
 # Global allocator for the shipped binary only; every library crate stays
 # allocator-agnostic. `secure` is left off: it costs throughput for hardening
 # this engine has no threat model for. The reference build uses the system
