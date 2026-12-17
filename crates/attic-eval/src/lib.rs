@@ -104,6 +104,8 @@ pub use finny::FinnyCache;
 pub use loader::{load_network, load_network_with_dims, load_network_with_warnings};
 #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
 pub use network::SCORE_LIMIT;
+#[cfg(feature = "sfnn_txd")]
+pub use network::evaluate_with_txd_rows;
 #[cfg(not(any(feature = "sym", feature = "hce")))]
 pub use network::{evaluate, evaluate_with, layer_stack_index};
 #[cfg(not(any(feature = "sym", feature = "hce")))]

@@ -39,6 +39,7 @@
 //! the clamp and multiply. The order the rows are added in does not matter: every addition
 //! wraps in `i16`, as `_mm256_add_epi16` does.
 
+use std::mem::MaybeUninit;
 use std::sync::OnceLock;
 
 use attic_state::bitboard::{
@@ -241,8 +242,11 @@ pub fn warm_up() {
 }
 
 /// Both perspectives' active threat rows for a position, Black's in `rows[0]`.
+///
+/// The backing arrays stay uninitialized past `len` so every evaluation does not
+/// zero 3 KiB of stack memory before writing the active indices.
 pub struct ThreatRows {
-    pub rows: [[u32; MAX_PAIRS]; 2],
+    rows: [[MaybeUninit<u32>; MAX_PAIRS]; 2],
     pub len: usize,
 }
 
@@ -251,7 +255,7 @@ impl ThreatRows {
     #[inline]
     pub fn new() -> ThreatRows {
         ThreatRows {
-            rows: [[0; MAX_PAIRS]; 2],
+            rows: [[MaybeUninit::uninit(); MAX_PAIRS]; 2],
             len: 0,
         }
     }
@@ -259,8 +263,39 @@ impl ThreatRows {
     /// `color`'s rows.
     #[inline]
     pub fn of(&self, color: Color) -> &[u32] {
-        &self.rows[color.index()][..self.len]
+        let slice = &self.rows[color.index()][..self.len];
+        // SAFETY: `collect` initializes indices `0..self.len` for both colors
+        // before setting `self.len`.
+        unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u32>(), self.len) }
     }
+}
+
+/// Issue L1 prefetch hints for every cache line of every active threat row in
+/// `rows` (`NNUE_THREAT_EARLY_PF`). Call before materializing a lazy HalfKA
+/// accumulator so threat-table L3/DRAM misses overlap with HalfKA updates.
+#[inline]
+pub fn prefetch_rows(net: &crate::types::NnueNetwork, rows: &ThreatRows) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        let base = net.threat_weights.as_ptr();
+        for color in [Color::Black, Color::White] {
+            for &r in rows.of(color) {
+                debug_assert!((r as usize) < ROWS);
+                // SAFETY: `r < ROWS` and `threat_weights` holds `ROWS * THREAT_WIDTH` bytes.
+                // `_mm_prefetch` is a non-faulting hint.
+                unsafe {
+                    let p = base.add(r as usize * THREAT_WIDTH);
+                    _mm_prefetch(p, _MM_HINT_T0);
+                    _mm_prefetch(p.add(64), _MM_HINT_T0);
+                    _mm_prefetch(p.add(128), _MM_HINT_T0);
+                    _mm_prefetch(p.add(192), _MM_HINT_T0);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (net, rows);
 }
 
 impl Default for ThreatRows {
@@ -296,8 +331,8 @@ pub fn collect(pos: &Position, out: &mut ThreatRows) {
         king_attacks(Color::Black, kings[0]),
         king_attacks(Color::White, kings[1]),
     ];
-    let mut targets_sq = [0u8; MAX_PAIRS];
-    let mut targets_color = [0u8; MAX_PAIRS];
+    let mut targets_sq = [MaybeUninit::<u8>::uninit(); MAX_PAIRS];
+    let mut targets_color = [MaybeUninit::<u8>::uninit(); MAX_PAIRS];
 
     let mut n = 0usize;
     let mut put = |from: Square, to: Square, attacker: Piece, target: Piece| {
@@ -307,13 +342,13 @@ pub fn collect(pos: &Position, out: &mut ThreatRows) {
         let pw = t.pattern[1][a] as usize;
         let (fb, fw) = (frame_b[f] as usize, frame_w[f] as usize);
         let (sb, sw) = (frame_b[s] as usize, frame_w[s] as usize);
-        assert!(n < MAX_PAIRS, "more than {MAX_PAIRS} threat pairs");
-        out.rows[0][n] =
-            t.base[0][a][d] + t.from_offset[pb][fb] + t.attack_order[pb][fb][sb] as u32;
-        out.rows[1][n] =
-            t.base[1][a][d] + t.from_offset[pw][fw] + t.attack_order[pw][fw][sw] as u32;
-        targets_sq[n] = s as u8;
-        targets_color[n] = target.color as u8;
+        debug_assert!(n < MAX_PAIRS, "more than {MAX_PAIRS} threat pairs");
+        out.rows[0][n]
+            .write(t.base[0][a][d] + t.from_offset[pb][fb] + t.attack_order[pb][fb][sb] as u32);
+        out.rows[1][n]
+            .write(t.base[1][a][d] + t.from_offset[pw][fw] + t.attack_order[pw][fw][sw] as u32);
+        targets_sq[n].write(s as u8);
+        targets_color[n].write(target.color as u8);
         n += 1;
     };
 
@@ -340,39 +375,50 @@ pub fn collect(pos: &Position, out: &mut ThreatRows) {
             put(from, to, pawn, target);
         }
 
-        // The other classes one piece at a time: the attacks of each go into the side's
-        // set, and those on an enemy piece of another class are pairs.
-        let mut emit = |pattern: usize, attacks: &dyn Fn(Square) -> Bitboard| {
-            let tg = enemies.and_not(enemy_of(pattern));
-            for from in of(pattern).squares() {
-                let eff = attacks(from);
-                att[c.index()] |= eff;
-                let hit = eff & tg;
-                if hit.is_empty() {
-                    continue;
+        // Inlined per piece class — avoids `&dyn Fn` indirect dispatch on every piece.
+        macro_rules! emit {
+            ($pattern:expr, $atk:expr) => {{
+                let tg = enemies.and_not(enemy_of($pattern));
+                for from in of($pattern).squares() {
+                    let eff = ($atk)(from);
+                    att[c.index()] |= eff;
+                    let hit = eff & tg;
+                    if hit.is_empty() {
+                        continue;
+                    }
+                    let attacker = board.get(from).expect("an attacker square holds a piece");
+                    for to in hit.squares() {
+                        let target = board.get(to).expect("a target square holds a piece");
+                        put(from, to, attacker, target);
+                    }
                 }
-                let attacker = board.get(from).expect("an attacker square holds a piece");
-                for to in hit.squares() {
-                    let target = board.get(to).expect("a target square holds a piece");
-                    put(from, to, attacker, target);
-                }
-            }
-        };
-        emit(pat::LANCE, &|f| lance_attacks(c, f, occ));
-        emit(pat::KNIGHT, &|f| knight_attacks(c, f));
-        emit(pat::SILVER, &|f| silver_attacks(c, f));
-        emit(pat::GOLD, &|f| gold_attacks(c, f));
-        emit(pat::BISHOP, &|f| bishop_attacks(f, occ));
-        emit(pat::ROOK, &|f| rook_attacks(f, occ));
-        emit(pat::HORSE, &|f| horse_attacks(f, occ));
-        emit(pat::DRAGON, &|f| dragon_attacks(f, occ));
+            }};
+        }
+        emit!(pat::LANCE, |f| lance_attacks(c, f, occ));
+        emit!(pat::KNIGHT, |f| knight_attacks(c, f));
+        emit!(pat::SILVER, |f| silver_attacks(c, f));
+        emit!(pat::GOLD, |f| gold_attacks(c, f));
+        emit!(pat::BISHOP, |f| bishop_attacks(f, occ));
+        emit!(pat::ROOK, |f| rook_attacks(f, occ));
+        emit!(pat::HORSE, |f| horse_attacks(f, occ));
+        emit!(pat::DRAGON, |f| dragon_attacks(f, occ));
     }
 
     for k in 0..n {
-        let sq = Square::from_index(targets_sq[k]).expect("a square index");
-        if att[targets_color[k] as usize].test(sq) {
-            out.rows[0][k] += BASE_ROWS as u32;
-            out.rows[1][k] += BASE_ROWS as u32;
+        // SAFETY: indices `0..n` were written by `put` above.
+        let (sq_idx, tcolor) = unsafe {
+            (
+                targets_sq[k].assume_init(),
+                targets_color[k].assume_init() as usize,
+            )
+        };
+        let sq = Square::from_index(sq_idx).expect("a square index");
+        if att[tcolor].test(sq) {
+            // SAFETY: `0..n` were written by `put` above.
+            unsafe {
+                *out.rows[0][k].assume_init_mut() += BASE_ROWS as u32;
+                *out.rows[1][k].assume_init_mut() += BASE_ROWS as u32;
+            }
         }
     }
     out.len = n;

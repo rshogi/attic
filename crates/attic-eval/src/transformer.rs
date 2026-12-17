@@ -322,6 +322,45 @@ impl Accumulator {
         }
     }
 
+    /// Incremental-only derive for lazy accumulator materialization when both
+    /// halves have deltas (`delta.is_both_incremental()`) and no threat list
+    /// lives inside the accumulator.
+    #[cfg(not(feature = "sfnn_threat"))]
+    #[inline]
+    pub fn derive_incremental(
+        src: &Accumulator,
+        dst: &mut Accumulator,
+        net: &NnueNetwork,
+        delta: &MoveDelta,
+    ) {
+        for color in [Color::Black, Color::White] {
+            let i = color.index();
+            let pd = delta
+                .half(color)
+                .expect("derive_incremental requires incremental halves");
+            transformer_kernel::derive_features(
+                &mut dst.perspectives[i],
+                &src.perspectives[i],
+                &net.ft_weights,
+                pd.added(),
+                pd.removed(),
+            );
+        }
+    }
+
+    /// Placeholder for `sfnn_threat` (never called because threat accumulators
+    /// update eagerly against `post_pos`).
+    #[cfg(feature = "sfnn_threat")]
+    #[inline]
+    pub fn derive_incremental(
+        _src: &Accumulator,
+        _dst: &mut Accumulator,
+        _net: &NnueNetwork,
+        _delta: &MoveDelta,
+    ) {
+        unreachable!("sfnn_threat updates eagerly in push_accumulator");
+    }
+
     /// Pack the accumulator into `out`, the byte input buffer for L1, as the
     /// module head describes.
     #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
@@ -347,10 +386,23 @@ impl Accumulator {
         pos: &attic_state::Position,
         out: &mut [u8; FT_OUTPUT_DIMS],
     ) {
-        const HALF: usize = HIDDEN_SIZE / 2;
         let mut rows = crate::threat_txd::ThreatRows::new();
         crate::threat_txd::collect(pos, &mut rows);
-        let stm = pos.side_to_move();
+        self.output_transform_txd_with_rows(net, pos.side_to_move(), &rows, out);
+    }
+
+    /// [`Self::output_transform_txd`] using pre-collected (and early-prefetched)
+    /// threat rows.
+    #[cfg(feature = "sfnn_txd")]
+    #[inline]
+    pub fn output_transform_txd_with_rows(
+        &self,
+        net: &NnueNetwork,
+        stm: Color,
+        rows: &crate::threat_txd::ThreatRows,
+        out: &mut [u8; FT_OUTPUT_DIMS],
+    ) {
+        const HALF: usize = HIDDEN_SIZE / 2;
         for (color, dst) in [(stm, 0), (stm.flip(), HALF)] {
             post_ft_kernel::ewm_one_perspective_txd(
                 &self.perspectives[color.index()],
