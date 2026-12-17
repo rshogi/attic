@@ -212,7 +212,10 @@ pub unsafe fn ewm_one_perspective_txd(half: &[i16], weights: &[i8], rows: &[u32]
         if k < rows.len() {
             let ra = w.add(rows[k] as usize * THREAT_WIDTH);
             for h in 0..2 {
-                for (j, slot) in (if h == 0 { &mut t0 } else { &mut t1 }).iter_mut().enumerate() {
+                for (j, slot) in (if h == 0 { &mut t0 } else { &mut t1 })
+                    .iter_mut()
+                    .enumerate()
+                {
                     let v = _mm256_cvtepi8_epi16(_mm_loadu_si128(
                         ra.add(h * HALF_WIDTH + j * I16_LANES).cast::<__m128i>(),
                     ));
@@ -884,7 +887,9 @@ mod tests {
             })
             .collect();
         for count in [0usize, 1, 2, 3, 7, 30, 31, 64, 200] {
-            let rows: Vec<u32> = (0..count).map(|_| (rnd() as usize % n_rows) as u32).collect();
+            let rows: Vec<u32> = (0..count)
+                .map(|_| (rnd() as usize % n_rows) as u32)
+                .collect();
             for seed in [0i16, 3, 91] {
                 let half = seeded_half(seed);
                 let mut want = vec![0u8; EWM_HALF];

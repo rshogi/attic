@@ -150,7 +150,7 @@ impl Tables {
         // Classes 0..=4 are directional: a second pattern for the ones moving toward rank nine.
         let mut from_offset = [[0u32; 81]; NUM_PATTERNS];
         let mut attack_order = Box::new([[[u8::MAX; 81]; 81]; NUM_PATTERNS]);
-        for class in 0..9 {
+        for (class, &per_class) in ATTACKS_PER_CLASS.iter().enumerate() {
             for toward_nine in [false, true] {
                 if toward_nine && class > 4 {
                     continue;
@@ -165,7 +165,7 @@ impl Tables {
                     }
                     offset += targets.len() as u32;
                 }
-                assert_eq!(offset, ATTACKS_PER_CLASS[class], "pattern {pattern}");
+                assert_eq!(offset, per_class, "pattern {pattern}");
             }
         }
 
@@ -197,14 +197,14 @@ impl Tables {
                 }
                 let a_side = usize::from(attacker.color != persp);
                 pattern[p][a] = if a_side == 1 && ac <= 4 { 9 + ac } else { ac };
-                for t in 0..Piece::CODES {
+                for (t, slot) in base[p][a].iter_mut().enumerate() {
                     let target = Piece::from_code(t);
                     let dc = class_of(target);
                     if dc == u8::MAX {
                         continue;
                     }
                     let d_side = usize::from(target.color != persp);
-                    base[p][a][t] = pair_base[a_side][ac as usize][d_side][dc as usize];
+                    *slot = pair_base[a_side][ac as usize][d_side][dc as usize];
                 }
             }
         }
@@ -406,7 +406,11 @@ pub fn collect_reference(pos: &Position) -> [Vec<u32>; 2] {
     let mut out = [Vec::new(), Vec::new()];
     for (p, persp) in [Color::Black, Color::White].into_iter().enumerate() {
         let king = pos.king_square(persp).expect("king");
-        let kn = if p == 0 { king.index() } else { 80 - king.index() } as usize;
+        let kn = if p == 0 {
+            king.index()
+        } else {
+            80 - king.index()
+        } as usize;
         let mirrored = usize::from(kn / 9 >= 5);
         for from in occ.squares() {
             let attacker = board.get(from).expect("occupied");
@@ -530,7 +534,10 @@ mod tests {
         assert_eq!(b.len(), 1);
         assert_eq!(w.len(), 1);
         let pos = parse_sfen("4k4/9/9/9/4p4/4P4/9/9/4K4 b - 1").unwrap();
-        assert!(fast(&pos)[0].is_empty(), "a pawn on a pawn is the same class");
+        assert!(
+            fast(&pos)[0].is_empty(),
+            "a pawn on a pawn is the same class"
+        );
     }
 
     #[test]

@@ -400,9 +400,11 @@ impl Default for Accumulator {
     }
 }
 
-/// Whether every update is a rebuild (the `threat_force_refresh` checking build).
+/// Whether every update is a rebuild (the `threat_force_refresh` checking build). Under
+/// Rijin's shape the threat rows are always summed afresh, so what it rebuilds there is the
+/// HalfKA half, which the search otherwise derives move by move.
 const FORCE_REFRESH: bool = cfg!(all(
-    feature = "sfnn_threat",
+    any(feature = "sfnn_threat", feature = "sfnn_txd"),
     feature = "threat_force_refresh"
 ));
 

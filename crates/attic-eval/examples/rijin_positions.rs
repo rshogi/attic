@@ -2,7 +2,10 @@
 //! walk that rotates through move categories (capture, promotion, drop, check, king move,
 //! any), printing the start and every prefix as `sfen ... moves ...`.
 //!
-//!     rijin_positions <plies> <seed> < start-sfens
+//!     rijin_positions <plies> <seed> [quiet] < start-sfens
+//!
+//! With `quiet`, every move is one that makes no progress (no pawn move, no capture, no
+//! drop), so the positions run deep into Rijin's QuietDecay.
 
 use std::io::BufRead;
 
@@ -25,6 +28,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let plies: usize = args.next().expect("plies").parse().unwrap();
     let mut rng = Rng(args.next().expect("seed").parse::<u64>().unwrap() | 1);
+    let quiet_only = args.next().as_deref() == Some("quiet");
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
         let sfen = line.trim().trim_start_matches("sfen ").to_string();
@@ -59,14 +63,38 @@ fn main() {
                     _ => true,
                 })
                 .collect();
-            let pool = if pick.is_empty() { &legal } else { &pick };
+            let quiet: Vec<Move> = legal
+                .iter()
+                .copied()
+                .filter(|&m| {
+                    !m.is_drop()
+                        && board.get(m.to_sq()).is_none()
+                        && board
+                            .get(m.from_sq())
+                            .is_some_and(|p| p.kind != PieceKind::Pawn || p.promoted)
+                })
+                .collect();
+            if quiet_only && quiet.is_empty() {
+                break;
+            }
+            let pool = if quiet_only {
+                &quiet
+            } else if pick.is_empty() {
+                &legal
+            } else {
+                &pick
+            };
             // King walks forward now and then, to reach the entering-king region.
-            let mv = if category == 4 && rng.below(2) == 0 {
+            let mv = if !quiet_only && category == 4 && rng.below(2) == 0 {
                 *pool
                     .iter()
                     .max_by_key(|m| {
                         let r = m.to_sq().rank() as i32;
-                        if us == attic_state::Color::Black { -r } else { r }
+                        if us == attic_state::Color::Black {
+                            -r
+                        } else {
+                            r
+                        }
                     })
                     .unwrap()
             } else {

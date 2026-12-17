@@ -78,9 +78,9 @@ const DEPTH_QS: i32 = 0;
 /// `DEPTH_UNSEARCHED`.
 const DEPTH_UNSEARCHED: i32 = -2;
 /// Futility margin added to `ss->staticEval`.
-const FUTILITY_MARGIN: Value = 306;
+const FUTILITY_MARGIN: Value = tune!(306, 298);
 /// SEE cutoff for a capture with no futility exemption.
-const SEE_CAPTURE_MARGIN: i32 = -74;
+const SEE_CAPTURE_MARGIN: i32 = tune!(-74, -75);
 /// The default-remapped `MaxMovesToDraw`: the `0` option default is rewritten
 /// to `100000`.
 const MAX_MOVES_TO_DRAW: i32 = 100_000;
@@ -156,7 +156,7 @@ fn root_move_order(a: &RootMove, b: &RootMove) -> std::cmp::Ordering {
 /// The LMR history divisor, smallest at depth 8 and flat from depth 16.
 fn lmr_divisor(depth: i32) -> i32 {
     let d = depth.min(16);
-    3000 + 7 * (d - 8) * (d - 8)
+    tune!(3000, 3207) + 7 * (d - 8) * (d - 8)
 }
 
 /// The line through `(x0, y0)` and `(x1, y1)` evaluated at `x`, unclamped, in
@@ -518,6 +518,8 @@ pub struct QSearch<'a> {
     /// `reductions[i] = int(2872/128.0 * ln(i))` for `i in 1..600`, `[0] == 0`.
     /// Read by [`Self::reduction`].
     reductions: Vec<i32>,
+    /// Rijin's `QuietDecay` settings; read only in its build.
+    quiet_decay: crate::rijin::QuietDecay,
     /// `rootDepth` — the current iterative-deepening depth, read by the
     /// nodes tie-break (`ss->ply + 2 >= rootDepth`) and the LMR extension cap.
     /// [`Self::run_root`] sets it per iteration; default `1`.
@@ -752,10 +754,11 @@ impl<'a> QSearch<'a> {
             reductions: {
                 let mut r = vec![0i32; 600];
                 for (i, slot) in r.iter_mut().enumerate().skip(1) {
-                    *slot = (2872.0 / 128.0 * (i as f64).ln()) as i32;
+                    *slot = (tune!(2872.0, 2938.0) / 128.0 * (i as f64).ln()) as i32;
                 }
                 r
             },
+            quiet_decay: crate::rijin::QuietDecay::current(),
             root_depth: 1,
             last_iteration_pv: Vec::new(),
             control: SearchControl::default(),
@@ -831,6 +834,22 @@ impl<'a> QSearch<'a> {
     /// reference's symmetric `±draw_value`.
     pub fn set_draw_value(&mut self, contempt: Value) {
         self.draw_contempt = contempt;
+    }
+
+    /// Install Rijin's `QuietDecay` settings for this `go` (only its build reads them).
+    pub fn set_quiet_decay(&mut self, qd: crate::rijin::QuietDecay) {
+        self.quiet_decay = qd;
+    }
+
+    /// The transposition-table key of `pos`: its Zobrist key, or in Rijin's build that key
+    /// moved by `QuietDecay` once the position is far enough into a run without progress.
+    #[inline(always)]
+    fn tt_key(&self, pos: &Position) -> u64 {
+        if cfg!(feature = "rijin") {
+            self.quiet_decay.key(pos.quiet_ply(), pos.key())
+        } else {
+            pos.key()
+        }
     }
 
     /// Install the `GenerateAllLegalMoves` flag for this `go`. Every worker gets
@@ -1094,7 +1113,11 @@ impl<'a> QSearch<'a> {
                 "differential NNUE accumulator diverged from a full refresh",
             );
         }
-        value
+        if cfg!(feature = "rijin") {
+            self.quiet_decay.apply(pos.quiet_ply(), value)
+        } else {
+            value
+        }
     }
 
     /// Full-refresh the root accumulator into slot `0` and reset the do/undo
@@ -1266,27 +1289,28 @@ impl<'a> QSearch<'a> {
         // -----------------------------------------------------------------
         // Step 3. Transposition table lookup.
         // -----------------------------------------------------------------
-        let pos_key = pos.key();
+        let pos_key = self.tt_key(pos);
         let side = us.index() as u8;
         // Captured once, as the reference's `ttWriter` is; every write below
         // targets this exact slot.
-        let (found, tt_data, tt_slot) = self.tt.locate(pos_key, side, |m| pos.to_move(m).is_some());
+        let (found, mut tt_data, tt_slot) =
+            self.tt.locate(pos_key, side, |m| pos.to_move(m).is_some());
         // `if constexpr (!ReadTT) ttHit = false;`.
-        let tt_hit = found && self.read_tt;
+        let mut tt_hit = found && self.read_tt;
         // `ttData.move = ttHit ? to_move(ttData.move) : Move::none();`. The
         // widening is O(1); the MovePicker's TT stage re-validates.
-        let tt_move = if tt_hit {
+        let mut tt_move = if tt_hit {
             pos.to_move(tt_data.move16)
         } else {
             None
         };
         // `ttData.value = ttHit ? value_from_tt(...) : VALUE_NONE;`.
-        let tt_value = if tt_hit {
+        let mut tt_value = if tt_hit {
             value_from_tt(tt_data.value, ply)
         } else {
             VALUE_NONE
         };
-        let pv_hit = tt_hit && tt_data.is_pv;
+        let mut pv_hit = tt_hit && tt_data.is_pv;
 
         // Non-PV early TT cutoff.
         if !pv_node
@@ -1295,6 +1319,33 @@ impl<'a> QSearch<'a> {
             && bound_matches(tt_data.bound, tt_value >= beta)
         {
             return tt_value;
+        }
+
+        // Rijin (`ENG_YP4`, YaneuraOu 10): with no normal move in the table, a point-law
+        // declaration win is checked here too and stored as the `MOVE_WIN` marker; a marker
+        // that no longer holds is dropped with everything it came with.
+        if cfg!(feature = "rijin") && tt_move.is_none_or(|m| m == Move::win()) {
+            if declaration_win(pos, &self.entering_king) == Some(Move::win()) {
+                let best_value = mate_in(ply + 1);
+                self.tt_store(
+                    tt_slot,
+                    pos_key,
+                    value_to_tt(best_value, ply),
+                    pv_hit,
+                    Bound::Exact,
+                    DEPTH_QS,
+                    move16_of(Move::win()),
+                    VALUE_NONE,
+                );
+                return best_value;
+            }
+            if tt_move == Some(Move::win()) {
+                tt_move = None;
+                tt_value = VALUE_NONE;
+                tt_data.eval = VALUE_NONE;
+                tt_hit = false;
+                pv_hit = false;
+            }
         }
 
         // -----------------------------------------------------------------
@@ -1353,7 +1404,9 @@ impl<'a> QSearch<'a> {
             // Stand pat.
             if best_value >= beta {
                 debug_assert!(!is_decisive(best_value));
-                best_value = (441 * best_value + 583 * beta) / 1024;
+                const STAND_PAT_WEIGHT: Value = tune!(441, 471);
+                best_value =
+                    (STAND_PAT_WEIGHT * best_value + (1024 - STAND_PAT_WEIGHT) * beta) / 1024;
                 // The stand pat is no searched value, so only the raw static
                 // eval is stored.
                 if !tt_hit {
@@ -1636,8 +1689,8 @@ impl QSearch<'_> {
         self.seek_mate = false;
         // lowPlyHistory is refilled to 102 per `go`, and the main history decays
         // toward zero for the new root position.
-        self.histories.low_ply.fill(102);
-        self.histories.main.scale(729, 1024);
+        self.histories.low_ply.fill(tune!(102, 101));
+        self.histories.main.scale(tune!(729, 689), 1024);
 
         // Full search-stack reset: every cell returns to the sentinel state the
         // interior search's improving / hindsight / continuation logic assumes.
@@ -1758,9 +1811,10 @@ impl QSearch<'_> {
 
                 // Aspiration window. On iteration 1 the sentinels make `delta`
                 // huge, so alpha and beta clamp to the full window naturally.
-                let mut delta: Value = 5
+                let mut delta: Value = tune!(5, 7)
                     + (self.thread_idx() % 8) as Value
-                    + (root_moves[pv_idx].mean_squared_score.unsigned_abs() / 10193) as Value;
+                    + (root_moves[pv_idx].mean_squared_score.unsigned_abs() / tune!(10193, 9734))
+                        as Value;
                 let avg = root_moves[pv_idx].average_score;
                 let mut alpha = (avg - delta).max(-VALUE_INFINITE);
                 let mut beta = (avg + delta).min(VALUE_INFINITE);
@@ -1830,7 +1884,7 @@ impl QSearch<'_> {
                     } else {
                         break;
                     }
-                    delta += 47 * delta / 128;
+                    delta += tune!(47, 48) * delta / 128;
                 }
 
                 // The depth a fail high took off this iteration's first line is
@@ -2247,7 +2301,7 @@ impl QSearch<'_> {
             let m = if ply < root_pv.len() {
                 root_pv[ply]
             } else {
-                let key = pos.key();
+                let key = self.tt_key(&pos);
                 let side = pos.side_to_move().index() as u8;
                 let (found, data, _writer) = self.tt.probe(key, side, |m| pos.to_move(m).is_some());
                 if !found {
@@ -2301,7 +2355,7 @@ impl QSearch<'_> {
             return;
         }
         let undo = pos.do_move(pv0);
-        let key = pos.key();
+        let key = self.tt_key(pos);
         let side = pos.side_to_move().index() as u8;
         let (found, data, _writer) = self.tt.probe(key, side, |m| pos.to_move(m).is_some());
         // A hit may carry a score without a usable move; that falls back too.
@@ -2334,6 +2388,17 @@ impl QSearch<'_> {
 /// `NO_PIECE` continuation plane (`continuationHistory[0][0][NO_PIECE][SQ_ZERO]`):
 /// the null-move sentinel plane, index `0` in this port's flat layout.
 const NULL_MOVE_CONT_PLANE: usize = 0;
+
+/// Every square the side not to move attacks, the side to move's king seen through
+/// (`pos.threats_by(ALL_PIECES)`, Rijin's `ENG_YP2`), computed once per node as the
+/// reference's lazily filled `st->threats` is.
+#[inline]
+fn node_threats(
+    cache: &mut Option<attic_state::Bitboard>,
+    pos: &Position,
+) -> attic_state::Bitboard {
+    *cache.get_or_insert_with(|| crate::rijin::threats(pos).all)
+}
 
 impl QSearch<'_> {
     /// True iff `m` is a capture in `pos`: a non-drop landing on an occupied
@@ -2373,24 +2438,26 @@ impl QSearch<'_> {
         captured: Option<Piece>,
     ) -> i32 {
         if let (true, Some(cap_piece)) = (capture, captured) {
-            873 * piece_value(cap_piece) / 128
-                + self
-                    .histories
-                    .capture
-                    .get(moved_piece, mv.to_sq(), cap_piece)
+            tune!(873, 879) * piece_value(cap_piece) / 128
+                + self.histories.capture.get_at(
+                    moved_piece,
+                    mv.to_sq(),
+                    self.stack[s].capture_to_attacked,
+                    cap_piece,
+                )
         } else if capture {
             // A capture always carries a victim, so this arm is unreachable;
             // returning `0` keeps it total.
             0
         } else {
-            (2252 * self.histories.main.get(us, mv)
-                + 1126
+            (tune!(2252, 2223) * self.histories.main.get(us, mv)
+                + tune!(1126, 1107)
                     * self.histories.continuation().get_at(
                         self.stack[s - 1].cont_hist,
                         moved_piece,
                         mv.to_sq(),
                     )
-                + 1093
+                + tune!(1093, 1048)
                     * self.histories.continuation().get_at(
                         self.stack[s - 2].cont_hist,
                         moved_piece,
@@ -2403,7 +2470,9 @@ impl QSearch<'_> {
     /// `reduction(i, d, mn)`. Returns the reduction scaled by 1024.
     fn reduction(&self, improving: bool, d: i32, mn: i32) -> i32 {
         let reduction_scale = self.reductions[d as usize] * self.reductions[mn as usize];
-        reduction_scale + (!improving as i32) * reduction_scale * 197 / 512 + 948
+        reduction_scale
+            + (!improving as i32) * reduction_scale * tune!(197, 213) / 512
+            + tune!(948, 927)
     }
 
     /// `correction_value(*this, pos, ss)`: a weighted sum of the side-to-move
@@ -2442,17 +2511,21 @@ impl QSearch<'_> {
             match pos.board().get(to) {
                 Some(pc) => {
                     let cc = &self.histories.continuation_correction;
-                    7885 * (cc.get_at(self.stack[s - 2].cont_corr, pc, to)
-                        + cc.get_at(self.stack[s - 4].cont_corr, pc, to))
-                        + 6307 * cc.get_at(self.stack[s - 6].cont_corr, pc, to)
+                    tune!(7885, 8152)
+                        * (cc.get_at(self.stack[s - 2].cont_corr, pc, to)
+                            + cc.get_at(self.stack[s - 4].cont_corr, pc, to))
+                        + tune!(6307, 6437) * cc.get_at(self.stack[s - 6].cont_corr, pc, to)
                 }
-                None => 80695,
+                None => tune!(80695, 86221),
             }
         } else {
-            80695
+            tune!(80695, 86221)
         };
 
-        13806 * pcv + 9512 * micv + 11615 * (wnpcv + bnpcv) + cntcv
+        tune!(13806, 13815) * pcv
+            + tune!(9512, 9794) * micv
+            + tune!(11615, 11595) * (wnpcv + bnpcv)
+            + cntcv
     }
 
     /// Run `search` at ply 0 as a *non-root* node, for tests and smoke checks;
@@ -2599,17 +2672,17 @@ impl QSearch<'_> {
         // Step 4. Transposition table lookup.
         // -----------------------------------------------------------------
         let excluded_move = self.stack[s].excluded_move;
-        let pos_key = pos.key();
+        let pos_key = self.tt_key(pos);
         let side = us.index() as u8;
         // Captured once, as the reference's `ttWriter` is; every write in this
         // node targets this exact slot.
-        let (tt_hit, tt_data, tt_slot) =
+        let (mut tt_hit, mut tt_data, tt_slot) =
             self.tt.locate(pos_key, side, |m| pos.to_move(m).is_some());
         self.stack[s].tt_hit = tt_hit;
         // At the root the current PV line's move is treated as the TT move
         // whatever the probe returned, while `tt_data`'s other fields are still
         // consumed as usual.
-        let tt_move = if let Some(rms) = root_moves.as_deref() {
+        let mut tt_move = if let Some(rms) = root_moves.as_deref() {
             Some(rms[self.pv_idx].pv[0])
         } else if tt_hit {
             // The MovePicker's TT stage re-validates this.
@@ -2617,11 +2690,27 @@ impl QSearch<'_> {
         } else {
             None
         };
-        let tt_value = if tt_hit {
+        let mut tt_value = if tt_hit {
             value_from_tt(tt_data.value, ply)
         } else {
             VALUE_NONE
         };
+        // Rijin (`ENG_YP4`, YaneuraOu 10): a `MOVE_WIN` marker in the table is not a move. If
+        // the declaration still holds the node is won; if not, the entry is dropped, move,
+        // value and evaluation alike.
+        if cfg!(feature = "rijin") && tt_move == Some(Move::win()) {
+            if !root_node
+                && excluded_move != Move::win()
+                && declaration_win(pos, &self.entering_king) == Some(Move::win())
+            {
+                return mate_in(ply + 1);
+            }
+            tt_move = None;
+            tt_value = VALUE_NONE;
+            tt_data.eval = VALUE_NONE;
+            tt_hit = false;
+            self.stack[s].tt_hit = false;
+        }
         if !excluded_move.is_ok() {
             self.stack[s].tt_pv = pv_node || (tt_hit && tt_data.is_pv);
         }
@@ -2635,6 +2724,29 @@ impl QSearch<'_> {
         // Mate-in-1 and declaration win.
         // -----------------------------------------------------------------
         let mut unadjusted_static_eval = VALUE_NONE;
+        // The node's attack set, filled the first time Rijin's search asks for it.
+        let mut threats_cache: Option<attic_state::Bitboard> = None;
+        // Rijin (`ENG_YP4`) checks the declaration first, and stores a point-law win as the
+        // `MOVE_WIN` marker (a try-rule move is not stored).
+        if cfg!(feature = "rijin")
+            && (tt_move.is_none() || pv_node)
+            && let Some(dw) = declaration_win(pos, &self.entering_king)
+        {
+            let best_value = mate_in(ply + 1);
+            if !excluded_move.is_ok() && dw == Move::win() {
+                self.tt_store(
+                    tt_slot,
+                    pos_key,
+                    value_to_tt(best_value, ply),
+                    ttpv,
+                    Bound::Exact,
+                    (MAX_PLY - 1).min(depth + 6),
+                    move16_of(dw),
+                    VALUE_NONE,
+                );
+            }
+            return best_value;
+        }
         if !root_node
             && !tt_hit
             && !excluded_move.is_ok()
@@ -2654,7 +2766,10 @@ impl QSearch<'_> {
             );
             return best_value;
         }
-        if (tt_move.is_none() || pv_node) && declaration_win(pos, &self.entering_king).is_some() {
+        if !cfg!(feature = "rijin")
+            && (tt_move.is_none() || pv_node)
+            && declaration_win(pos, &self.entering_king).is_some()
+        {
             return mate_in(ply + 1);
         }
 
@@ -2722,7 +2837,10 @@ impl QSearch<'_> {
         if prior_reduction >= 3 && !opponent_worsening {
             depth += 1;
         }
-        if prior_reduction >= 2 && depth >= 2 && static_eval + self.stack[s - 1].static_eval > 166 {
+        if prior_reduction >= 2
+            && depth >= 2
+            && static_eval + self.stack[s - 1].static_eval > tune!(166, 171)
+        {
             depth -= 1;
         }
 
@@ -2748,7 +2866,7 @@ impl QSearch<'_> {
                             &self.stack[..],
                             s,
                             ttm,
-                            131 * depth,
+                            tune!(131, 124) * depth,
                         );
                     }
                     if let Some(psq) = prev_sq
@@ -2762,7 +2880,7 @@ impl QSearch<'_> {
                             s - 1,
                             pc,
                             psq,
-                            -2210,
+                            tune!(-2210, -2059),
                         );
                     }
                 }
@@ -2779,11 +2897,11 @@ impl QSearch<'_> {
                             && !is_decisive(tt_value) =>
                     {
                         let undo = pos.do_move(ttm);
-                        let (_, data_next, _) =
-                            self.tt
-                                .locate(pos.key(), pos.side_to_move().index() as u8, |m| {
-                                    pos.to_move(m).is_some()
-                                });
+                        let (_, data_next, _) = self.tt.locate(
+                            self.tt_key(pos),
+                            pos.side_to_move().index() as u8,
+                            |m| pos.to_move(m).is_some(),
+                        );
                         pos.undo_move(ttm, undo);
                         if !is_valid(data_next.value)
                             || (tt_value >= beta) == (-data_next.value >= beta)
@@ -2808,12 +2926,12 @@ impl QSearch<'_> {
                 && !prior_capture
             {
                 let eval_diff_q8 = (-(self.stack[s - 1].static_eval + static_eval) * 256)
-                    .clamp(-48384, 49664)
-                    + 15360;
+                    .clamp(tune!(-48384, -48660), tune!(49664, 41796))
+                    + tune!(15360, 15063);
                 self.histories.main.update(
                     us.flip(),
                     self.stack[s - 1].current_move,
-                    eval_diff_q8 * 2816 / 65536,
+                    eval_diff_q8 * tune!(2816, 3008) / 65536,
                 );
                 if !tt_hit
                     && let Some(psq) = prev_sq
@@ -2825,14 +2943,14 @@ impl QSearch<'_> {
                             pos.pawn_key(),
                             pc,
                             psq,
-                            eval_diff_q8 * 3328 / 65536,
+                            eval_diff_q8 * tune!(3328, 3501) / 65536,
                         );
                     }
                 }
             }
 
             // Razoring.
-            if all_node && eval < alpha - 342 * depth && !self.seek_mate {
+            if all_node && eval < alpha - tune!(342, 324) * depth && !self.seek_mate {
                 self.pv_node = false;
                 self.read_tt = true;
                 return self.qsearch(pos, ply, alpha, beta);
@@ -2840,11 +2958,14 @@ impl QSearch<'_> {
 
             // Futility pruning. The depth limit matters for finding mates, so
             // it is lower in mate-seeking mode.
-            let futility_mult = (45 + depth * 4).min(85) - 20 * (!tt_hit) as i32;
+            let futility_mult = (tune!(45, 51) + depth * tune!(4, 5)).min(tune!(85, 83))
+                - tune!(20, 21) * (!tt_hit) as i32;
             let margin = futility_mult * depth
-                - (2789 * improving as i32 + 335 * opponent_worsening as i32) * futility_mult
+                - (tune!(2789, 2463) * improving as i32
+                    + tune!(335, 312) * opponent_worsening as i32)
+                    * futility_mult
                     / 1024
-                + correction_value.abs() / 198435;
+                + correction_value.abs() / tune!(198435, 183437);
             if !ttpv
                 && depth < if self.seek_mate { 6 } else { 19 }
                 && eval >= beta
@@ -2853,7 +2974,8 @@ impl QSearch<'_> {
                 && !is_loss(beta)
                 && !is_win(eval)
             {
-                return (661 * beta + (1024 - 661) * eval) / 1024;
+                const BETA_WEIGHT: Value = tune!(661, 685);
+                return (BETA_WEIGHT * beta + (1024 - BETA_WEIGHT) * eval) / 1024;
             }
 
             // Null-move search with verification search. The reference's
@@ -2862,17 +2984,24 @@ impl QSearch<'_> {
             // while a verification search is in flight.
             if cut_node
                 && static_eval + 50 * self.stack[s].prior_nmp_fail_high
-                    >= beta - 13 * depth - 47 * improving as i32 + 365
+                    >= beta - tune!(13, 14) * depth - tune!(47, 49) * improving as i32
+                        + tune!(365, 339)
                 && !excluded_move.is_ok()
                 && ply >= self.nmp_min_ply
-                && beta >= -2000
+                && beta >= tune!(-2000, -3386)
             {
                 // Odd threads reduce one ply less; a large margin over beta
                 // reduces more; mate-seeking mode halves the reduction.
-                let mut r = 7 + depth / 3 + ((static_eval - beta) / 256).max(0)
-                    - (self.thread_idx() & 1) as i32;
+                // Rijin (`ENG_YP1`, YaneuraOu 10) caps the eval-margin term at half the ply.
+                let margin_term = if cfg!(feature = "rijin") {
+                    ((static_eval - beta) / 241).clamp(0, ply / 2)
+                } else {
+                    ((static_eval - beta) / 256).max(0)
+                };
+                let mut r = 7 + depth / 3 + margin_term - (self.thread_idx() & 1) as i32;
                 r -= self.seek_mate as i32 * r / 2;
                 self.stack[s].current_move = Move::null();
+                self.stack[s].capture_to_attacked = false;
                 self.stack[s].cont_hist = NULL_MOVE_CONT_PLANE;
                 self.stack[s].cont_corr = ContinuationCorrectionHistory::SENTINEL_PLANE;
                 pos.do_null_move();
@@ -2928,6 +3057,15 @@ impl QSearch<'_> {
                         return null_value;
                     }
                 }
+                // Rijin (`ENG_YP1`, YaneuraOu 10): a null move that only just fails low
+                // suggests a real move holds beta too, so the rest is searched a ply shallower.
+                else if cfg!(feature = "rijin")
+                    && null_value < beta
+                    && null_value >= beta - 57
+                    && depth >= 2
+                {
+                    depth -= 1;
+                }
             }
             // The verification search re-entered on this node's own `ss`, so it
             // may have rewritten `ss->staticEval` and `ss->ttPv`. Every reference
@@ -2943,7 +3081,7 @@ impl QSearch<'_> {
             }
 
             // ProbCut.
-            let prob_cut_beta = beta + 241 - 64 * improving as i32;
+            let prob_cut_beta = beta + tune!(241, 245) - tune!(64, 63) * improving as i32;
             if depth >= 3 && !is_decisive(beta) && !(is_valid(tt_value) && tt_value < prob_cut_beta)
             {
                 let prob_cut_depth = depth - if improving { 5 } else { 3 };
@@ -2959,6 +3097,11 @@ impl QSearch<'_> {
                     }
                     let acc_delta = MoveDelta::from_move(pos, mv);
                     self.nodes += 1;
+                    if cfg!(feature = "rijin") {
+                        // ProbCut moves are all captures.
+                        self.stack[s].capture_to_attacked =
+                            node_threats(&mut threats_cache, pos).test(mv.to_sq());
+                    }
                     let undo = pos.do_move(mv);
                     let moved = mv.moved_piece_after();
                     self.stack[s].current_move = mv;
@@ -3007,7 +3150,7 @@ impl QSearch<'_> {
         // ---- moves_loop: (in-check nodes resume here) ----
 
         // Small ProbCut.
-        let prob_cut_beta = beta + 428;
+        let prob_cut_beta = beta + tune!(428, 399);
         if bound_matches(tt_data.bound, true)
             && tt_data.depth >= depth - 4
             && tt_value >= prob_cut_beta
@@ -3069,13 +3212,13 @@ impl QSearch<'_> {
             let mut new_depth = depth - 1;
             let mut r = self.reduction(improving, depth, move_count);
             if pv_node {
-                r -= 512;
+                r -= tune!(512, 503);
             }
             // Read **live** here and at every in-loop site below: an earlier
             // move's singular re-entry can flip it, and the flip persists for the
             // rest of this node's move loop.
             if self.stack[s].tt_pv {
-                r += 929;
+                r += tune!(929, 1020);
             }
 
             // Step 14. Pruning at shallow depths, skipped at the root, where
@@ -3087,22 +3230,33 @@ impl QSearch<'_> {
                 let mut lmr_depth = new_depth - r / 1024;
                 if capture || gives_check {
                     let victim = pos.board().get(mv.to_sq());
+                    // Rijin splits the capture history by whether `to` is attacked.
+                    let attacked = cfg!(feature = "rijin")
+                        && node_threats(&mut threats_cache, pos).test(mv.to_sq());
                     let capt_hist = match victim {
-                        Some(v) => self.histories.capture.get(moved_piece, mv.to_sq(), v),
-                        None => self.histories.capture.get_empty(moved_piece, mv.to_sq()),
+                        Some(v) => {
+                            self.histories
+                                .capture
+                                .get_at(moved_piece, mv.to_sq(), attacked, v)
+                        }
+                        None => {
+                            self.histories
+                                .capture
+                                .get_empty_at(moved_piece, mv.to_sq(), attacked)
+                        }
                     };
                     if !gives_check && lmr_depth < 8 {
                         let futility_value = static_eval
-                            + 234
-                            + 247 * lmr_depth
+                            + tune!(234, 256)
+                            + tune!(247, 251) * lmr_depth
                             + victim.map_or(0, piece_value)
-                            + 134 * capt_hist / 1024;
+                            + tune!(134, 137) * capt_hist / 1024;
                         if futility_value <= alpha {
                             continue;
                         }
                     }
                     // A poor capture history can demand a positive SEE.
-                    let margin = 177 * depth + capt_hist * 34 / 1024;
+                    let margin = tune!(177, 175) * depth + capt_hist * tune!(34, 35) / 1024;
                     if alpha >= VALUE_DRAW && !pos.see_ge(mv, -margin) {
                         continue;
                     }
@@ -3120,16 +3274,20 @@ impl QSearch<'_> {
                         moved_piece,
                         mv.to_sq(),
                     );
-                    if history < -4136 * depth {
+                    if history < tune!(-4136, -4245) * depth {
                         continue;
                     }
-                    history += 69 * self.histories.main.get(us, mv) / 32;
+                    history += tune!(69, 71) * self.histories.main.get(us, mv) / 32;
                     lmr_depth += history / lmr_divisor(depth);
-                    let futility_value =
-                        static_eval + 119 * lmr_depth + 90 * (static_eval > alpha) as i32 + 164;
+                    let futility_value = static_eval
+                        + 119 * lmr_depth
+                        + tune!(90, 89) * (static_eval > alpha) as i32
+                        + tune!(164, 158);
                     if !in_check && lmr_depth < 12 && futility_value <= alpha {
+                        // Rijin (`ENG_YP1`) drops the `is_decisive(best_value)` test, which the
+                        // surrounding conditions already rule out.
                         if best_value <= futility_value
-                            && !is_decisive(best_value)
+                            && (cfg!(feature = "rijin") || !is_decisive(best_value))
                             && !is_win(futility_value)
                         {
                             best_value = futility_value;
@@ -3161,8 +3319,10 @@ impl QSearch<'_> {
                 && !self.is_shuffling(mv, capture, ply, pos)
                 && !self.seek_mate
             {
-                let singular_beta =
-                    tt_value - (59 + 66 * (self.stack[s].tt_pv && !pv_node) as i32) * depth / 63;
+                let singular_beta = tt_value
+                    - (tune!(59, 64) + tune!(66, 70) * (self.stack[s].tt_pv && !pv_node) as i32)
+                        * depth
+                        / 63;
                 let singular_depth = new_depth / 2;
 
                 // Re-enter on the **same** node — no `do_move`, same ply, same
@@ -3185,20 +3345,21 @@ impl QSearch<'_> {
                 self.stack[s].excluded_move = Move::none();
 
                 if s_value < singular_beta {
-                    let corr_val_adj = correction_value.abs() / 198368;
-                    let double_margin = -2 + 204 * pv_node as i32
+                    let corr_val_adj = correction_value.abs() / tune!(198368, 227918);
+                    let double_margin = -2 + tune!(204, 199) * pv_node as i32
                         - 152 * (!tt_capture) as i32
                         - corr_val_adj
-                        - 1175 * self.histories.tt_move.get() / 114178
-                        - (ply > self.root_depth) as i32 * 38;
+                        - tune!(1175, 1102) * self.histories.tt_move.get() / 114178
+                        - (ply > self.root_depth) as i32 * tune!(38, 41);
                     // This reads `ss->ttPv` **live**, after the re-entry: the
                     // inner search failed low here, so it applied
                     // `ss->ttPv |= (ss-1)->ttPv`. The guard and `singular_beta`
                     // above ran before the re-entry and saw the original value.
-                    let triple_margin = 70 + 279 * pv_node as i32 - 188 * (!tt_capture) as i32
-                        + 81 * self.stack[s].tt_pv as i32
+                    let triple_margin = tune!(70, 64) + tune!(279, 280) * pv_node as i32
+                        - tune!(188, 199) * (!tt_capture) as i32
+                        + tune!(81, 87) * self.stack[s].tt_pv as i32
                         - corr_val_adj
-                        - (ply > self.root_depth) as i32 * 43;
+                        - (ply > self.root_depth) as i32 * tune!(43, 40);
 
                     extension = 1
                         + (s_value < singular_beta - double_margin) as i32
@@ -3211,12 +3372,14 @@ impl QSearch<'_> {
                 // Multi-cut pruning: if excluding the assumed fail-high ttMove
                 // still fails high over beta, this is not a singular node.
                 else if s_value >= beta && !is_decisive(s_value) {
-                    self.histories.tt_move.update(-421 - 110 * depth);
+                    self.histories
+                        .tt_move
+                        .update(tune!(-421, -448) - tune!(110, 113) * depth);
                     // The value the reduced search proved also corrects the
                     // static eval.
                     let se = self.stack[s].static_eval;
                     if !in_check && s_value > se {
-                        let bonus = ((s_value - se) * 664 / 1024).clamp(-256, 256);
+                        let bonus = ((s_value - se) * tune!(664, 691) / 1024).clamp(-256, 256);
                         update_correction_history(
                             &mut self.histories,
                             pos,
@@ -3237,6 +3400,11 @@ impl QSearch<'_> {
             let node_count = self.nodes;
             let acc_delta = MoveDelta::from_move(pos, mv);
             self.nodes += 1;
+            if cfg!(feature = "rijin") {
+                // `ss->captureToAttacked` (`ENG_YP2`): taken before the move is made.
+                self.stack[s].capture_to_attacked =
+                    capture && node_threats(&mut threats_cache, pos).test(mv.to_sq());
+            }
             let undo = pos.do_move_with_check(mv, gives_check);
             self.stack[s].current_move = mv;
             self.stack[s].cont_hist =
@@ -3249,36 +3417,45 @@ impl QSearch<'_> {
             // Read **live**, so it reflects any singular flip from this or an
             // earlier move in the loop.
             if self.stack[s].tt_pv {
-                r -= 3023
-                    + pv_node as i32 * 1004
-                    + (tt_value > alpha) as i32 * 885
-                    + (tt_data.depth >= depth) as i32 * (816 + cut_node as i32 * 940);
+                // Rijin (`ENG_YP1`, YaneuraOu 10) does not count a missing TT value as above
+                // alpha.
+                let tt_above_alpha = if cfg!(feature = "rijin") {
+                    is_valid(tt_value) && tt_value > alpha
+                } else {
+                    tt_value > alpha
+                };
+                r -= tune!(3023, 2701)
+                    + pv_node as i32 * tune!(1004, 993)
+                    + tt_above_alpha as i32 * tune!(885, 879)
+                    + (tt_data.depth >= depth) as i32
+                        * (tune!(816, 820) + cut_node as i32 * tune!(940, 866));
             }
-            r += 697;
-            r -= move_count * 65;
-            r -= correction_value.abs() / 26310;
+            r += tune!(697, 724);
+            r -= move_count * tune!(65, 58);
+            r -= correction_value.abs() / tune!(26310, 27300);
             if cut_node {
-                r += 4026 + 933 * tt_move.is_none() as i32;
+                r += tune!(4026, 3893) + tune!(933, 930) * tt_move.is_none() as i32;
             }
             if tt_capture {
-                r += 1079;
+                r += tune!(1079, 1157);
             }
             if self.stack[s + 1].cutoff_cnt > 1 {
-                r +=
-                    264 + 1095 * (self.stack[s + 1].cutoff_cnt > 2) as i32 + 1138 * all_node as i32;
+                r += tune!(264, 280)
+                    + tune!(1095, 1165) * (self.stack[s + 1].cutoff_cnt > 2) as i32
+                    + tune!(1138, 1188) * all_node as i32;
             } else if Some(mv) == tt_move {
-                r -= 2179;
+                r -= tune!(2179, 2143);
             }
             let stat_score = self.move_stat_score(us, moved_piece, mv, s, capture, undo.captured());
             self.stack[s].stat_score = stat_score;
-            r -= stat_score * 439 / 4096;
+            r -= stat_score * tune!(439, 451) / 4096;
             // A quiet move that has a deficit against alpha to recover is
             // reduced less.
             if !capture && !is_decisive(alpha) {
-                r += 3 * (alpha - eval).clamp(-64, 96);
+                r += tune!(3, 4) * (alpha - eval).clamp(tune!(-64, -65), tune!(96, 97));
             }
             if all_node {
-                r += r * 276 / (256 * depth + 268);
+                r += r * tune!(276, 281) / (256 * depth + 268);
             }
             // Mate-seeking mode reduces non-checking moves more and checking
             // moves less.
@@ -3309,8 +3486,8 @@ impl QSearch<'_> {
                 );
                 self.stack[s].reduction = 0;
                 if value > alpha {
-                    let do_deeper = d < new_depth && value > best_value + 53;
-                    let do_shallower = value < best_value + 8;
+                    let do_deeper = d < new_depth && value > best_value + tune!(53, 55);
+                    let do_shallower = value < best_value + tune!(8, 9);
                     new_depth += do_deeper as i32 - do_shallower as i32;
                     if new_depth > d {
                         value = -self.search(
@@ -3331,16 +3508,18 @@ impl QSearch<'_> {
                         s,
                         moved_piece,
                         mv.to_sq(),
-                        1334,
+                        tune!(1334, 1394),
                     );
                 }
             }
             // Step 18. Full-depth search when LMR is skipped.
             else if !pv_node || move_count > 1 {
                 if tt_move.is_none() {
-                    r += 1127;
+                    r += tune!(1127, 1031);
                 }
-                let nd = new_depth - (r > 5234) as i32 - (r > 5487 && new_depth > 2) as i32;
+                let nd = new_depth
+                    - (r > tune!(5234, 5160)) as i32
+                    - (r > tune!(5487, 5439) && new_depth > 2) as i32;
                 self.pv_node = false;
                 self.read_tt = true;
                 value = -self.search(
@@ -3495,6 +3674,18 @@ impl QSearch<'_> {
                 mated_in(ply)
             };
         } else if best_move.is_ok() {
+            // Rijin (`ENG_YP1`, YaneuraOu 10): one ply more for the update when the static
+            // evaluation did not reach the best value (out of check).
+            let stats_depth = if cfg!(feature = "rijin") {
+                depth + (!in_check && self.stack[s].static_eval <= best_value) as i32
+            } else {
+                depth
+            };
+            let threats = if cfg!(feature = "rijin") {
+                node_threats(&mut threats_cache, pos)
+            } else {
+                attic_state::Bitboard::EMPTY
+            };
             update_all_stats(
                 &mut self.histories,
                 pos,
@@ -3504,30 +3695,34 @@ impl QSearch<'_> {
                 prev_sq,
                 quiets_searched.as_slice(),
                 captures_searched.as_slice(),
-                depth,
+                stats_depth,
                 tt_move.unwrap_or(Move::none()),
                 prior_capture,
+                threats,
             );
             if !pv_node {
                 self.histories
                     .tt_move
                     .update(if Some(best_move) == tt_move {
-                        918
+                        tune!(918, 889)
                     } else {
-                        -747
+                        tune!(-747, -809)
                     });
             }
         } else if !prior_capture && let Some(psq) = prev_sq {
-            let mut bonus_scale = -241;
-            bonus_scale -= self.stack[s - 1].stat_score / 98;
-            bonus_scale += (59 * depth).min(420);
-            bonus_scale += 186 * (self.stack[s - 1].move_count > 9) as i32;
-            bonus_scale += 142 * (!in_check && best_value <= static_eval - 106) as i32;
-            bonus_scale += 159
-                * (!self.stack[s - 1].in_check && best_value <= -self.stack[s - 1].static_eval - 68)
+            let mut bonus_scale = tune!(-241, -247);
+            bonus_scale -= self.stack[s - 1].stat_score / tune!(98, 102);
+            bonus_scale += (tune!(59, 62) * depth).min(tune!(420, 399));
+            bonus_scale += tune!(186, 184) * (self.stack[s - 1].move_count > 9) as i32;
+            bonus_scale +=
+                tune!(142, 137) * (!in_check && best_value <= static_eval - tune!(106, 105)) as i32;
+            bonus_scale += tune!(159, 157)
+                * (!self.stack[s - 1].in_check
+                    && best_value <= -self.stack[s - 1].static_eval - tune!(68, 83))
                     as i32;
             bonus_scale = bonus_scale.max(0);
-            let scaled_bonus = (150 * depth - 85).min(1337) * bonus_scale;
+            let scaled_bonus =
+                (tune!(150, 142) * depth - tune!(85, 84)).min(tune!(1337, 1249)) * bonus_scale;
             if let Some(pc) = pos.board().get(psq) {
                 update_continuation_histories(
                     &mut self.histories,
@@ -3535,12 +3730,12 @@ impl QSearch<'_> {
                     s - 1,
                     pc,
                     psq,
-                    scaled_bonus * 263 / 16384,
+                    scaled_bonus * tune!(263, 262) / 16384,
                 );
                 self.histories.main.update(
                     us.flip(),
                     self.stack[s - 1].current_move,
-                    scaled_bonus * 215 / 32768,
+                    scaled_bonus * tune!(215, 225) / 32768,
                 );
                 let not_pawn = pc.kind != PieceKind::Pawn || pc.promoted;
                 if not_pawn && !self.stack[s - 1].current_move.is_promote() {
@@ -3548,7 +3743,7 @@ impl QSearch<'_> {
                         pos.pawn_key(),
                         pc,
                         psq,
-                        scaled_bonus * 324 / 8192,
+                        scaled_bonus * tune!(324, 326) / 8192,
                     );
                 }
             }
@@ -3557,7 +3752,10 @@ impl QSearch<'_> {
             && let Some(pc) = pos.board().get(psq)
             && let Some(cap) = prior_captured
         {
-            self.histories.capture.update(pc, psq, cap, 892);
+            let attacked = self.stack[s - 1].capture_to_attacked;
+            self.histories
+                .capture
+                .update_at(pc, psq, attacked, cap, tune!(892, 860));
         }
 
         if best_value <= alpha {
@@ -3596,14 +3794,14 @@ impl QSearch<'_> {
         if !(in_check || (best_move.is_ok() && Self::is_capture(pos, best_move)))
             && (best_value > static_eval) == best_move.is_ok()
         {
-            let sign = if best_move.is_ok() { 12 } else { 18 };
+            let sign = if best_move.is_ok() { tune!(12, 11) } else { 18 };
             let bonus = ((best_value - static_eval) * depth * sign / 128).clamp(-256, 256);
             update_correction_history(
                 &mut self.histories,
                 pos,
                 &self.stack[..],
                 s,
-                1061 * bonus / 1024,
+                tune!(1061, 1110) * bonus / 1024,
             );
         }
 
@@ -3895,6 +4093,10 @@ mod tests {
         assert!(!p.see_ge(m, -105), "SEE(-225) must fail a -105 gate");
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn futility_first_prune_floors_bestvalue_at_futility_value() {
@@ -3955,6 +4157,10 @@ mod tests {
     // immediately.
     const THREE_CAPTURES: &str = "6k2/9/9/9/b3R3g/9/4p4/9/K8 b - 1";
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn movecount_prune_drops_the_third_capture() {
@@ -4007,6 +4213,10 @@ mod tests {
         assert_eq!(q.nodes, 3, "the recapture is exempt from moveCount pruning");
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn correction_value_on_fresh_tables() {
@@ -4069,6 +4279,10 @@ mod tests {
         }
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn leaf_qsearch_correction_value_reads_live_worker_update() {
@@ -4625,6 +4839,10 @@ mod tests {
     // static eval at -1 at ply 0, where nothing precedes the node, and at 0
     // below a real move.
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn reductions_table_and_reduction_formula() {
@@ -4650,6 +4868,10 @@ mod tests {
         assert_eq!(q.reduction(false, 10, 2), rs2 + rs2 * 197 / 512 + 948);
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     fn lmr_divisor_is_smallest_at_depth_8_and_flat_from_16() {
         assert_eq!(lmr_divisor(1), 3000 + 7 * 49);
@@ -4704,6 +4926,10 @@ mod tests {
         assert_eq!(root_score_ema(v2, 0, 16), (v2 * 16).div_euclid(32) as i32);
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn move_stat_score_capture_and_quiet() {
@@ -4731,6 +4957,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn razoring_boundary_returns_qsearch_without_do_move() {
@@ -4765,6 +4995,10 @@ mod tests {
         assert!(cut_nodes > 0, "razoring is for all nodes only");
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn futility_boundary_returns_the_weighted_beta_eval_mean() {
@@ -4791,6 +5025,10 @@ mod tests {
         assert!(n2 > 0, "at the boundary futility must not fire");
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn null_move_boundary_returns_null_value() {
@@ -4845,6 +5083,10 @@ mod tests {
         assert!(n2 > 0, "at the boundary null move must not fire");
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn probcut_returns_value_minus_margin() {
@@ -4881,6 +5123,10 @@ mod tests {
         assert_eq!(n, 1, "one ProbCut capture is searched");
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn fail_low_writes_the_documented_bonuses() {

@@ -124,6 +124,10 @@ pub(crate) struct StateInfo {
     /// Plies since the last null move, or the setup root. Bounds the repetition
     /// look-back, so detection never crosses a null move.
     pub plies_from_null: i32,
+    /// Rijin's `StateInfo::quietPly`: plies since the last pawn move, capture or drop.
+    /// A null move leaves it as it was; the setup root starts it at 0.
+    #[cfg(feature = "rijin")]
+    pub quiet_ply: i32,
     /// The run, counted in twos, of consecutive checking moves by each colour
     /// ending at this state.
     pub continuous_check: [u16; Color::COUNT],
@@ -293,6 +297,21 @@ impl Position {
         self.current_plies_from_null()
     }
 
+    /// Rijin's `st->quietPly`: plies since the last pawn move, capture or drop, counted
+    /// from the setup root (0 there). Only a build with this crate's `rijin` feature counts
+    /// them; every other build answers 0.
+    #[inline]
+    pub fn quiet_ply(&self) -> i32 {
+        #[cfg(feature = "rijin")]
+        {
+            self.history.last().map_or(0, |s| s.quiet_ply)
+        }
+        #[cfg(not(feature = "rijin"))]
+        {
+            0
+        }
+    }
+
     /// Full 64-bit Zobrist key: `board_key ^ hand_key`. A pure function of
     /// `(board, hands, side_to_move)`.
     pub const fn key(&self) -> u64 {
@@ -460,6 +479,21 @@ impl Position {
         let to = m.to_sq();
         let keys_before = self.keys();
 
+        // Judged on the board before the move: a drop, a capture or an unpromoted pawn's
+        // move resets the count, anything else extends it.
+        #[cfg(feature = "rijin")]
+        let quiet_ply = if m.is_drop()
+            || self.board.get(to).is_some()
+            || self
+                .board
+                .get(m.from_sq())
+                .is_some_and(|p| p.kind == PieceKind::Pawn && !p.promoted)
+        {
+            0
+        } else {
+            self.quiet_ply() + 1
+        };
+
         // Whether the side about to be checked was *already* in check before the
         // move — impossible in legal play, but reachable from contrived fixtures
         // and movegen scratch loops. It gates the debug oracle below, whose
@@ -577,6 +611,8 @@ impl Position {
             gives_check,
             board_key: self.board_key,
             plies_from_null: prev_plies_from_null + 1,
+            #[cfg(feature = "rijin")]
+            quiet_ply,
             continuous_check,
             // Filled in by `store_current_repetition` below.
             repetition: 0,
@@ -601,6 +637,8 @@ impl Position {
             gives_check: false,
             board_key: self.board_key,
             plies_from_null: 0,
+            #[cfg(feature = "rijin")]
+            quiet_ply: 0,
             continuous_check: [0; Color::COUNT],
             repetition: 0,
             repetition_times: 0,
@@ -740,6 +778,8 @@ impl Position {
             gives_check: false,
             board_key: self.board_key,
             plies_from_null: 0,
+            #[cfg(feature = "rijin")]
+            quiet_ply: self.quiet_ply(),
             continuous_check,
             // A state reached directly by a null move is never itself a
             // repetition.
@@ -1847,6 +1887,8 @@ mod tests {
             gives_check,
             board_key: scratch.board_key(),
             plies_from_null: 0,
+            #[cfg(feature = "rijin")]
+            quiet_ply: 0,
             continuous_check: [0; Color::COUNT],
             repetition: 0,
             repetition_times: 0,
@@ -2655,5 +2697,29 @@ mod tests {
                 pos.undo_move(m, u);
             }
         }
+    }
+
+    #[cfg(feature = "rijin")]
+    #[test]
+    fn quiet_ply_counts_plies_without_a_pawn_move_capture_or_drop() {
+        let mut pos = crate::sfen::parse_sfen("4k4/9/4p4/9/9/9/4P4/9/4K4 b G 1").unwrap();
+        let play = |p: &mut Position, usi: &str| {
+            let m = crate::move_::parse_usi_move(usi, p).unwrap();
+            let _ = p.do_move(m);
+        };
+        assert_eq!(pos.quiet_ply(), 0);
+        play(&mut pos, "5i4h");
+        assert_eq!(pos.quiet_ply(), 1);
+        play(&mut pos, "5a4b");
+        assert_eq!(pos.quiet_ply(), 2);
+        pos.do_null_move();
+        assert_eq!(pos.quiet_ply(), 2, "a null move leaves it alone");
+        pos.undo_null_move();
+        play(&mut pos, "5g5f"); // a pawn move
+        assert_eq!(pos.quiet_ply(), 0);
+        play(&mut pos, "4b3b");
+        assert_eq!(pos.quiet_ply(), 1);
+        play(&mut pos, "G*1a"); // a drop
+        assert_eq!(pos.quiet_ply(), 0);
     }
 }

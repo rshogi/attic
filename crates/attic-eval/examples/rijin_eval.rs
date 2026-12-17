@@ -17,7 +17,9 @@ use attic_eval::{
 use attic_state::{Position, STARTPOS_SFEN, parse_sfen, parse_usi_move};
 
 fn main() {
-    let dir = std::env::args().nth(1).expect("usage: rijin_eval <eval-dir>");
+    let dir = std::env::args()
+        .nth(1)
+        .expect("usage: rijin_eval <eval-dir>");
     let (net, warnings) =
         load_network_with_warnings(&Path::new(&dir).join("nn.bin")).expect("load nn.bin");
     for w in warnings {
@@ -52,6 +54,12 @@ fn main() {
             Accumulator::derive_into_cached(&acc, &mut child, &net, &pos, &delta, &mut cache);
             acc = child;
         }
-        writeln!(out, "{} {}", evaluate(&net, &pos), evaluate_with(&net, &acc, &pos)).unwrap();
+        writeln!(
+            out,
+            "{} {}",
+            evaluate(&net, &pos),
+            evaluate_with(&net, &acc, &pos)
+        )
+        .unwrap();
     }
 }

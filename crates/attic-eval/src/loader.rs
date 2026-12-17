@@ -265,9 +265,16 @@ fn parse_from_bytes(
     let second = hidden / 2;
     let mut row = vec![0i16; hidden];
     let threat = builder.threat_weights_mut();
-    for (r, dst) in threat.chunks_exact_mut(THREAT_WIDTH).enumerate() {
+    for (r, dst) in threat
+        .as_chunks_mut::<THREAT_WIDTH>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         leb.read_into(&mut row)?;
-        let lanes = row[..HALF_WIDTH].iter().chain(&row[second..second + HALF_WIDTH]);
+        let lanes = row[..HALF_WIDTH]
+            .iter()
+            .chain(&row[second..second + HALF_WIDTH]);
         for (slot, &v) in dst.iter_mut().zip(lanes) {
             *slot = i8::try_from(v).map_err(|_| NnueError::InvalidFormat {
                 reason: format!("threat row {r} holds {v}, which does not fit a byte"),
@@ -305,7 +312,9 @@ impl<'a> Leb128Block<'a> {
         let bytes_left = reader.read_u32_le()? as usize;
         if bytes_left > count.saturating_mul(3) {
             return Err(NnueError::InvalidFormat {
-                reason: format!("LEB128 bytes_left {bytes_left} exceeds the bound for {count} values"),
+                reason: format!(
+                    "LEB128 bytes_left {bytes_left} exceeds the bound for {count} values"
+                ),
             });
         }
         Ok(Self {
