@@ -93,6 +93,10 @@ jobs:
             args: --features sfnn_ka2_4096_8_64_progress8x
           - name: sfnn-threat
             args: --features sfnn_halfkahm2_threat_1024_15_64_8gp
+          - name: sfnn-txd-rijin
+            args: --features sfnn_halfkahm2txd_768_15_32_k3k3
+          - name: p2nnue-1024-opn-kh
+            args: --features p2nnue_halfkahm_1024_15_32_opn_kh
           - name: nnue-kp
             args: --features nnue_kp_256x2_32_32
           - name: nnue-halfkp
@@ -211,6 +215,10 @@ jobs:
             args: --features sfnn_ka2_4096_8_64_progress8x
           - name: sfnn-threat
             args: --features sfnn_halfkahm2_threat_1024_15_64_8gp
+          - name: sfnn-txd-rijin
+            args: --features sfnn_halfkahm2txd_768_15_32_k3k3
+          - name: p2nnue-1024-opn-kh
+            args: --features p2nnue_halfkahm_1024_15_32_opn_kh
           - name: nnue-kp
             args: --features nnue_kp_256x2_32_32
           - name: nnue-halfkp
@@ -259,6 +267,10 @@ jobs:
             args: --features sfnn_ka2_4096_8_64_progress8x
           - name: sfnn-threat
             args: --features sfnn_halfkahm2_threat_1024_15_64_8gp
+          - name: sfnn-txd-rijin
+            args: --features sfnn_halfkahm2txd_768_15_32_k3k3
+          - name: p2nnue-1024-opn-kh
+            args: --features p2nnue_halfkahm_1024_15_32_opn_kh
           - name: nnue-kp
             args: --features nnue_kp_256x2_32_32
           - name: nnue-halfkp

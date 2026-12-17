@@ -7,11 +7,12 @@
 //! build is the code it would be with the numbers written in place.
 //!
 //! [`YO996`] is YaneuraOu 9.96 (`yaneuraou-search.cpp`, `movepick.cpp`), the
-//! numbers every build but p2shogi's runs. [`P2V9`] is p2shogi v9: the
-//! `SPSA::*` values its `spsa_params.h` and the `release_defaults` table in
-//! `p2nnue.cpp` give it, and the 9.40-shaped formulas its search was tuned in
-//! (it is a fork of YaneuraOu 9.40), where those differ from 9.96's. A field's
-//! comment names the reference's spelling of it.
+//! default table. [`RIJIN`] is Rijin 1.0 (BulletOu's SPSA constants over 9.96).
+//! [`P2V9`] is p2shogi v9: the `SPSA::*` values its `spsa_params.h` and the
+//! `release_defaults` table in `p2nnue.cpp` give it, and the 9.40-shaped
+//! formulas its search was tuned in (it is a fork of YaneuraOu 9.40), where
+//! those differ from 9.96's. A field's comment names the reference's spelling
+//! of it.
 
 /// One engine's search constants.
 pub(crate) struct Tune {
@@ -93,21 +94,26 @@ pub(crate) struct Tune {
 
     // ---- Futility ----
     /// 9.40: `mult = BASE - TT_BONUS * !ttHit`, constant in depth; 9.96:
-    /// `min(45 + 4 depth, 85) - 20 * !ttHit`.
+    /// `min(BASE + SLOPE * depth, MAX) - TT_BONUS * !ttHit`.
     pub futility_v940: bool,
+    pub futility_v996_mult: (i32, i32, i32),
     pub futility_base: i32,
     pub futility_tt_bonus: i32,
     pub futility_improving: i32,
     pub futility_opp_worsening: i32,
     pub futility_corr_div: i32,
     pub futility_depth_lt: i32,
+    /// 9.96: `(W * beta + (1024 - W) * eval) / 1024`.
+    pub futility_beta_weight: i32,
 
     // ---- Null move ----
     pub nmp_depth_mult: i32,
     pub nmp_improving: i32,
     pub nmp_offset: i32,
-    /// 9.96's `50 * priorNMPFailHigh` bonus and `beta >= -2000` guard; 9.40
-    /// guards with `!is_loss(beta)` instead.
+    /// 9.96's `beta >= nmp_min_beta` guard (9.40 uses `!is_loss(beta)`).
+    pub nmp_min_beta: i32,
+    /// 9.96's `50 * priorNMPFailHigh` bonus and `beta >= nmp_min_beta` guard;
+    /// 9.40 guards with `!is_loss(beta)` instead.
     pub nmp_v996_extras: bool,
     /// `R = BASE + depth / DIV`; 9.96 also adds `(staticEval - beta) / 256` and
     /// takes one off on odd threads.
@@ -137,6 +143,8 @@ pub(crate) struct Tune {
     pub conthist_main: i32,
     /// `lmrDepth += history / DIV` (9.40, constant) or `/ lmr_divisor(depth)` (9.96, `None`).
     pub lmrdepth_div: Option<i32>,
+    /// `lmr_divisor(depth) = BASE + 7 * (min(depth, 16) - 8)^2`.
+    pub lmr_divisor_base: i32,
     /// `staticEval + BASE + NOBEST * !bestMove + LMR * lmrDepth + ALPHA * (staticEval > alpha)`.
     pub quietfut_base: i32,
     pub quietfut_nobest: i32,
@@ -165,6 +173,8 @@ pub(crate) struct Tune {
     pub se_multicut_ttmh: (i32, i32, i32),
     /// 9.96: multi-cut also corrects the static evaluation.
     pub se_multicut_corr: bool,
+    /// `((s_value - se) * SCALE / 1024).clamp(-256, 256)`.
+    pub se_multicut_corr_scale: i32,
     /// 9.40: a non-singular cut node gets `-2`, not `-3`.
     pub se_cutnode_minus2: bool,
     /// `is_shuffling`: `pliesFromNull < N || ply < P` (9.96: 6, 20) or `<= 6 || < 18` (9.40).
@@ -197,8 +207,9 @@ pub(crate) struct Tune {
     pub stat_mult: i32,
     /// `HIST_CONFIDENCE_SCALE`: extra `statScore * X / 4096` when the three terms agree in sign.
     pub hist_confidence: i32,
-    /// 9.96: `r += MULT * clamp(alpha - eval, -64, 96)` for a quiet move.
+    /// 9.96: `r += MULT * clamp(alpha - eval, LO, HI)` for a quiet move.
     pub lmr_alpha_mult: i32,
+    pub lmr_alpha_clamp: (i32, i32),
     pub lmr_allnode_num: i32,
     pub lmr_allnode_add: i32,
     /// 9.40: `d = max(1, min(newDepth - r/1024, newDepth + 2))`; 9.96 limits the
@@ -235,6 +246,8 @@ pub(crate) struct Tune {
     /// 9.40's linear continuation-history update with these weights for
     /// plies 1..6, or `None` for 9.96's consistency-multiplied five.
     pub conthist_v940: Option<[i32; 6]>,
+    /// 9.96's `(ply_offset, weight)` table for continuation-history updates.
+    pub conthist_v996: [(usize, i32); 5],
     pub conthist_near: i32,
     pub quiet_lowply: i32,
     pub quiet_cont: i32,
@@ -261,18 +274,22 @@ pub(crate) struct Tune {
     pub qs_futility: i32,
     pub qs_see: i32,
     /// 9.40: stand pat and the final value are `(v + beta) / 2`; 9.96 weights
-    /// them 441/1024 and 462/1024.
+    /// stand pat by `qs_stand_pat_weight / 1024` and the final value 462/1024.
     pub qs_halves: bool,
+    pub qs_stand_pat_weight: i32,
 
     // ---- Iterative deepening ----
     pub asp_delta_base: i32,
     pub asp_thread_step: i32,
     pub asp_mss_div: i64,
-    /// 9.40: `delta += delta / 3`; 9.96: `delta += 47 * delta / 128`.
+    /// 9.40: `delta += delta / 3`; 9.96: `delta += asp_widen_num * delta / 128`.
     pub asp_widen_v940: bool,
+    pub asp_widen_num: i32,
     /// 9.96's fail-high recovery, mate-seeking mode, per-`go` main-history decay
     /// and effort-weighted root averages. p2shogi (9.40) has none of them.
     pub v996_root: bool,
+    /// Per-`go` `mainHistory` scale numerator out of 1024 (when `v996_root`).
+    pub root_main_decay: i32,
     pub lowply_fill: i16,
     /// The lines printed after the search report each line's last completed
     /// score (`FINAL_PV_COMPLETED`).
@@ -303,7 +320,7 @@ pub(crate) struct Tune {
 }
 
 /// YaneuraOu 9.96.
-#[cfg_attr(feature = "p2nnue", allow(dead_code))]
+#[cfg_attr(any(feature = "p2nnue", feature = "rijin"), allow(dead_code))]
 pub(crate) const YO996: Tune = Tune {
     lmr_table_coeff: 2872,
     reduction_delta_mult: 0,
@@ -344,15 +361,18 @@ pub(crate) const YO996: Tune = Tune {
     razor_depth2: 0,
     razv_vmin: 0,
     futility_v940: false,
+    futility_v996_mult: (45, 4, 85),
     futility_base: 0,
     futility_tt_bonus: 20,
     futility_improving: 2789,
     futility_opp_worsening: 335,
     futility_corr_div: 198435,
     futility_depth_lt: 19,
+    futility_beta_weight: 661,
     nmp_depth_mult: 13,
     nmp_improving: 47,
     nmp_offset: 365,
+    nmp_min_beta: -2000,
     nmp_v996_extras: true,
     nmp_r_base: 7,
     nmp_r_div: 3,
@@ -372,6 +392,7 @@ pub(crate) const YO996: Tune = Tune {
     conthist_prune: -4136,
     conthist_main: 69,
     lmrdepth_div: None,
+    lmr_divisor_base: 3000,
     quietfut_base: 164,
     quietfut_nobest: 0,
     quietfut_lmr: 119,
@@ -395,6 +416,7 @@ pub(crate) const YO996: Tune = Tune {
     se_triple_ply: 43,
     se_multicut_ttmh: (-421, 110, i32::MIN),
     se_multicut_corr: true,
+    se_multicut_corr_scale: 664,
     se_cutnode_minus2: false,
     shuffling_v940: false,
     lmr_ttpv_base: 3023,
@@ -420,6 +442,7 @@ pub(crate) const YO996: Tune = Tune {
     stat_mult: 439,
     hist_confidence: 0,
     lmr_alpha_mult: 3,
+    lmr_alpha_clamp: (-64, 96),
     lmr_allnode_num: 276,
     lmr_allnode_add: 268,
     lmr_ext_v940: false,
@@ -446,6 +469,7 @@ pub(crate) const YO996: Tune = Tune {
     ttmh_bonus: 918,
     ttmh_malus: -747,
     conthist_v940: None,
+    conthist_v996: [(1, 520), (2, 390), (3, 145), (4, 251), (6, 209)],
     conthist_near: 73,
     quiet_lowply: 712,
     quiet_cont: 750,
@@ -468,11 +492,14 @@ pub(crate) const YO996: Tune = Tune {
     qs_futility: 306,
     qs_see: -74,
     qs_halves: false,
+    qs_stand_pat_weight: 441,
     asp_delta_base: 5,
     asp_thread_step: 1,
     asp_mss_div: 10193,
     asp_widen_v940: false,
+    asp_widen_num: 47,
     v996_root: true,
+    root_main_decay: 729,
     lowply_fill: 102,
     final_pv_completed: false,
     init_main: -5,
@@ -534,15 +561,18 @@ pub(crate) const P2V9: Tune = Tune {
     razor_depth2: 377,
     razv_vmin: 3,
     futility_v940: true,
+    futility_v996_mult: (45, 4, 85),
     futility_base: 73,
     futility_tt_bonus: 50,
     futility_improving: 2024,
     futility_opp_worsening: 467,
     futility_corr_div: 75964,
     futility_depth_lt: 15,
+    futility_beta_weight: 661,
     nmp_depth_mult: 9,
     nmp_improving: 30,
     nmp_offset: 132,
+    nmp_min_beta: -2000,
     nmp_v996_extras: false,
     nmp_r_base: 8,
     nmp_r_div: 2,
@@ -562,6 +592,7 @@ pub(crate) const P2V9: Tune = Tune {
     conthist_prune: -3971,
     conthist_main: 38,
     lmrdepth_div: Some(3712),
+    lmr_divisor_base: 3000,
     quietfut_base: 42,
     quietfut_nobest: 151,
     quietfut_lmr: 52,
@@ -585,6 +616,7 @@ pub(crate) const P2V9: Tune = Tune {
     se_triple_ply: 49,
     se_multicut_ttmh: (-424, 107, -3375),
     se_multicut_corr: false,
+    se_multicut_corr_scale: 664,
     se_cutnode_minus2: true,
     shuffling_v940: true,
     lmr_ttpv_base: 2445,
@@ -610,6 +642,7 @@ pub(crate) const P2V9: Tune = Tune {
     stat_mult: 462,
     hist_confidence: 150,
     lmr_alpha_mult: 0,
+    lmr_alpha_clamp: (-64, 96),
     lmr_allnode_num: 209,
     lmr_allnode_add: 260,
     lmr_ext_v940: true,
@@ -636,6 +669,7 @@ pub(crate) const P2V9: Tune = Tune {
     ttmh_bonus: 738,
     ttmh_malus: -645,
     conthist_v940: Some([1095, 687, 326, 975, 103, 1086]),
+    conthist_v996: [(1, 520), (2, 390), (3, 145), (4, 251), (6, 209)],
     conthist_near: 88,
     quiet_lowply: 751,
     quiet_cont: 820,
@@ -658,11 +692,14 @@ pub(crate) const P2V9: Tune = Tune {
     qs_futility: 189,
     qs_see: -63,
     qs_halves: true,
+    qs_stand_pat_weight: 441,
     asp_delta_base: 28,
     asp_thread_step: 1,
     asp_mss_div: 9172,
     asp_widen_v940: true,
+    asp_widen_num: 47,
     v996_root: false,
+    root_main_decay: 729,
     lowply_fill: 85,
     final_pv_completed: true,
     init_main: 68,
@@ -682,11 +719,216 @@ pub(crate) const P2V9: Tune = Tune {
     mp_partial_sort: -2807,
 };
 
+/// Rijin 1.0 (BulletOu's SPSA-tuned constants over YaneuraOu 9.96).
+#[cfg_attr(not(feature = "rijin"), allow(dead_code))]
+pub(crate) const RIJIN: Tune = Tune {
+    lmr_table_coeff: 2938,
+    reduction_delta_mult: 0,
+    reduction_noimproving: 213,
+    reduction_base: 927,
+    lmr_pv_sub: 503,
+    lmr_ttpv_add: 1020,
+    tt_cut_depth: 4,
+    tt_quiet_bonus: (124, 0, i32::MAX),
+    tt_prev_conthist_malus: -2059,
+    tt_cut_verify: true,
+    mate1_pv_only: false,
+    pv_reeval: false,
+    mate1_tt_raw: false,
+    corr_pcv: 13815,
+    corr_micv: 9794,
+    corr_nonpawn: 11595,
+    corr_cnt24: 8152,
+    corr_cnt6: 6437,
+    corr_cnt_none: 86221,
+    corr_upd_minor: 150,
+    corr_upd_nonpawn: 175,
+    corr_upd_c2: 139,
+    corr_upd_c4: 76,
+    corr_upd_c6: 35,
+    corr_end_best: 11,
+    corr_end_nobest: 18,
+    corr_end_scale: 1110,
+    evaldiff_lo: -48660,
+    evaldiff_hi: 41796,
+    evaldiff_offset: 15063,
+    evaldiff_main: 3008,
+    evaldiff_pawn: 3501,
+    hindsight_sum: 171,
+    razor_v940: false,
+    razor_depth: 324,
+    razor_base: 0,
+    razor_depth2: 0,
+    razv_vmin: 0,
+    futility_v940: false,
+    futility_v996_mult: (51, 5, 83),
+    futility_base: 0,
+    futility_tt_bonus: 21,
+    futility_improving: 2463,
+    futility_opp_worsening: 312,
+    futility_corr_div: 183437,
+    futility_depth_lt: 19,
+    futility_beta_weight: 685,
+    nmp_depth_mult: 14,
+    nmp_improving: 49,
+    nmp_offset: 339,
+    nmp_min_beta: -3386,
+    nmp_v996_extras: true,
+    nmp_r_base: 7,
+    nmp_r_div: 3,
+    iir_min_depth: 6,
+    iir_prior_reduction_max: None,
+    probcut_margin: 245,
+    probcut_improving: 63,
+    probcut_depth_sub: None,
+    small_probcut_margin: 399,
+    capfut_lmrdepth_lt: 8,
+    capfut_base: 256,
+    capfut_lmrdepth: 251,
+    capfut_capthist: 137,
+    capsee_depth: 175,
+    capsee_hist: 35,
+    capsee_clamp: false,
+    conthist_prune: -4245,
+    conthist_main: 71,
+    lmrdepth_div: None,
+    lmr_divisor_base: 3207,
+    quietfut_base: 158,
+    quietfut_nobest: 0,
+    quietfut_lmr: 119,
+    quietfut_alpha: 89,
+    quietfut_lmrdepth_lt: 12,
+    see_quiet: -23,
+    se_beta_base: 64,
+    se_beta_ttpv: 70,
+    se_beta_div: 63,
+    se_corr_div: 227918,
+    se_double_base: -2,
+    se_double_pv: 199,
+    se_double_nottc: 152,
+    se_double_ttmh: 1102,
+    se_double_ttmh_div: 114178,
+    se_double_ply: 41,
+    se_triple_base: 64,
+    se_triple_pv: 280,
+    se_triple_nottc: 199,
+    se_triple_ttpv: 87,
+    se_triple_ply: 40,
+    se_multicut_ttmh: (-448, 113, i32::MIN),
+    se_multicut_corr: true,
+    se_multicut_corr_scale: 691,
+    se_cutnode_minus2: false,
+    shuffling_v940: false,
+    lmr_ttpv_base: 2701,
+    lmr_ttpv_pv: 993,
+    lmr_ttpv_gt_alpha: 879,
+    lmr_ttpv_ttdepth: 820,
+    lmr_ttpv_ttdepth_cut: 866,
+    lmr_base_offset: 724,
+    lmr_movecount: 58,
+    lmr_corr_div: 27300,
+    lmr_cutnode: 3893,
+    lmr_cutnode_nottmove: 930,
+    lmr_ttcapture: 1157,
+    lmr_cutoff_base: 280,
+    lmr_cutoff_gt2: 1165,
+    lmr_cutoff_allnode: 1188,
+    lmr_ttmove: 2143,
+    lmr_ttmove_always: false,
+    stat_capture_pv: 879,
+    stat_main: 2223,
+    stat_c0: 1107,
+    stat_c1: 1048,
+    stat_mult: 451,
+    hist_confidence: 0,
+    lmr_alpha_mult: 4,
+    lmr_alpha_clamp: (-65, 97),
+    lmr_allnode_num: 281,
+    lmr_allnode_add: 268,
+    lmr_ext_v940: false,
+    lmr_deeper: 55,
+    lmr_shallower: 9,
+    post_lmr_conthist: 1394,
+    step18_nottmove: 1031,
+    step18_th1: 5160,
+    step18_th2: 5439,
+    alpha_depth_lo: 3,
+    alpha_depth_hi: 12,
+    alpha_depth_sub: 3,
+    stat_bonus: (140, -86, 1479),
+    stat_bonus_tt: 376,
+    stat_bonus_prev_div: 28,
+    stat_malus: (994, -241, 2166),
+    searched_bonus_num: None,
+    best_quiet_scale: 899,
+    quiet_malus_init: 1159,
+    quiet_malus_decay: 921,
+    best_capture_scale: 1427,
+    prev_conthist_malus: 713,
+    capture_malus: 1489,
+    ttmh_bonus: 889,
+    ttmh_malus: -809,
+    conthist_v940: None,
+    conthist_v996: [(1, 519), (2, 394), (3, 149), (4, 255), (6, 211)],
+    conthist_near: 75,
+    quiet_lowply: 702,
+    quiet_cont: 737,
+    quiet_pawn: (-4, 1052, 502),
+    fl_base: -247,
+    fl_stat_div: 102,
+    fl_depth: 62,
+    fl_depth_max: 399,
+    fl_movecount: 184,
+    fl_movecount_th: 9,
+    fl_eval: 137,
+    fl_eval_margin: 105,
+    fl_preveval: 157,
+    fl_preveval_margin: 83,
+    fl_scaled: (142, 84, 1249),
+    fl_cont: 262,
+    fl_main: 225,
+    fl_pawn: 326,
+    fl_capture: 860,
+    qs_futility: 298,
+    qs_see: -75,
+    qs_halves: false,
+    qs_stand_pat_weight: 471,
+    asp_delta_base: 7,
+    asp_thread_step: 1,
+    asp_mss_div: 9734,
+    asp_widen_v940: false,
+    asp_widen_num: 48,
+    v996_root: true,
+    root_main_decay: 689,
+    lowply_fill: 101,
+    final_pv_completed: false,
+    init_main: 3,
+    init_capture: -789,
+    init_pawn: -1281,
+    init_cont: -570,
+    init_contcorr: 4,
+    init_corr: -6,
+    mp_capture_pv_q8: 1837,
+    mp_quiet_main_q8: 503,
+    mp_quiet_pawn_q8: 577,
+    mp_quiet_check_see: -73,
+    mp_quiet_check_bonus: 16152,
+    mp_lowply_q8: 1974,
+    mp_good_quiet: -14545,
+    mp_good_capture_see_div: 19,
+    mp_partial_sort: -3574,
+};
+
+#[cfg(all(feature = "p2nnue", feature = "rijin"))]
+compile_error!("p2nnue and rijin are different engines; select one");
+
 /// The table this build searches with.
-#[cfg(not(feature = "p2nnue"))]
-pub(crate) const T: Tune = YO996;
 #[cfg(feature = "p2nnue")]
 pub(crate) const T: Tune = P2V9;
+#[cfg(feature = "rijin")]
+pub(crate) const T: Tune = RIJIN;
+#[cfg(not(any(feature = "p2nnue", feature = "rijin")))]
+pub(crate) const T: Tune = YO996;
 
 /// Whether this build is p2shogi's.
 pub(crate) const P2: bool = cfg!(feature = "p2nnue");
@@ -812,7 +1054,7 @@ pub(crate) fn king_zone_pressure(pos: &attic_state::Position) -> i32 {
             continue;
         }
         let enemy = kc.flip();
-        for from in board.color_bb(enemy).squares() {
+        for from in board.pieces_color(enemy).squares() {
             let pc = board.get(from).expect("occupied square holds a piece");
             let a = match (pc.kind, pc.promoted) {
                 (PieceKind::Pawn, false) => pawn_attacks(enemy, from),
@@ -830,7 +1072,7 @@ pub(crate) fn king_zone_pressure(pos: &attic_state::Position) -> i32 {
                 (PieceKind::Rook, true) => dragon_attacks(from, occ),
                 (PieceKind::King, _) => king_attacks(enemy, from),
             };
-            v += (a & empty_zone).count() as i32;
+            v += (a & empty_zone).popcount() as i32;
         }
     }
     v

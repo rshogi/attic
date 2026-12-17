@@ -322,6 +322,45 @@ impl Accumulator {
         }
     }
 
+    /// Incremental-only derive for lazy accumulator materialization when both
+    /// halves have deltas (`delta.is_both_incremental()`) and no threat list
+    /// lives inside the accumulator.
+    #[cfg(not(feature = "sfnn_threat"))]
+    #[inline]
+    pub fn derive_incremental(
+        src: &Accumulator,
+        dst: &mut Accumulator,
+        net: &NnueNetwork,
+        delta: &MoveDelta,
+    ) {
+        for color in [Color::Black, Color::White] {
+            let i = color.index();
+            let pd = delta
+                .half(color)
+                .expect("derive_incremental requires incremental halves");
+            transformer_kernel::derive_features(
+                &mut dst.perspectives[i],
+                &src.perspectives[i],
+                &net.ft_weights,
+                pd.added(),
+                pd.removed(),
+            );
+        }
+    }
+
+    /// Placeholder for `sfnn_threat` (never called because threat accumulators
+    /// update eagerly against `post_pos`).
+    #[cfg(feature = "sfnn_threat")]
+    #[inline]
+    pub fn derive_incremental(
+        _src: &Accumulator,
+        _dst: &mut Accumulator,
+        _net: &NnueNetwork,
+        _delta: &MoveDelta,
+    ) {
+        unreachable!("sfnn_threat updates eagerly in push_accumulator");
+    }
+
     /// Pack the accumulator into `out`, the byte input buffer for L1, as the
     /// module head describes.
     #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
@@ -331,6 +370,47 @@ impl Accumulator {
         let other_half = &self.perspectives[stm.flip().index()];
         post_ft_kernel::ewm_one_perspective(stm_half, &mut out[..HALF]);
         post_ft_kernel::ewm_one_perspective(other_half, &mut out[HALF..]);
+    }
+
+    /// Rijin's output transform: the same layout and the same clamp and multiply, on each half
+    /// with the doubled threat rows of `pos` added onto its lanes `0..128` and `384..512` first
+    /// (see [`crate::threat_txd`]). The accumulator itself carries no threat rows; they are
+    /// enumerated afresh here, as Rijin does at every evaluation.
+    ///
+    /// # Panics
+    /// Panics if `pos` is missing either king.
+    #[cfg(feature = "sfnn_txd")]
+    pub fn output_transform_txd(
+        &self,
+        net: &NnueNetwork,
+        pos: &attic_state::Position,
+        out: &mut [u8; FT_OUTPUT_DIMS],
+    ) {
+        let mut rows = crate::threat_txd::ThreatRows::new();
+        crate::threat_txd::collect(pos, &mut rows);
+        self.output_transform_txd_with_rows(net, pos.side_to_move(), &rows, out);
+    }
+
+    /// [`Self::output_transform_txd`] using pre-collected (and early-prefetched)
+    /// threat rows.
+    #[cfg(feature = "sfnn_txd")]
+    #[inline]
+    pub fn output_transform_txd_with_rows(
+        &self,
+        net: &NnueNetwork,
+        stm: Color,
+        rows: &crate::threat_txd::ThreatRows,
+        out: &mut [u8; FT_OUTPUT_DIMS],
+    ) {
+        const HALF: usize = HIDDEN_SIZE / 2;
+        for (color, dst) in [(stm, 0), (stm.flip(), HALF)] {
+            post_ft_kernel::ewm_one_perspective_txd(
+                &self.perspectives[color.index()],
+                &net.threat_weights,
+                rows.of(color),
+                &mut out[dst..dst + HALF],
+            );
+        }
     }
 
     /// The threat shape's output transform: the same layout, on an accumulator at the scale
@@ -372,9 +452,11 @@ impl Default for Accumulator {
     }
 }
 
-/// Whether every update is a rebuild (the `threat_force_refresh` checking build).
+/// Whether every update is a rebuild (the `threat_force_refresh` checking build). Under
+/// Rijin's shape the threat rows are always summed afresh, so what it rebuilds there is the
+/// HalfKA half, which the search otherwise derives move by move.
 const FORCE_REFRESH: bool = cfg!(all(
-    feature = "sfnn_threat",
+    any(feature = "sfnn_threat", feature = "sfnn_txd"),
     feature = "threat_force_refresh"
 ));
 

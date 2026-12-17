@@ -19,19 +19,18 @@
 //! The result is divided by the live [`fv_scale`] to produce the score.
 
 use attic_state::Position;
-#[cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
+#[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
 use attic_state::{Color, Square};
 
-#[cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
+#[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
 use crate::features::king_square;
 use crate::scale::fv_scale;
 use crate::simd::post_ft_kernel;
 use crate::transformer::{Accumulator, FT_OUTPUT_DIMS};
-#[cfg(feature = "nnue_standard")]
 use crate::types::FcKernels;
 #[cfg(feature = "sfnn")]
 use crate::types::HIDDEN1_DIMS;
-#[cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
+#[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
 use crate::types::LAYER_STACKS;
 use crate::types::{
     FC_0_INPUT_DIMS, FC_0_OUTPUT_DIMS, FC_0_PADDED_INPUT_DIMS, FC_1_INPUT_DIMS, FC_1_OUTPUT_DIMS,
@@ -41,9 +40,9 @@ use crate::types::{
 
 /// `k*ToIndex` tables from `stack_index_for_nnue`: the own-king rank contributes
 /// the coarse third `{0,3,6}`, the enemy-king rank the fine third `{0,1,2}`.
-#[cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
+#[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
 const F_RANK_TO_INDEX: [usize; 9] = [0, 0, 0, 3, 3, 3, 6, 6, 6];
-#[cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
+#[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
 const E_RANK_TO_INDEX: [usize; 9] = [0, 0, 0, 1, 1, 1, 2, 2, 2];
 
 /// Layer-stack selection for the progress shapes, which bucket by game progress
@@ -79,9 +78,11 @@ pub fn layer_stack_index(_pos: &Position) -> usize {
 /// forward frame and the enemy-king rank in the opposite one, then combined
 /// through the `k*ToIndex` tables and clamped to `[0, LAYER_STACKS)`.
 ///
+/// Rijin's 768 shape picks its stack by the same rule (`NNUE_SFNN_KING_BUCKET_TYPE_K3K3`).
+///
 /// # Panics
 /// Panics if either king is missing.
-#[cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
+#[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
 pub fn layer_stack_index(pos: &Position) -> usize {
     let stm = pos.side_to_move();
     let f_king = king_square(pos, stm);
@@ -124,7 +125,7 @@ pub fn evaluate(net: &NnueNetwork, pos: &Position) -> i32 {
 ///
 /// # Panics
 /// Panics if `pos` is missing either king (via bucket selection).
-#[cfg(not(feature = "sfnn_threat"))]
+#[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd")))]
 pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i32 {
     let bucket = layer_stack_index(pos);
     debug_assert!(bucket < net.stacks.len());
@@ -160,8 +161,44 @@ pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i3
     (raw / fv_scale()).clamp(-SCORE_LIMIT, SCORE_LIMIT)
 }
 
-/// The largest score magnitude Sirius lets the network produce.
-#[cfg(feature = "sfnn_threat")]
+/// Rijin's evaluation from a current accumulator: the HalfKA half the search keeps up to date,
+/// with the threat rows of `pos` added onto it at the output transform
+/// ([`Accumulator::output_transform_txd`]), then the stack of the kings' ranks. Divided by
+/// [`fv_scale`] and clamped to `+-31753` (`VALUE_MAX_EVAL`), as `ComputeScore` does.
+///
+/// # Panics
+/// Panics if `pos` is missing either king.
+#[cfg(feature = "sfnn_txd")]
+pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i32 {
+    let mut rows = crate::threat_txd::ThreatRows::new();
+    crate::threat_txd::collect(pos, &mut rows);
+    evaluate_with_txd_rows(net, acc, pos, &rows)
+}
+
+/// [`evaluate_with`] for Rijin's shape using threat rows collected (and
+/// prefetched) ahead of lazy accumulator materialization.
+#[cfg(feature = "sfnn_txd")]
+#[inline]
+pub fn evaluate_with_txd_rows(
+    net: &NnueNetwork,
+    acc: &Accumulator,
+    pos: &Position,
+    rows: &crate::threat_txd::ThreatRows,
+) -> i32 {
+    let bucket = layer_stack_index(pos);
+    debug_assert!(bucket < net.stacks.len());
+
+    let mut transformed = [0u8; FT_OUTPUT_DIMS];
+    acc.output_transform_txd_with_rows(net, pos.side_to_move(), rows, &mut transformed);
+
+    let score = per_layer_flow(&transformed, &net.stacks[bucket]);
+    // The single FV_SCALE consumption site.
+    (score / fv_scale()).clamp(-SCORE_LIMIT, SCORE_LIMIT)
+}
+
+/// The largest score magnitude Sirius lets the network produce (`VALUE_MAX_EVAL`, which
+/// Rijin's `ComputeScore` clamps to as well).
+#[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
 pub const SCORE_LIMIT: i32 = 31_753;
 
 /// Layer-stack forward pass over the transformed byte buffer, returning the raw
@@ -233,14 +270,59 @@ fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> 
 #[allow(dead_code)]
 fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
     let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
-    post_ft_kernel::affine_u7(
-        &mut fc_0_out,
-        &stack.fc_0_biases,
-        &stack.fc_0_weights,
-        transformed,
-        FC_0_INPUT_DIMS,
-        FC_0_PADDED_INPUT_DIMS,
-    );
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    if !stack.fc_0_weights_col.is_empty() {
+        post_ft_kernel::affine_u7_sparse(
+            &mut fc_0_out,
+            &stack.fc_0_biases,
+            &stack.fc_0_weights_col,
+            transformed,
+        );
+    } else {
+        match stack.fc_kernels {
+            FcKernels::WideFc0 => post_ft_kernel::affine_u7_wide(
+                &mut fc_0_out,
+                &stack.fc_0_biases,
+                &stack.fc_0_weights,
+                transformed,
+                FC_0_INPUT_DIMS,
+                FC_0_PADDED_INPUT_DIMS,
+            ),
+            FcKernels::Plain => post_ft_kernel::affine_u7(
+                &mut fc_0_out,
+                &stack.fc_0_biases,
+                &stack.fc_0_weights,
+                transformed,
+                FC_0_INPUT_DIMS,
+                FC_0_PADDED_INPUT_DIMS,
+            ),
+            FcKernels::Mismatched => {
+                panic!("the network's dense layers are not the sizes this build's shape needs")
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    match stack.fc_kernels {
+        FcKernels::WideFc0 => post_ft_kernel::affine_u7_wide(
+            &mut fc_0_out,
+            &stack.fc_0_biases,
+            &stack.fc_0_weights,
+            transformed,
+            FC_0_INPUT_DIMS,
+            FC_0_PADDED_INPUT_DIMS,
+        ),
+        FcKernels::Plain => post_ft_kernel::affine_u7(
+            &mut fc_0_out,
+            &stack.fc_0_biases,
+            &stack.fc_0_weights,
+            transformed,
+            FC_0_INPUT_DIMS,
+            FC_0_PADDED_INPUT_DIMS,
+        ),
+        FcKernels::Mismatched => {
+            panic!("the network's dense layers are not the sizes this build's shape needs")
+        }
+    }
 
     // The first HIDDEN1_DIMS outputs feed both activations; the next is reserved
     // for the post-fc_2 shortcut.
@@ -291,6 +373,38 @@ fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) 
 #[cfg(feature = "nnue_standard")]
 fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
     let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    if !stack.fc_0_weights_col.is_empty() {
+        post_ft_kernel::affine_u7_sparse(
+            &mut fc_0_out,
+            &stack.fc_0_biases,
+            &stack.fc_0_weights_col,
+            transformed,
+        );
+    } else {
+        match stack.fc_kernels {
+            FcKernels::WideFc0 => post_ft_kernel::affine_u7_wide(
+                &mut fc_0_out,
+                &stack.fc_0_biases,
+                &stack.fc_0_weights,
+                transformed,
+                FC_0_INPUT_DIMS,
+                FC_0_PADDED_INPUT_DIMS,
+            ),
+            FcKernels::Plain => post_ft_kernel::affine_u7(
+                &mut fc_0_out,
+                &stack.fc_0_biases,
+                &stack.fc_0_weights,
+                transformed,
+                FC_0_INPUT_DIMS,
+                FC_0_PADDED_INPUT_DIMS,
+            ),
+            FcKernels::Mismatched => {
+                panic!("the network's dense layers are not the sizes this build's shape needs")
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     // The kernels below load by pointer and trust the layer sizes, which
     // `NetworkStack` proved once when it was built. The widest layer, fc_0,
     // adds eight chunks of `maddubs` results in `i16` when its weights were
@@ -504,11 +618,13 @@ mod tests {
 
         assert_eq!(per_layer_flow(&transformed, stack), 1_256);
         // Whole-pipeline division by the default FV_SCALE: 1_256 / 16 = 78 (1_256 / 26 = 48 for
-        // the threat shape, whose default is Sirius's).
+        // the threat shape, whose default is Sirius's, and 1_256 / 24 = 52 for Rijin's).
         assert_eq!(
             per_layer_flow(&transformed, stack) / crate::scale::FV_SCALE_DEFAULT,
             if cfg!(feature = "sfnn_threat") {
                 48
+            } else if cfg!(feature = "sfnn_txd") {
+                52
             } else {
                 78
             }
@@ -771,7 +887,7 @@ mod tests {
 
     /// An SFEN-parsing oracle for the bucket index, sharing no code with
     /// [`layer_stack_index`].
-    #[cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
+    #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
     fn oracle_bucket(sfen: &str) -> usize {
         let mut parts = sfen.split_whitespace();
         let board = parts.next().unwrap();
@@ -820,7 +936,7 @@ mod tests {
     // progress instead and never look at the kings, so these say nothing there. `oracle_bucket`
     // itself stays valid as a statement about the reference's king rule — it is
     // the *binding* to `layer_stack_index` that is shape-specific.
-    #[cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
+    #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
     #[test]
     fn layer_stack_index_matches_oracle_on_each_bucket() {
         for (expected, sfen) in BUCKET_FIXTURES {
@@ -835,7 +951,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
+    #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
     #[test]
     fn layer_stack_index_white_to_move_mirrors_ranks() {
         let sfen = "8k/9/9/9/9/9/9/9/8K w - 1";
@@ -843,7 +959,7 @@ mod tests {
         assert_eq!(layer_stack_index(&parse_sfen(sfen).unwrap()), 8);
     }
 
-    #[cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
+    #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
     #[test]
     fn layer_stack_index_startpos_is_eight() {
         let startpos = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";

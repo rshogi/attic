@@ -152,7 +152,7 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
         },
         OptionDecl::Spin {
             name: "Threads",
-            default: 4,
+            default: threads_default(),
             min: 1,
             max: max_threads(),
         },
@@ -167,8 +167,8 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
             default: "eval",
         },
         // NNUE fixed-point output scale. Suisho-family nets recommend 24 or
-        // more. The default is the evaluator's own: 16 for every shape but
-        // Sirius's, whose network is divided by 26.
+        // more. The default is the evaluator's own: 16 for most shapes, 26 for
+        // Sirius, and 24 for Rijin 1.0.
         OptionDecl::Spin {
             name: "FV_SCALE",
             default: FV_SCALE_DEFAULT as i64,
@@ -246,7 +246,7 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
         // the default is effectively unreachable.
         OptionDecl::Spin {
             name: "ResignValue",
-            default: 99999,
+            default: if cfg!(feature = "rijin") { 3000 } else { 99999 },
             min: 0,
             max: 99999,
         },
@@ -310,7 +310,66 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
         },
     ]);
 
+    // Rijin 1.0's own options, with the values its release ships: the decay of the
+    // evaluation over a run without progress, and the opening time scale.
+    if cfg!(feature = "rijin") {
+        decls.extend([
+            OptionDecl::Check {
+                name: "QuietDecay",
+                default: true,
+            },
+            OptionDecl::Spin {
+                name: "QuietDecayStart",
+                default: 16,
+                min: 0,
+                max: 1000,
+            },
+            OptionDecl::Spin {
+                name: "QuietDecayEnd",
+                default: 24,
+                min: 1,
+                max: 1001,
+            },
+            OptionDecl::Spin {
+                name: "QuietDecayBucket",
+                default: 4,
+                min: 1,
+                max: 1000,
+            },
+            OptionDecl::Spin {
+                name: "OpeningTimeRatio",
+                default: 40,
+                min: 1,
+                max: 100,
+            },
+            OptionDecl::Spin {
+                name: "OpeningTimePly",
+                default: 30,
+                min: 0,
+                max: 1000,
+            },
+            OptionDecl::Spin {
+                name: "OpeningTimeEval",
+                default: 100,
+                min: 0,
+                max: 100000,
+            },
+        ]);
+    }
+
     decls
+}
+
+/// `Threads`' default: YaneuraOu's 4, or under Rijin's release build every logical core.
+fn threads_default() -> i64 {
+    if cfg!(feature = "rijin") {
+        std::thread::available_parallelism()
+            .map(|n| n.get() as i64)
+            .unwrap_or(1)
+            .clamp(1, max_threads())
+    } else {
+        4
+    }
 }
 
 /// The opening-book option group, in the reference registration order. `v2`
@@ -792,7 +851,10 @@ mod tests {
     fn defaults_are_loaded_from_declarations() {
         let s = OptionStore::new();
         assert_eq!(s.get("USI_Hash"), Some(&OptionValue::Spin(1024)));
-        assert_eq!(s.get("Threads"), Some(&OptionValue::Spin(4)));
+        assert_eq!(
+            s.get("Threads"),
+            Some(&OptionValue::Spin(threads_default()))
+        );
         assert_eq!(s.get("MultiPV"), Some(&OptionValue::Spin(1)));
         assert_eq!(
             s.get("EvalDir"),
@@ -824,7 +886,10 @@ mod tests {
         assert_eq!(s.get("OutputFailLHPV"), Some(&OptionValue::Check(true)));
         assert_eq!(s.get("DrawValueBlack"), Some(&OptionValue::Spin(-2)));
         assert_eq!(s.get("DrawValueWhite"), Some(&OptionValue::Spin(-2)));
-        assert_eq!(s.get("ResignValue"), Some(&OptionValue::Spin(99999)));
+        assert_eq!(
+            s.get("ResignValue"),
+            Some(&OptionValue::Spin(RESIGN_DEFAULT))
+        );
         assert_eq!(
             s.get("GenerateAllLegalMoves"),
             Some(&OptionValue::Check(false))
@@ -871,8 +936,14 @@ mod tests {
         assert_eq!(s.get("FlippedBook"), Some(&OptionValue::Check(true)));
 
         assert_eq!(s.get("USI_Hash"), Some(&OptionValue::Spin(1024)));
-        assert_eq!(s.get("Threads"), Some(&OptionValue::Spin(4)));
-        assert_eq!(s.get("ResignValue"), Some(&OptionValue::Spin(99999)));
+        assert_eq!(
+            s.get("Threads"),
+            Some(&OptionValue::Spin(threads_default()))
+        );
+        assert_eq!(
+            s.get("ResignValue"),
+            Some(&OptionValue::Spin(RESIGN_DEFAULT))
+        );
     }
 
     #[test]
@@ -1193,6 +1264,49 @@ mod tests {
                 "USI_Ponder",
                 "Stochastic_Ponder",
             ]
+            .into_iter()
+            .chain(
+                RIJIN_OPTIONS
+                    .iter()
+                    .copied()
+                    .filter(|_| cfg!(feature = "rijin"))
+            )
+            .collect::<Vec<_>>()
+        );
+    }
+
+    /// The options only Rijin's build declares, after every other.
+    #[cfg(not(feature = "p2nnue"))]
+    const RIJIN_OPTIONS: &[&str] = &[
+        "QuietDecay",
+        "QuietDecayStart",
+        "QuietDecayEnd",
+        "QuietDecayBucket",
+        "OpeningTimeRatio",
+        "OpeningTimePly",
+        "OpeningTimeEval",
+    ];
+
+    /// `ResignValue`'s default: YaneuraOu's 99999, Rijin's release 3000.
+    #[cfg(not(feature = "p2nnue"))]
+    const RESIGN_DEFAULT: i64 = if cfg!(feature = "rijin") { 3000 } else { 99999 };
+
+    #[test]
+    #[cfg(feature = "rijin")]
+    fn rijin_declares_its_release_defaults() {
+        let s = OptionStore::new();
+        assert_eq!(s.get("QuietDecay"), Some(&OptionValue::Check(true)));
+        assert_eq!(s.get("QuietDecayStart"), Some(&OptionValue::Spin(16)));
+        assert_eq!(s.get("QuietDecayEnd"), Some(&OptionValue::Spin(24)));
+        assert_eq!(s.get("QuietDecayBucket"), Some(&OptionValue::Spin(4)));
+        assert_eq!(s.get("OpeningTimeRatio"), Some(&OptionValue::Spin(40)));
+        assert_eq!(s.get("OpeningTimePly"), Some(&OptionValue::Spin(30)));
+        assert_eq!(s.get("OpeningTimeEval"), Some(&OptionValue::Spin(100)));
+        assert_eq!(s.get("FV_SCALE"), Some(&OptionValue::Spin(24)));
+        assert_eq!(s.get("ResignValue"), Some(&OptionValue::Spin(3000)));
+        assert_eq!(
+            s.get("BookFile"),
+            Some(&OptionValue::Combo("no_book".to_string()))
         );
     }
 }

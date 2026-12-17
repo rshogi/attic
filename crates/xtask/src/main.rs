@@ -275,12 +275,19 @@ fn main() -> ExitCode {
         },
         Command::BuildPgo(args) => match pgo::build_pgo(&args) {
             Ok(outcome) => {
-                println!("profile-guided binary: {}", outcome.binary.display());
-                println!("merged profile: {}", outcome.profile.display());
-                println!(
-                    "training: {} positions, go nodes {} each",
-                    outcome.positions, outcome.nodes
-                );
+                if outcome.instrumented_only {
+                    println!("instrumented binary: {}", outcome.binary.display());
+                    println!("raw profile dir: {}", outcome.profile.display());
+                } else {
+                    println!("profile-guided binary: {}", outcome.binary.display());
+                    println!("merged profile: {}", outcome.profile.display());
+                    if outcome.positions > 0 {
+                        println!(
+                            "training: {} positions, go nodes {} each",
+                            outcome.positions, outcome.nodes
+                        );
+                    }
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => {

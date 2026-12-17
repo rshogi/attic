@@ -358,6 +358,14 @@ pub mod post_ft_kernel {
             super::avx2_post_ft::affine_u7_wide(output, biases, weights, input, in_dims, padded_in)
         }
     }
+
+    /// Sparse-input `fc_0` kernel over column-major `weights_col`.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn affine_u7_sparse(output: &mut [i32], biases: &[i32], weights_col: &[i8], input: &[u8]) {
+        // SAFETY: a build enabling avx512bw enables avx2 with it.
+        unsafe { super::avx2_post_ft::affine_u7_sparse(output, biases, weights_col, input) }
+    }
 }
 
 /// Output-transform and layer element-wise kernels — scalar arm (the AVX-512 arm
@@ -441,6 +449,14 @@ pub mod post_ft_kernel {
         }
     }
 
+    /// Sparse-input `fc_0` kernel over column-major `weights_col`.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn affine_u7_sparse(output: &mut [i32], biases: &[i32], weights_col: &[i8], input: &[u8]) {
+        // SAFETY: this module is compiled only into an AVX2 build.
+        unsafe { super::avx2_post_ft::affine_u7_sparse(output, biases, weights_col, input) }
+    }
+
     /// Pairwise element-wise multiply for one perspective half. Used by the SFNN
     /// output transform only.
     #[inline]
@@ -459,6 +475,14 @@ pub mod post_ft_kernel {
     pub fn ewm_one_perspective_file_scale(half: &[i16], out: &mut [u8]) {
         // SAFETY: see `ewm_one_perspective`.
         unsafe { super::avx2_post_ft::ewm_one_perspective_file_scale(half, out) }
+    }
+
+    /// Rijin's element-wise multiply: one perspective with its threat rows added on.
+    #[cfg(feature = "sfnn_txd")]
+    #[inline]
+    pub fn ewm_one_perspective_txd(half: &[i16], weights: &[i8], rows: &[u32], out: &mut [u8]) {
+        // SAFETY: see `ewm_one_perspective`.
+        unsafe { super::avx2_post_ft::ewm_one_perspective_txd(half, weights, rows, out) }
     }
 
     /// Clipped ReLU.
@@ -480,6 +504,8 @@ pub mod post_ft_kernel {
 pub mod post_ft_kernel {
     #[cfg(feature = "sfnn_threat")]
     pub use super::scalar_post_ft::ewm_one_perspective_file_scale;
+    #[cfg(feature = "sfnn_txd")]
+    pub use super::scalar_post_ft::ewm_one_perspective_txd;
     pub use super::scalar_post_ft::{
         affine, affine_u7, affine_u7_wide, clipped_relu, ewm_one_perspective, sqr_clipped_relu,
     };

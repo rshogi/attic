@@ -40,6 +40,12 @@ sfnn_ka2_4096_8_64_progress8x = ["sfnn_ka2"]
 # integer game-phase sum and blended across a stack boundary. It has no
 # `progress.bin`, and its output scale is 26. See `src/threat.rs` and `src/gp.rs`.
 sfnn_halfkahm2_threat_1024_15_64_8gp = ["sfnn_threat"]
+# Rijin 1.0's network (BulletOu, `SFNN_halfkahm2txd_768_15_32_k3k3`): HalfKA_hm2 at 768,
+# the two perspectives multiplied, nine stacks by the kings' ranks as the 1536 shape picks
+# them, plus Rijin's threat features (`ThreatProfile 10` with the defended flag, 192,640
+# rows) summed afresh at every evaluation onto the first 128 lanes of each half. Its output
+# scale is 24. See `src/threat_txd.rs`.
+sfnn_halfkahm2txd_768_15_32_k3k3 = ["sfnn_txd"]
 # YaneuraOu's standard shapes. One dense stack, no bucketing, and the
 # perspectives concatenated rather than multiplied — see `NetDims::KP256`. The
 # name spells the architecture the way YaneuraOu does: feature set, transformer
@@ -68,6 +74,9 @@ nnue_halfkp_768x2_16_64 = ["nnue_standard", "nnue_halfkp"]
 #   sfnn_threat          ... that adds the threat features to the accumulator and picks
 #                        its stack from an integer game-phase sum (Sirius). Not a
 #                        progress shape: no `progress.bin`
+#   sfnn_txd             ... that adds Rijin's threat features (attacks between the pieces
+#                        and whether the target is defended) at the output transform and
+#                        picks its stack by the kings' ranks (Rijin 1.0)
 #   nnue_standard        every YaneuraOu standard shape
 #   nnue_kp              ... whose features are K+P
 #   nnue_halfkp          ... whose features are `HalfKP`
@@ -104,6 +113,7 @@ sfnn_threat = ["sfnn"]
 # Internal: the p2shogi shape. Not an SFNN shape: its own reader, accumulator and
 # forward pass, behind the names the search binds to (like `sym` and `hce`).
 p2nnue = ["attic-state/p2-repetition"]
+sfnn_txd = ["sfnn"]
 nnue_standard = []
 nnue_kp = []
 nnue_halfkp = []
@@ -197,6 +207,13 @@ required-features = ["nnue_standard"]
 [[example]]
 name = "p2_dump"
 required-features = ["p2nnue"]
+
+[[example]]
+name = "rijin_positions"
+
+[[example]]
+name = "rijin_eval"
+required-features = ["sfnn_txd"]
 
 [[example]]
 name = "clip_dump"

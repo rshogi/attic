@@ -70,6 +70,33 @@ usiok\n";
     if cfg!(feature = "p2nnue") {
         return;
     }
+    // Rijin's build ships its release defaults: every logical core, resign at 3000, and its
+    // own options last.
+    let expected = if cfg!(feature = "rijin") {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        expected
+            .replace(
+                "option name Threads type spin default 4 ",
+                &format!("option name Threads type spin default {cores} "),
+            )
+            .replace(
+                "option name ResignValue type spin default 99999 ",
+                "option name ResignValue type spin default 3000 ",
+            )
+            .replace(
+                "usiok\n",
+                "option name QuietDecay type check default true\n\
+option name QuietDecayStart type spin default 16 min 0 max 1000\n\
+option name QuietDecayEnd type spin default 24 min 1 max 1001\n\
+option name QuietDecayBucket type spin default 4 min 1 max 1000\n\
+option name OpeningTimeRatio type spin default 40 min 1 max 100\n\
+option name OpeningTimePly type spin default 30 min 0 max 1000\n\
+option name OpeningTimeEval type spin default 100 min 0 max 100000\n\
+usiok\n",
+            )
+    } else {
+        expected
+    };
     assert_eq!(out, expected);
 }
 

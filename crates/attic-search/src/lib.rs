@@ -16,6 +16,7 @@ pub mod book;
 pub mod history;
 pub mod movepick;
 pub mod qsearch;
+pub mod rijin;
 pub mod root;
 pub mod timeman;
 pub mod tune;
@@ -28,7 +29,8 @@ pub use attic_eval::{FV_SCALE_DEFAULT, fv_scale, set_fv_scale};
 // The same, for the counters a `clip_stats` build has: the `clipstats` command reads them.
 #[cfg(feature = "clip_stats")]
 pub use attic_eval::manaka::clip_stats;
-pub use timeman::{TimeInput, TimeManagement};
+pub use rijin::QuietDecay;
+pub use timeman::{OpeningTimeScale, TimeInput, TimeManagement};
 
 /// p2shogi v9's run-time knobs and root hooks, for the USI layer (which may not
 /// reach the evaluator directly).

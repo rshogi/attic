@@ -349,11 +349,28 @@ impl PerspectiveDelta {
 
 /// The per-frame token delta a move induces, computed from the pre-move
 /// position without scanning the board.
+#[derive(Clone, Copy)]
 pub struct MoveDelta {
     halves: [PerspectiveDelta; Color::COUNT],
 }
 
 impl MoveDelta {
+    /// Empty sentinel delta (used to preallocate the lazy accumulator delta stack).
+    pub const EMPTY: MoveDelta = MoveDelta {
+        halves: [PerspectiveDelta {
+            removed: [0; 2],
+            added: [0; 2],
+            n_removed: 0,
+            n_added: 0,
+        }; Color::COUNT],
+    };
+
+    /// Token deltas are always incremental for both perspectives.
+    #[inline]
+    pub fn is_both_incremental(&self) -> bool {
+        true
+    }
+
     /// This move's delta for `frame`. Always `Some`: the signature is the one
     /// the shapes that can need a rebuild have, so the search is written once.
     #[inline]

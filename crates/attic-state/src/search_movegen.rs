@@ -1096,6 +1096,13 @@ impl Position {
         self.check_info().in_check
     }
 
+    /// Whether the side to move is already attacking the opposing king.
+    pub fn opponent_in_check(&self) -> bool {
+        let side = self.side_to_move();
+        self.king_square(side.flip())
+            .is_some_and(|king| is_attacked_by(self.board(), king, side))
+    }
+
     /// True iff `sq` is attacked by any piece of `attacker`, with `discount`
     /// treated as empty (`effected_to(attacker, sq, discount)`).
     ///

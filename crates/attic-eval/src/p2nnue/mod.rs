@@ -388,10 +388,11 @@ pub fn select_offset_table(sente: bool) {
     params::OFFSET_USE_SENTE.with(|c| c.set(sente));
 }
 
-/// Forget the root's scale, so that an evaluation outside a search uses its own.
+/// Forget this thread's root scale, so that an evaluation outside a search uses
+/// its own. `ROOT_EFF_FV` is left intact for the USI layer's post-search display
+/// rescaling (`display_cp`) and `note_root_result`.
 pub fn search_end() {
     params::ROOT_EFF_FV_LOCAL.with(|c| c.set(0));
-    params::ROOT_EFF_FV.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// A centipawn score as the reference prints it: rescaled from the root's scale to

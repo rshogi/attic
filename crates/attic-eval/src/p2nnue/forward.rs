@@ -110,8 +110,7 @@ fn tail<const M: usize, const OUT2: usize, const PAD: usize>(
     #[repr(C, align(64))]
     struct Aligned<const P: usize>([i16; P]);
     let mut l2in = Aligned([0i16; PAD]);
-    for i in 0..M {
-        let v = l1[i];
+    for (i, &v) in l1.iter().take(M).enumerate() {
         let sqr = ((i64::from(v) * i64::from(v)) >> sq_shift) as i32;
         l2in.0[i] = clampi(sqr, 0, ACT_MAX) as i16;
         l2in.0[M + i] = clampi(v >> lin_shift, 0, ACT_MAX) as i16;

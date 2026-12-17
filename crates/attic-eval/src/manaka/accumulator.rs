@@ -324,6 +324,30 @@ impl Accumulator {
             }
         }
     }
+
+    /// Incremental-only derive for lazy accumulator materialization when both
+    /// halves have deltas (`delta.is_both_incremental()`).
+    #[inline]
+    pub fn derive_incremental(
+        src: &Accumulator,
+        dst: &mut Accumulator,
+        net: &SymNetwork,
+        delta: &MoveDelta,
+    ) {
+        for color in [Color::Black, Color::White] {
+            let i = color.index();
+            let half = delta
+                .half(color)
+                .expect("derive_incremental requires incremental halves");
+            accumulate(
+                &src.sums[i],
+                &mut dst.sums[i],
+                &net.embed,
+                half.removed(),
+                half.added(),
+            );
+        }
+    }
 }
 
 // The KP and HalfKP spaces have no pair table, second moment or square field
@@ -393,6 +417,37 @@ impl Accumulator {
             // The power sums depend on nothing but the rows being taken out and put
             // in, and in what order, so they go in one pass ahead of the tables that
             // read `active`.
+            accumulate(
+                &src.sums[i],
+                &mut dst.sums[i],
+                &net.embed,
+                half.removed(),
+                half.added(),
+            );
+            dst.pair[i].copy_from_slice(&src.pair[i]);
+            dst.moment[i].copy_from_slice(&src.moment[i]);
+            dst.field[i].copy_from_slice(&src.field[i]);
+            dst.active[i].clone_from(&src.active[i]);
+        }
+        let [black, white] = halves;
+        dst.touch_tokens(net, black, white);
+    }
+
+    /// Incremental-only derive for lazy accumulator materialization.
+    #[inline]
+    pub fn derive_incremental(
+        src: &Accumulator,
+        dst: &mut Accumulator,
+        net: &SymNetwork,
+        delta: &MoveDelta,
+    ) {
+        let halves = [Color::Black, Color::White]
+            .map(|color| delta.half(color).expect("a token delta is never a rebuild"));
+        if HM {
+            Self::derive_hm(src, dst, net, &halves);
+            return;
+        }
+        for (i, half) in halves.iter().enumerate() {
             accumulate(
                 &src.sums[i],
                 &mut dst.sums[i],

@@ -790,11 +790,26 @@ impl PerspectiveDelta {
 
 /// The per-perspective feature delta a move induces, computed straight from the
 /// pre-move position without the [`active_features`] scan.
+#[derive(Clone, Copy)]
 pub struct MoveDelta {
     halves: [PerspectiveDelta; Color::COUNT],
 }
 
 impl MoveDelta {
+    /// Empty sentinel delta (used to preallocate the lazy accumulator delta stack).
+    pub const EMPTY: MoveDelta = MoveDelta {
+        halves: [PerspectiveDelta::REBUILD; Color::COUNT],
+    };
+
+    /// Whether both perspectives can be derived incrementally without reading
+    /// the post-move position or finny cache.
+    #[inline]
+    pub fn is_both_incremental(&self) -> bool {
+        !cfg!(feature = "threat_force_refresh")
+            && !self.halves[0].rebuild
+            && !self.halves[1].rebuild
+    }
+
     /// This move's delta for `perspective`, or `None` if that perspective's own
     /// king moved and its half must be refreshed from scratch.
     #[inline]

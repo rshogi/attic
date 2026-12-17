@@ -161,14 +161,21 @@ fn captured_code(p: Piece) -> usize {
 
 /// `captureHistory[pc][to][type_of(captured)]` — the capture-ordering bonus for
 /// "moved piece `pc` captures a `captured`-type piece on square `to`".
+///
+/// Rijin's build (`ENG_YP2`, YaneuraOu 10 / Stockfish) splits each `[pc][to]` entry in two by
+/// whether the other side attacks `to`: `[pc][to][attacked][type_of(captured)]`. Every other
+/// build has one slot there and ignores the flag.
 pub struct CapturePieceToHistory {
     table: LargePageArray<i16>,
 }
 
+/// Slots of the `attacked` dimension: two in Rijin's build, one in every other.
+const ATTACKED_NB: usize = if cfg!(feature = "rijin") { 2 } else { 1 };
+
 impl Default for CapturePieceToHistory {
     fn default() -> Self {
         Self {
-            table: LargePageArray::zeroed(PIECE_NB * SQ_NB * CAPTURED_NB),
+            table: LargePageArray::zeroed(PIECE_NB * SQ_NB * ATTACKED_NB * CAPTURED_NB),
         }
     }
 }
@@ -190,24 +197,54 @@ impl CapturePieceToHistory {
         &self.table
     }
 
-    fn index(moved: Piece, to: Square, captured: Piece) -> usize {
-        (piece_code(moved) * SQ_NB + to.index() as usize) * CAPTURED_NB + captured_code(captured)
+    #[inline(always)]
+    fn base(moved: Piece, to: Square, attacked: bool) -> usize {
+        ((piece_code(moved) * SQ_NB + to.index() as usize) * ATTACKED_NB
+            + (attacked as usize & (ATTACKED_NB - 1)))
+            * CAPTURED_NB
+    }
+
+    fn index(moved: Piece, to: Square, attacked: bool, captured: Piece) -> usize {
+        Self::base(moved, to, attacked) + captured_code(captured)
     }
 
     /// The bonus for `moved` capturing `captured` on `to`.
     pub fn get(&self, moved: Piece, to: Square, captured: Piece) -> i32 {
-        self.table[Self::index(moved, to, captured)] as i32
+        self.get_at(moved, to, false, captured)
+    }
+
+    /// [`Self::get`] in the slot for whether `to` is attacked (Rijin's build; ignored in the
+    /// others).
+    pub fn get_at(&self, moved: Piece, to: Square, attacked: bool, captured: Piece) -> i32 {
+        self.table[Self::index(moved, to, attacked, captured)] as i32
     }
 
     /// The entry for `moved` moving to an **empty** `to` — the index-`0` victim
     /// slot the main search reads for a non-capturing check.
     pub fn get_empty(&self, moved: Piece, to: Square) -> i32 {
-        self.table[(piece_code(moved) * SQ_NB + to.index() as usize) * CAPTURED_NB] as i32
+        self.get_empty_at(moved, to, false)
+    }
+
+    /// [`Self::get_empty`] in the slot for whether `to` is attacked.
+    pub fn get_empty_at(&self, moved: Piece, to: Square, attacked: bool) -> i32 {
+        self.table[Self::base(moved, to, attacked)] as i32
     }
 
     /// Gravity-update the entry for `moved` capturing `captured` on `to`.
     pub fn update(&mut self, moved: Piece, to: Square, captured: Piece, bonus: i32) {
-        let i = Self::index(moved, to, captured);
+        self.update_at(moved, to, false, captured, bonus);
+    }
+
+    /// [`Self::update`] in the slot for whether `to` is attacked.
+    pub fn update_at(
+        &mut self,
+        moved: Piece,
+        to: Square,
+        attacked: bool,
+        captured: Piece,
+        bonus: i32,
+    ) {
+        let i = Self::index(moved, to, attacked, captured);
         self.table[i] = apply_gravity(self.table[i], bonus, CAPTURE_HISTORY_D);
     }
 }
@@ -665,6 +702,20 @@ impl ContinuationCorrectionHistory {
         self.table[plane][piece_code(pc)][to.index() as usize] as i32
     }
 
+    /// Issue an L1 prefetch hint for `table[plane][pc][to]` (`ENG_HISTPF`).
+    #[inline]
+    pub fn prefetch_at(&self, plane: usize, pc: Piece, to: Square) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            let ptr = &self.table[plane][piece_code(pc)][to.index() as usize] as *const i16;
+            // SAFETY: non-faulting hint to a valid table element.
+            unsafe { _mm_prefetch(ptr.cast::<i8>(), _MM_HINT_T0) };
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (plane, pc, to);
+    }
+
     /// Gravity-update the inner `[pc][to]` entry in `plane`.
     pub fn update_at(&mut self, plane: usize, pc: Piece, to: Square, bonus: i32) {
         let cell = &mut self.table[plane][piece_code(pc)][to.index() as usize];
@@ -897,6 +948,10 @@ mod shared_tests {
 
     /// Init values: pawn `-1338`, correction `-5`, continuation `-586`, across
     /// distinct slots.
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     #[cfg(not(feature = "p2nnue"))]
