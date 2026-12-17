@@ -68,7 +68,12 @@ fn format_score(v: Value) -> String {
         let mate = if v > 0 { distance } else { -distance };
         format!("mate {mate}")
     } else {
-        format!("cp {}", 100 * v / PAWN_VALUE)
+        let cp = 100 * v / PAWN_VALUE;
+        // p2shogi prints centipawns at `FV_SCALE_DISPLAY`, rescaled from the
+        // scale its search divided by.
+        #[cfg(feature = "p2nnue")]
+        let cp = attic_search::p2::display_cp(cp, attic_search::p2::root_eff_fv());
+        format!("cp {cp}")
     }
 }
 
@@ -815,6 +820,8 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
             let _keep_alive = KeepAlive::spawn(Arc::clone(&self.writer), self.keep_alive_interval);
             self.isready_heavy_job()?
         };
+        #[cfg(feature = "p2nnue")]
+        attic_search::p2::root_result_reset();
 
         match outcome {
             IsreadyOutcome::Ready => self.readyok(),
@@ -926,6 +933,10 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
                 }
             },
         };
+        #[cfg(feature = "p2nnue")]
+        let setup = scratch.clone();
+        #[cfg(feature = "p2nnue")]
+        let mut played: Vec<Move> = Vec::with_capacity(moves.len());
         let mut legal_buf: Vec<Move> = Vec::new();
         for s in moves {
             let parsed = match parse_usi_move(s, &scratch) {
@@ -940,7 +951,11 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
                 return self.info_string(&format!("illegal move: {s}"));
             }
             scratch.do_move(parsed);
+            #[cfg(feature = "p2nnue")]
+            played.push(parsed);
         }
+        #[cfg(feature = "p2nnue")]
+        attic_search::p2::set_game(&setup, &played);
         self.pos = scratch;
         self.last_position = (sfen, moves.to_vec());
         Ok(())
@@ -1112,6 +1127,16 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
         // of every search, so a `setoption` issued mid-search leaves the running
         // search — which read the scale at its own start — unperturbed.
         set_fv_scale(self.options.spin("FV_SCALE") as i32);
+        // p2shogi's knobs, read the same way: once per search, at its start.
+        #[cfg(feature = "p2nnue")]
+        for decl in crate::options::p2_declarations() {
+            let name = decl.name();
+            let value = match decl {
+                crate::options::OptionDecl::Check { .. } => self.options.check(name) as i64,
+                _ => self.options.spin(name),
+            };
+            attic_search::p2::set_option(name, value);
+        }
 
         // An explicit `go` token wins over the option. A seeded depth disables
         // the parallel-search vote below just as an explicit one does: the
@@ -2710,6 +2735,28 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
     };
     let chosen_result = &results[chosen];
     let mut best = chosen_result.best.clone();
+    // p2shogi records the root's displayed score for the next search's choice
+    // of bucket-offset table (`P2_SENTE_TABLE_SWITCH_CP`).
+    #[cfg(feature = "p2nnue")]
+    {
+        let v = best.score;
+        let ok = v != -VALUE_INFINITE && v != VALUE_INFINITE && v != 32002;
+        let cp = if !ok {
+            None
+        } else if v.abs() >= VALUE_TB_WIN_IN_MAX_PLY {
+            Some(if v > 0 {
+                attic_search::p2::PREV_MATE_CP
+            } else {
+                -attic_search::p2::PREV_MATE_CP
+            })
+        } else {
+            Some(attic_search::p2::display_cp(
+                to_cp(v),
+                attic_search::p2::root_eff_fv(),
+            ))
+        };
+        attic_search::p2::note_root_result(&pos, cp);
+    }
     let mut pv_lines = chosen_result.pv_lines.clone();
     let root_depth = chosen_result.root_depth;
     let ponder_candidate = chosen_result.ponder_candidate;
@@ -2756,7 +2803,7 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
     // Final PV output before `bestmove`.
     if !uci_pv_sent || resign_by_value {
         let n = pv_lines.len();
-        let infos = qs.build_pv_infos(&pos, &pv_lines, root_depth, n, total_nodes);
+        let infos = qs.build_final_pv_infos(&pos, &pv_lines, root_depth, n, total_nodes);
         let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
         for info in &infos {
             let _ = write_pv_info(&mut *guard, info);

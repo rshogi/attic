@@ -44,6 +44,13 @@ sfnn_halfkahm2_threat_1024_15_64_8gp = ["sfnn_threat"]
 # perspectives concatenated rather than multiplied — see `NetDims::KP256`. The
 # name spells the architecture the way YaneuraOu does: feature set, transformer
 # width by two perspectives, then the two hidden widths.
+# p2shogi v9 (pekoshi), read as it ships: HalfKA_hm(Friend) 1024x2 with PSQT and
+# the full threat profile (64 columns, four bucket groups), the KH rows of
+# `kh.bin`, and the opening network `opn.bin` (HalfKA_hmK16 2048x2) that alone
+# decides the positions early in progress buckets 0 and 1. Eight layer stacks of
+# 15 + 1 then 64, picked by the f32 progress of `progress.bin`. All four files
+# come from `EvalDir`. See `src/p2nnue/`.
+p2nnue_halfkahm_1024_15_32_opn_kh = ["p2nnue"]
 nnue_kp_256x2_32_32 = ["nnue_standard", "nnue_kp"]
 nnue_kp_128x2_32_32 = ["nnue_standard", "nnue_kp"]
 nnue_halfkp_256x2_32_32 = ["nnue_standard", "nnue_halfkp"]
@@ -94,6 +101,9 @@ sfnn_progress_ek = ["sfnn_progress"]
 # K-A2 progress-only shapes used by TuyouraOu 11 Micro and Mini.
 sfnn_ka2 = ["sfnn_progress"]
 sfnn_threat = ["sfnn"]
+# Internal: the p2shogi shape. Not an SFNN shape: its own reader, accumulator and
+# forward pass, behind the names the search binds to (like `sym` and `hce`).
+p2nnue = ["attic-state/p2-repetition"]
 nnue_standard = []
 nnue_kp = []
 nnue_halfkp = []
@@ -183,6 +193,10 @@ required-features = ["sym"]
 [[example]]
 name = "nnue_dump"
 required-features = ["nnue_standard"]
+
+[[example]]
+name = "p2_dump"
+required-features = ["p2nnue"]
 
 [[example]]
 name = "clip_dump"

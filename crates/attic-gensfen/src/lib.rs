@@ -118,6 +118,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         match options.repetition_rule {
             attic_state::RepetitionRule::QuickDraw => "on",
             attic_state::RepetitionRule::Precomputed => "off",
+            attic_state::RepetitionRule::PrecomputedAcrossRoot => "off-across-root",
         },
         options.resign_cp,
         options.resign_count,

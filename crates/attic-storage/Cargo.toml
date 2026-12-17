@@ -10,6 +10,11 @@ publish = false
 # both, adapts between them.
 [dependencies]
 
+[features]
+# YaneuraOu 9.40's table, for p2shogi v9: 16-bit tags and no aging of a kept
+# decisive entry on a refused write.
+tt-v940 = []
+
 # `mmap` / `madvise(MADV_HUGEPAGE)` / `munmap` for the large-page allocations,
 # mirroring the reference's `aligned_large_pages_alloc`. `cfg(unix)`-gated so non-Unix
 # targets never pull it in.

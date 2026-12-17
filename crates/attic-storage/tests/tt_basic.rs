@@ -245,6 +245,7 @@ fn save_preserves_move_when_new_move_absent() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+#[cfg(not(feature = "tt-v940"))]
 fn tags_are_the_low_21_key_bits() {
     let mut tt = TranspositionTable::new();
     tt.resize(1);
@@ -312,6 +313,7 @@ fn tag_match_without_a_move_is_a_hit_whatever_the_check() {
 /// Store at `depth` with `bound` and `value`, then write the same key again at
 /// depth 0 with no move, a write the replacement rule refuses; returns the
 /// depth read back afterwards.
+#[cfg_attr(feature = "tt-v940", allow(dead_code))]
 fn depth_after_refused_write(depth: i32, bound: Bound, value: i32) -> i32 {
     let mut tt = TranspositionTable::new();
     tt.resize(1);
@@ -327,6 +329,7 @@ fn depth_after_refused_write(depth: i32, bound: Bound, value: i32) -> i32 {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+#[cfg(not(feature = "tt-v940"))]
 fn secondary_aging_shortens_a_kept_decisive_non_exact_entry() {
     let mate = 32000 - 10;
     let mated = -32000 + 10;

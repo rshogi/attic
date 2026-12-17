@@ -65,11 +65,12 @@ use std::sync::atomic::{AtomicI16, Ordering};
 use attic_state::{CheckSquares, ExtMove, Move, Position, piece_value};
 
 use crate::history::{LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_TO_LEN, move16_index, piece_to_index};
+use crate::tune::T;
 use crate::update::WorkerHistories;
 
 /// `goodQuietThreshold`: quiets scoring above this go to `GOOD_QUIET`, the rest
 /// to `BAD_QUIET`.
-const GOOD_QUIET_THRESHOLD: i32 = -14000;
+const GOOD_QUIET_THRESHOLD: i32 = T.mp_good_quiet;
 
 /// The reference `MovePicker`'s fixed buffer capacity. The maximum number of
 /// legal moves in a shogi position is 593.
@@ -303,7 +304,7 @@ fn score_capture(pos: &Position, m: Move, hist: &WorkerHistories) -> i32 {
     let Some(victim) = pos.board().get(to) else {
         return 0;
     };
-    hist.capture.get(moved, to, victim) + 7 * piece_value(victim)
+    (256 * hist.capture.get(moved, to, victim) + T.mp_capture_pv_q8 * piece_value(victim)) / 256
 }
 
 /// `score<EVASIONS>` for a single evasion. A capturing evasion is offset by
@@ -376,23 +377,26 @@ impl<'a> QuietScorer<'a> {
         let raw = move16_index(m);
         let pc_to = piece_to_index(m);
 
-        let mut value = 2 * self.main[raw] as i32;
-        value += 2 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
-        value += self.cont[0][pc_to].load(Ordering::Relaxed) as i32;
-        value += self.cont[1][pc_to].load(Ordering::Relaxed) as i32;
-        value += self.cont[2][pc_to].load(Ordering::Relaxed) as i32;
-        value += self.cont[3][pc_to].load(Ordering::Relaxed) as i32;
-        value += self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
+        // In 1/256ths, divided once at the end (p2shogi tunes the main and pawn
+        // weights in that resolution; YaneuraOu's 2 and 2 are 512 and 512).
+        let mut q8 = T.mp_quiet_main_q8 * self.main[raw] as i32;
+        q8 += T.mp_quiet_pawn_q8 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
+        q8 += 256 * self.cont[0][pc_to].load(Ordering::Relaxed) as i32;
+        q8 += 256 * self.cont[1][pc_to].load(Ordering::Relaxed) as i32;
+        q8 += 256 * self.cont[2][pc_to].load(Ordering::Relaxed) as i32;
+        q8 += 256 * self.cont[3][pc_to].load(Ordering::Relaxed) as i32;
+        q8 += 256 * self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
 
         // A bonus for a direct check that is not a losing sacrifice, read off the
         // `checkSquares` snapshot taken once at `QUIET_INIT` entry.
-        if check_squares.gives_direct_check(m) && pos.see_ge(m, -75) {
-            value += 16384;
+        if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
+            q8 += 256 * T.mp_quiet_check_bonus;
         }
+        let mut value = q8 / 256;
 
         // `lowPlyHistory` near the root.
         if let Some(low_ply) = self.low_ply {
-            value += 8 * low_ply[raw] as i32 / (1 + self.ply);
+            value += T.mp_lowply_q8 * low_ply[raw] as i32 / (256 * (1 + self.ply));
         }
 
         value
@@ -415,23 +419,24 @@ fn score_quiet(
     let to = m.to_sq();
     let pc = m.moved_piece_after();
 
-    let mut value = 2 * hist.main.get(us, m);
-    value += 2 * hist.shared.pawn_get(pos.pawn_key(), pc, to);
-    value += hist.continuation().get_at(cont_planes[0], pc, to);
-    value += hist.continuation().get_at(cont_planes[1], pc, to);
-    value += hist.continuation().get_at(cont_planes[2], pc, to);
-    value += hist.continuation().get_at(cont_planes[3], pc, to);
-    value += hist.continuation().get_at(cont_planes[5], pc, to);
+    let mut q8 = T.mp_quiet_main_q8 * hist.main.get(us, m);
+    q8 += T.mp_quiet_pawn_q8 * hist.shared.pawn_get(pos.pawn_key(), pc, to);
+    q8 += 256 * hist.continuation().get_at(cont_planes[0], pc, to);
+    q8 += 256 * hist.continuation().get_at(cont_planes[1], pc, to);
+    q8 += 256 * hist.continuation().get_at(cont_planes[2], pc, to);
+    q8 += 256 * hist.continuation().get_at(cont_planes[3], pc, to);
+    q8 += 256 * hist.continuation().get_at(cont_planes[5], pc, to);
 
     // A bonus for a direct check that is not a losing sacrifice, read off the
     // `checkSquares` snapshot taken once at `QUIET_INIT` entry.
-    if check_squares.gives_direct_check(m) && pos.see_ge(m, -75) {
-        value += 16384;
+    if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
+        q8 += 256 * T.mp_quiet_check_bonus;
     }
+    let mut value = q8 / 256;
 
     // `lowPlyHistory` near the root.
     if (ply as usize) < LOW_PLY_HISTORY_SIZE {
-        value += 8 * hist.low_ply.get(ply as usize, m) / (1 + ply);
+        value += T.mp_lowply_q8 * hist.low_ply.get(ply as usize, m) / (256 * (1 + ply));
     }
 
     value
@@ -721,7 +726,7 @@ impl MovePicker {
         self.score_quiets_in_place(pos, hist);
         partial_insertion_sort(
             &mut self.scratch.buf[self.end_captures..self.end_generated],
-            -3560 * self.depth,
+            T.mp_partial_sort * self.depth,
         );
     }
 
@@ -774,7 +779,7 @@ impl MovePicker {
                 Stage::GoodCapture => {
                     if let Some(m) = self.select(pos, |s, p| {
                         let e = s.scratch.buf[s.cur];
-                        if p.see_ge(e.mv, -e.value / 18) {
+                        if p.see_ge(e.mv, -e.value / T.mp_good_capture_see_div) {
                             true
                         } else {
                             s.scratch.buf.swap(s.end_bad_captures, s.cur);
@@ -903,6 +908,7 @@ mod twin {
         ExtMove, GOOD_QUIET_THRESHOLD, Kind, partial_insertion_sort, score_capture, score_evasion,
         score_quiet,
     };
+    use crate::tune::T;
     use crate::update::WorkerHistories;
 
     /// The twin's multi-`Vec` scratch.
@@ -1098,7 +1104,7 @@ mod twin {
                 Kind::Main => {
                     for i in 0..self.scratch.scored.len() {
                         let e = self.scratch.scored[i];
-                        if pos.see_ge(e.mv, -e.value / 18) {
+                        if pos.see_ge(e.mv, -e.value / T.mp_good_capture_see_div) {
                             self.scratch.good_captures.push(e.mv);
                         } else {
                             self.scratch.bad_captures.push(e.mv);
@@ -1130,7 +1136,7 @@ mod twin {
                 let value = score_quiet(pos, m, self.ply, hist, self.cont_planes, &check_squares);
                 self.scratch.scored.push(ExtMove { mv: m, value });
             }
-            partial_insertion_sort(&mut self.scratch.scored, -3560 * self.depth);
+            partial_insertion_sort(&mut self.scratch.scored, T.mp_partial_sort * self.depth);
             for i in 0..self.scratch.scored.len() {
                 let e = self.scratch.scored[i];
                 if e.value > GOOD_QUIET_THRESHOLD {
