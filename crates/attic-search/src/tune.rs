@@ -799,44 +799,38 @@ pub(crate) fn king_zone_pressure(pos: &attic_state::Position) -> i32 {
         bishop_attacks, dragon_attacks, gold_attacks, horse_attacks, king_attacks, knight_attacks,
         lance_attacks, pawn_attacks, rook_attacks, silver_attacks,
     };
-    use attic_state::{Color, PieceKind, Square};
+    use attic_state::{Color, PieceKind};
     let board = pos.board();
     let occ = board.occupied();
-    let mut v = 0;
+    let mut v = 0i32;
     for kc in [Color::Black, Color::White] {
         let Some(ksq) = pos.king_square(kc) else {
             continue;
         };
+        let empty_zone = king_attacks(kc, ksq) & !occ;
+        if empty_zone.is_empty() {
+            continue;
+        }
         let enemy = kc.flip();
-        for sq in king_attacks(kc, ksq).squares() {
-            if occ.test(sq) {
-                continue;
-            }
-            for from in occ.squares() {
-                let pc = board.get(from).expect("occupied square holds a piece");
-                if pc.color != enemy {
-                    continue;
-                }
-                let c = pc.color;
-                let a = match (pc.kind, pc.promoted) {
-                    (PieceKind::Pawn, false) => pawn_attacks(c, from),
-                    (PieceKind::Lance, false) => lance_attacks(c, from, occ),
-                    (PieceKind::Knight, false) => knight_attacks(c, from),
-                    (PieceKind::Silver, false) => silver_attacks(c, from),
-                    (PieceKind::Gold, _)
-                    | (
-                        PieceKind::Pawn | PieceKind::Lance | PieceKind::Knight | PieceKind::Silver,
-                        true,
-                    ) => gold_attacks(c, from),
-                    (PieceKind::Bishop, false) => bishop_attacks(from, occ),
-                    (PieceKind::Rook, false) => rook_attacks(from, occ),
-                    (PieceKind::Bishop, true) => horse_attacks(from, occ),
-                    (PieceKind::Rook, true) => dragon_attacks(from, occ),
-                    (PieceKind::King, _) => king_attacks(c, from),
-                };
-                v += i32::from(a.test(sq));
-            }
-            let _: Square = sq;
+        for from in board.color_bb(enemy).squares() {
+            let pc = board.get(from).expect("occupied square holds a piece");
+            let a = match (pc.kind, pc.promoted) {
+                (PieceKind::Pawn, false) => pawn_attacks(enemy, from),
+                (PieceKind::Lance, false) => lance_attacks(enemy, from, occ),
+                (PieceKind::Knight, false) => knight_attacks(enemy, from),
+                (PieceKind::Silver, false) => silver_attacks(enemy, from),
+                (PieceKind::Gold, _)
+                | (
+                    PieceKind::Pawn | PieceKind::Lance | PieceKind::Knight | PieceKind::Silver,
+                    true,
+                ) => gold_attacks(enemy, from),
+                (PieceKind::Bishop, false) => bishop_attacks(from, occ),
+                (PieceKind::Rook, false) => rook_attacks(from, occ),
+                (PieceKind::Bishop, true) => horse_attacks(from, occ),
+                (PieceKind::Rook, true) => dragon_attacks(from, occ),
+                (PieceKind::King, _) => king_attacks(enemy, from),
+            };
+            v += (a & empty_zone).count() as i32;
         }
     }
     v

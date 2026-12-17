@@ -71,13 +71,19 @@ impl Progress {
                 got: bytes.len(),
             });
         }
-        let weights = bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|c| f64::from_le_bytes(*c) as f32)
-            .collect();
-        Ok(Progress { weights })
+        let mut weights = Vec::with_capacity(WEIGHTS);
+        for c in bytes.as_chunks::<8>().0 {
+            let v = f64::from_le_bytes(*c) as f32;
+            if !v.is_finite() {
+                return Err(NnueError::InvalidFormat {
+                    reason: format!("{}: non-finite progress weight", path.display()),
+                });
+            }
+            weights.push(v);
+        }
+        Ok(Progress {
+            weights: weights.into_boxed_slice(),
+        })
     }
 
     pub(super) fn replicate(&self) -> Self {

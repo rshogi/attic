@@ -211,12 +211,14 @@ fn affines(arch: &str) -> Vec<(usize, usize)> {
     while let Some(q) = arch[p..].find(key) {
         let s = p + q + key.len();
         let rest = &arch[s..];
-        let lt = rest.find("<-").unwrap_or(0);
-        let rb = rest.find(']').unwrap_or(0);
+        let Some(lt) = rest.find("<-") else { break };
+        let Some(rb) = rest[lt + 2..].find(']') else {
+            break;
+        };
         let a = rest[..lt].parse().unwrap_or(0);
-        let b = rest[lt + 2..rb].parse().unwrap_or(0);
+        let b = rest[lt + 2..lt + 2 + rb].parse().unwrap_or(0);
         out.push((a, b));
-        p = s;
+        p = s + lt + 2 + rb;
     }
     out
 }
@@ -301,7 +303,11 @@ pub(super) fn load(nn: &Path, opn: &Path) -> Result<Loaded, NnueError> {
         let g: usize = g
             .parse()
             .map_err(|_| malformed("nn.bin: ThreatGroups= count"))?;
-        let parts: Vec<u8> = list.split('-').filter_map(|s| s.parse().ok()).collect();
+        let parts: Vec<u8> = list
+            .split('-')
+            .map(|s| s.parse::<u8>())
+            .collect::<Result<_, _>>()
+            .map_err(|_| malformed(format!("nn.bin: ThreatGroups={rest}")))?;
         if !(2..=BUCKETS).contains(&g)
             || parts.len() != BUCKETS
             || parts.iter().any(|&b| b as usize >= g)

@@ -1664,10 +1664,19 @@ impl QSearch<'_> {
         // fixed for the search by its root, and the LMR table is rebuilt from the
         // root's progress.
         #[cfg(feature = "p2nnue")]
-        {
+        struct P2SearchEndGuard;
+        #[cfg(feature = "p2nnue")]
+        impl Drop for P2SearchEndGuard {
+            fn drop(&mut self) {
+                attic_eval::p2nnue::search_end();
+            }
+        }
+        #[cfg(feature = "p2nnue")]
+        let _p2_guard = {
             let settings = attic_eval::p2nnue::search_begin(self.net, root_pos);
             self.set_lmr_coeff(settings.lmr_coeff);
-        }
+            P2SearchEndGuard
+        };
         self.optimism = [0; 2];
         self.read_tt = true;
         self.nodes = 0;

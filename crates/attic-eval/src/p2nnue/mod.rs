@@ -470,11 +470,35 @@ pub struct Breakdown {
     pub cp: i32,
 }
 
+#[repr(C, align(64))]
+struct AlignedI16<const N: usize>([i16; N]);
+
+#[inline(always)]
+fn add_kh_row(acc: &mut [i16; threat::THREAT_OUT], row: &[i16]) {
+    assert!(row.len() >= threat::THREAT_OUT);
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    // SAFETY: x86_64 + AVX2 is enabled at compile time; both buffers hold 64 `i16`s.
+    unsafe {
+        use std::arch::x86_64::*;
+        let ap = acc.as_mut_ptr();
+        let rp = row.as_ptr();
+        for k in (0..threat::THREAT_OUT).step_by(16) {
+            let a = _mm256_loadu_si256(ap.add(k) as *const __m256i);
+            let r = _mm256_loadu_si256(rp.add(k) as *const __m256i);
+            _mm256_storeu_si256(ap.add(k) as *mut __m256i, _mm256_add_epi16(a, r));
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    for (a, &w) in acc.iter_mut().zip(row.iter()) {
+        *a = a.wrapping_add(w);
+    }
+}
+
 fn opn_raw(net: &P2Network, acc: &Accumulator, stm: Color, bucket: usize) -> i32 {
-    let mut tr = [0i16; OPN_W];
-    transform(&acc.opn[stm.index()], None, &mut tr[..OPN_HALF]);
-    transform(&acc.opn[stm.flip().index()], None, &mut tr[OPN_HALF..]);
-    propagate_opn(&net.opn_heads[bucket], &tr)
+    let mut tr = AlignedI16([0i16; OPN_W]);
+    transform(&acc.opn[stm.index()], None, &mut tr.0[..OPN_HALF]);
+    transform(&acc.opn[stm.flip().index()], None, &mut tr.0[OPN_HALF..]);
+    propagate_opn(&net.opn_heads[bucket], &tr.0)
 }
 
 fn main_raw(net: &P2Network, acc: &Accumulator, pos: &Position, stm: Color) -> (i32, i32) {
@@ -487,16 +511,14 @@ fn main_raw(net: &P2Network, acc: &Accumulator, pos: &Position, stm: Color) -> (
         net.kh.features(pos, &mut feats, &mut count);
         for p in 0..2 {
             for &f in &feats[p][..count[p]] {
-                for (a, &w) in thr[p].iter_mut().zip(net.kh.row(f)) {
-                    *a = a.wrapping_add(w);
-                }
+                add_kh_row(&mut thr[p], net.kh.row(f));
             }
         }
     }
-    let mut tr = [0i16; FT];
-    transform(&acc.ft[s], Some(&thr[s]), &mut tr[..HALF]);
-    transform(&acc.ft[n], Some(&thr[n]), &mut tr[HALF..]);
-    let raw = propagate_main(&net.stacks[bucket], &tr);
+    let mut tr = AlignedI16([0i16; FT]);
+    transform(&acc.ft[s], Some(&thr[s]), &mut tr.0[..HALF]);
+    transform(&acc.ft[n], Some(&thr[n]), &mut tr.0[HALF..]);
+    let raw = propagate_main(&net.stacks[bucket], &tr.0);
     let psqt = acc.psqt[s][bucket].wrapping_sub(acc.psqt[n][bucket]) / 2;
     (raw, psqt)
 }

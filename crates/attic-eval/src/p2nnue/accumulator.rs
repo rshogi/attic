@@ -126,6 +126,21 @@ impl PerspectiveDelta {
 }
 
 impl MoveDelta {
+    /// Empty sentinel delta (used to preallocate the search accumulator delta stack).
+    pub const EMPTY: MoveDelta = MoveDelta {
+        removed: [None, None],
+        added: [None, None],
+        king_moved: None,
+    };
+
+    /// `p2nnue` tracks opening/main/threat accumulators and progress together
+    /// inside [`Accumulator::derive_into_cached`], so it derives via the cached
+    /// path rather than the single-HalfKA lazy queue.
+    #[inline]
+    pub fn is_both_incremental(&self) -> bool {
+        false
+    }
+
     /// The change `mv` makes to `pos`, read before the move is made.
     pub fn from_move(pos: &Position, mv: Move) -> MoveDelta {
         let mover = pos.side_to_move();
@@ -178,14 +193,13 @@ fn packed(item: Item, persp: Color, mirror: bool) -> usize {
 
 #[inline(always)]
 fn add_rows_i16(acc: &mut [i16], add: &[&[i16]], sub: &[&[i16]]) {
-    #[cfg(target_feature = "avx2")]
-    // SAFETY: AVX2 is enabled at compile time; every row is as long as `acc`, and
-    // reading and writing the same buffer column block by column block is sound.
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    // SAFETY: x86_64 + AVX2 is enabled at compile time; `avx2_rows` asserts `n` and row lengths.
     unsafe {
         let p = acc.as_mut_ptr();
         avx2_rows(p, p, acc.len(), add, sub);
     }
-    #[cfg(not(target_feature = "avx2"))]
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     {
         for r in sub {
             for (a, &w) in acc.iter_mut().zip(r.iter()) {
@@ -203,14 +217,13 @@ fn add_rows_i16(acc: &mut [i16], add: &[&[i16]], sub: &[&[i16]]) {
 /// `dst = src + Σ add - Σ sub`, in one pass.
 #[inline(always)]
 fn rows_into(dst: &mut [i16], src: &[i16], add: &[&[i16]], sub: &[&[i16]]) {
-    debug_assert_eq!(dst.len(), src.len());
-    #[cfg(target_feature = "avx2")]
-    // SAFETY: AVX2 is enabled at compile time; `src`, `dst` and every row are as
-    // long as `dst`.
+    assert_eq!(dst.len(), src.len());
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    // SAFETY: x86_64 + AVX2 is enabled at compile time; `avx2_rows` asserts `n` and row lengths.
     unsafe {
         avx2_rows(src.as_ptr(), dst.as_mut_ptr(), dst.len(), add, sub);
     }
-    #[cfg(not(target_feature = "avx2"))]
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     {
         dst.copy_from_slice(src);
         add_rows_i16(dst, add, sub);
@@ -219,14 +232,15 @@ fn rows_into(dst: &mut [i16], src: &[i16], add: &[&[i16]], sub: &[&[i16]]) {
 
 /// `dst = src + Σ add - Σ sub`, 64 columns at a time with the column block in
 /// registers. `src` and `dst` may be the same buffer.
-#[cfg(target_feature = "avx2")]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[target_feature(enable = "avx2")]
 unsafe fn avx2_rows(sp: *const i16, ap: *mut i16, n: usize, add: &[&[i16]], sub: &[&[i16]]) {
     use std::arch::x86_64::*;
-    debug_assert!(n.is_multiple_of(64));
+    assert!(n.is_multiple_of(64));
+    assert!(sub.iter().all(|r| r.len() >= n) && add.iter().all(|r| r.len() >= n));
     let mut k = 0;
     while k < n {
-        // SAFETY: `k + 64 <= n`, and `sp`, `ap` and every row have `n` elements.
+        // SAFETY: `k + 64 <= n`, and `sp`, `ap` and every row have at least `n` elements.
         unsafe {
             let mut v0 = _mm256_loadu_si256(sp.add(k) as *const __m256i);
             let mut v1 = _mm256_loadu_si256(sp.add(k + 16) as *const __m256i);
@@ -257,8 +271,9 @@ unsafe fn avx2_rows(sp: *const i16, ap: *mut i16, n: usize, add: &[&[i16]], sub:
 
 #[inline(always)]
 fn add_threat_row(acc: &mut [i16; THREAT_OUT], w: &[i8], sign: i16) {
-    #[cfg(target_feature = "avx2")]
-    // SAFETY: AVX2 is enabled at compile time; `w` has 64 elements.
+    assert!(w.len() >= THREAT_OUT);
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    // SAFETY: x86_64 + AVX2 is enabled at compile time; `w` has at least `THREAT_OUT` (64) elements.
     unsafe {
         use std::arch::x86_64::*;
         let ap = acc.as_mut_ptr();
@@ -278,7 +293,7 @@ fn add_threat_row(acc: &mut [i16; THREAT_OUT], w: &[i8], sign: i16) {
             _mm256_storeu_si256(ap.add(h * 32 + 16) as *mut __m256i, r1);
         }
     }
-    #[cfg(not(target_feature = "avx2"))]
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     for (a, &x) in acc.iter_mut().zip(w.iter()) {
         *a = a.wrapping_add(i16::from(x) * sign);
     }
@@ -356,7 +371,7 @@ impl FinnyCache {
     pub fn new() -> Self {
         FinnyCache {
             main: (0..2 * 45 * 2).map(|_| CacheEntry::new()).collect(),
-            opn: (0..2 * 45 * 2).map(|_| CacheEntry::new()).collect(),
+            opn: (0..2 * OPN_KB * 2).map(|_| CacheEntry::new()).collect(),
         }
     }
 }
@@ -364,6 +379,11 @@ impl FinnyCache {
 #[inline]
 fn slot(persp: Color, f: Frame) -> usize {
     (persp.index() * 45 + f.kb as usize) * 2 + f.mirror as usize
+}
+
+#[inline]
+fn opn_slot(persp: Color, f: Frame) -> usize {
+    (persp.index() * OPN_KB + KB16[f.kb as usize] as usize) * 2 + f.mirror as usize
 }
 
 /// Bring `e` up to `pos`, applying only the rows that changed. `row` maps a
@@ -555,8 +575,11 @@ impl Accumulator {
                 rows[n] = f.main_base() + pk;
                 n += 1;
             });
-            let add: Vec<&[i16]> = rows[..n].iter().map(|&r| net.ft_row(r)).collect();
-            add_rows_i16(&mut self.ft[p], &add, &[]);
+            let mut add: [&[i16]; 40] = [&[]; 40];
+            for (slot, &r) in add.iter_mut().zip(&rows[..n]) {
+                *slot = net.ft_row(r);
+            }
+            add_rows_i16(&mut self.ft[p], &add[..n], &[]);
             for &r in &rows[..n] {
                 for (d, &w) in self.psqt[p].iter_mut().zip(net.psqt_row(r)) {
                     *d = d.wrapping_add(w);
@@ -595,8 +618,11 @@ impl Accumulator {
                 rows[n] = f.opn_base() + pk;
                 n += 1;
             });
-            let add: Vec<&[i16]> = rows[..n].iter().map(|&r| net.opn_row(r)).collect();
-            add_rows_i16(&mut self.opn[p], &add, &[]);
+            let mut add: [&[i16]; 40] = [&[]; 40];
+            for (slot, &r) in add.iter_mut().zip(&rows[..n]) {
+                *slot = net.opn_row(r);
+            }
+            add_rows_i16(&mut self.opn[p], &add[..n], &[]);
         }
         self.opn_ok = true;
     }
@@ -610,6 +636,19 @@ impl Accumulator {
         Accumulator::derive_into_cached(self, &mut child, net, pos, &delta, &mut cache);
         pos.undo_move(mv, undo);
         child
+    }
+
+    /// Compatibility stub for the lazy HalfKA accumulator queue in `attic-search`.
+    /// Because [`MoveDelta::is_both_incremental`] is always `false` for `p2nnue`,
+    /// this method is never called at runtime.
+    #[inline]
+    pub fn derive_incremental(
+        _src: &Accumulator,
+        _dst: &mut Accumulator,
+        _net: &P2Network,
+        _delta: &MoveDelta,
+    ) {
+        unreachable!("p2nnue derives accumulators via derive_into_cached");
     }
 
     /// Make `dst` the accumulator of `post_pos`, the position after the move
@@ -736,7 +775,7 @@ impl Accumulator {
                     }
                     rows_into(&mut dst.opn[p], &src.opn[p], &add[..na], &sub[..ns]);
                 } else {
-                    let e = &mut cache.opn[slot(persp, f)];
+                    let e = &mut cache.opn[opn_slot(persp, f)];
                     let base = f.opn_base();
                     let kbm = f.main_base();
                     refresh_entry(
