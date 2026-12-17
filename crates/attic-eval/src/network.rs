@@ -27,7 +27,6 @@ use crate::features::king_square;
 use crate::scale::fv_scale;
 use crate::simd::post_ft_kernel;
 use crate::transformer::{Accumulator, FT_OUTPUT_DIMS};
-#[cfg(feature = "nnue_standard")]
 use crate::types::FcKernels;
 #[cfg(feature = "sfnn")]
 use crate::types::HIDDEN1_DIMS;
@@ -171,11 +170,26 @@ pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i3
 /// Panics if `pos` is missing either king.
 #[cfg(feature = "sfnn_txd")]
 pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i32 {
+    let mut rows = crate::threat_txd::ThreatRows::new();
+    crate::threat_txd::collect(pos, &mut rows);
+    evaluate_with_txd_rows(net, acc, pos, &rows)
+}
+
+/// [`evaluate_with`] for Rijin's shape using threat rows collected (and
+/// prefetched) ahead of lazy accumulator materialization.
+#[cfg(feature = "sfnn_txd")]
+#[inline]
+pub fn evaluate_with_txd_rows(
+    net: &NnueNetwork,
+    acc: &Accumulator,
+    pos: &Position,
+    rows: &crate::threat_txd::ThreatRows,
+) -> i32 {
     let bucket = layer_stack_index(pos);
     debug_assert!(bucket < net.stacks.len());
 
     let mut transformed = [0u8; FT_OUTPUT_DIMS];
-    acc.output_transform_txd(net, pos, &mut transformed);
+    acc.output_transform_txd_with_rows(net, pos.side_to_move(), rows, &mut transformed);
 
     let score = per_layer_flow(&transformed, &net.stacks[bucket]);
     // The single FV_SCALE consumption site.
@@ -256,14 +270,59 @@ fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> 
 #[allow(dead_code)]
 fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
     let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
-    post_ft_kernel::affine_u7(
-        &mut fc_0_out,
-        &stack.fc_0_biases,
-        &stack.fc_0_weights,
-        transformed,
-        FC_0_INPUT_DIMS,
-        FC_0_PADDED_INPUT_DIMS,
-    );
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    if !stack.fc_0_weights_col.is_empty() {
+        post_ft_kernel::affine_u7_sparse(
+            &mut fc_0_out,
+            &stack.fc_0_biases,
+            &stack.fc_0_weights_col,
+            transformed,
+        );
+    } else {
+        match stack.fc_kernels {
+            FcKernels::WideFc0 => post_ft_kernel::affine_u7_wide(
+                &mut fc_0_out,
+                &stack.fc_0_biases,
+                &stack.fc_0_weights,
+                transformed,
+                FC_0_INPUT_DIMS,
+                FC_0_PADDED_INPUT_DIMS,
+            ),
+            FcKernels::Plain => post_ft_kernel::affine_u7(
+                &mut fc_0_out,
+                &stack.fc_0_biases,
+                &stack.fc_0_weights,
+                transformed,
+                FC_0_INPUT_DIMS,
+                FC_0_PADDED_INPUT_DIMS,
+            ),
+            FcKernels::Mismatched => {
+                panic!("the network's dense layers are not the sizes this build's shape needs")
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    match stack.fc_kernels {
+        FcKernels::WideFc0 => post_ft_kernel::affine_u7_wide(
+            &mut fc_0_out,
+            &stack.fc_0_biases,
+            &stack.fc_0_weights,
+            transformed,
+            FC_0_INPUT_DIMS,
+            FC_0_PADDED_INPUT_DIMS,
+        ),
+        FcKernels::Plain => post_ft_kernel::affine_u7(
+            &mut fc_0_out,
+            &stack.fc_0_biases,
+            &stack.fc_0_weights,
+            transformed,
+            FC_0_INPUT_DIMS,
+            FC_0_PADDED_INPUT_DIMS,
+        ),
+        FcKernels::Mismatched => {
+            panic!("the network's dense layers are not the sizes this build's shape needs")
+        }
+    }
 
     // The first HIDDEN1_DIMS outputs feed both activations; the next is reserved
     // for the post-fc_2 shortcut.
@@ -314,6 +373,38 @@ fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) 
 #[cfg(feature = "nnue_standard")]
 fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
     let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    if !stack.fc_0_weights_col.is_empty() {
+        post_ft_kernel::affine_u7_sparse(
+            &mut fc_0_out,
+            &stack.fc_0_biases,
+            &stack.fc_0_weights_col,
+            transformed,
+        );
+    } else {
+        match stack.fc_kernels {
+            FcKernels::WideFc0 => post_ft_kernel::affine_u7_wide(
+                &mut fc_0_out,
+                &stack.fc_0_biases,
+                &stack.fc_0_weights,
+                transformed,
+                FC_0_INPUT_DIMS,
+                FC_0_PADDED_INPUT_DIMS,
+            ),
+            FcKernels::Plain => post_ft_kernel::affine_u7(
+                &mut fc_0_out,
+                &stack.fc_0_biases,
+                &stack.fc_0_weights,
+                transformed,
+                FC_0_INPUT_DIMS,
+                FC_0_PADDED_INPUT_DIMS,
+            ),
+            FcKernels::Mismatched => {
+                panic!("the network's dense layers are not the sizes this build's shape needs")
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     // The kernels below load by pointer and trust the layer sizes, which
     // `NetworkStack` proved once when it was built. The widest layer, fc_0,
     // adds eight chunks of `maddubs` results in `i16` when its weights were

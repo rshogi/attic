@@ -711,12 +711,16 @@ impl NetLayout {
 pub struct NetworkStack {
     pub(crate) fc_0_biases: ArenaSlice<i32>,
     pub(crate) fc_0_weights: ArenaSlice<i8>,
+    /// Column-major `[in_chunk_4][out_dim][4]` transpose of `fc_0_weights` for
+    /// sparse-input AVX2/VNNI `fc_0` (`find_nnz` skips ~70-80% zero 4-byte
+    /// chunks after EWM / ClippedReLU).
+    pub(crate) fc_0_weights_col: Box<[i8]>,
     pub(crate) fc_1_biases: ArenaSlice<i32>,
     pub(crate) fc_1_weights: ArenaSlice<i8>,
     pub(crate) fc_2_biases: ArenaSlice<i32>,
     pub(crate) fc_2_weights: ArenaSlice<i8>,
-    /// Which kernels the standard shapes' dense chain may use on this stack,
-    /// decided once, when the network is built. See [`FcKernels`].
+    /// Which kernels the dense chain may use on this stack, decided once when
+    /// the network is built. See [`FcKernels`].
     ///
     /// A cache of properties of the arrays, so it is only valid while they are
     /// unchanged. Nothing outside this crate can replace or write them (the
@@ -725,7 +729,6 @@ pub struct NetworkStack {
     /// a stack is only ever made by `NetworkStack::from_sections`, which
     /// computes this alongside. The AVX2 kernels re-check what they rely on in
     /// debug builds.
-    #[cfg(feature = "nnue_standard")]
     pub(crate) fc_kernels: FcKernels,
 }
 
@@ -773,7 +776,7 @@ impl NetworkStack {
 ///
 /// The AVX2 kernels load by pointer and trust the layer sizes, so the sizes are
 /// proven once at build time instead of on every evaluation.
-#[cfg(feature = "nnue_standard")]
+#[cfg(not(any(feature = "sym", feature = "hce")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FcKernels {
     /// An array of the stack is not the size this build's shape needs (only a
@@ -799,10 +802,6 @@ impl NetworkStack {
         let fc_1_weights = arena.view(sections.fc_1_weights);
         let fc_2_biases = arena.view(sections.fc_2_biases);
         let fc_2_weights = arena.view(sections.fc_2_weights);
-        // Only the standard shapes feed their layers 7-bit inputs and have the
-        // kernels that need the sizes proven; the SFNN chains keep the general
-        // `affine`.
-        #[cfg(feature = "nnue_standard")]
         let fc_kernels = {
             let sizes_match = fc_0_biases.len() == FC_0_OUTPUT_DIMS
                 && fc_0_weights.len() == FC_0_OUTPUT_DIMS * FC_0_PADDED_INPUT_DIMS
@@ -823,14 +822,33 @@ impl NetworkStack {
                 FcKernels::Plain
             }
         };
+        let fc_0_weights_col = if fc_kernels != FcKernels::Mismatched
+            && FC_0_INPUT_DIMS.is_multiple_of(32)
+            && FC_0_INPUT_DIMS <= 4096
+            && FC_0_OUTPUT_DIMS.is_multiple_of(8)
+            && FC_0_OUTPUT_DIMS <= 64
+        {
+            let chunks = FC_0_INPUT_DIMS / 4;
+            let mut col = vec![0i8; chunks * FC_0_OUTPUT_DIMS * 4];
+            for c in 0..chunks {
+                for o in 0..FC_0_OUTPUT_DIMS {
+                    let src = o * FC_0_PADDED_INPUT_DIMS + c * 4;
+                    let dst = (c * FC_0_OUTPUT_DIMS + o) * 4;
+                    col[dst..dst + 4].copy_from_slice(&fc_0_weights[src..src + 4]);
+                }
+            }
+            col.into_boxed_slice()
+        } else {
+            Box::new([])
+        };
         Self {
             fc_0_biases,
             fc_0_weights,
+            fc_0_weights_col,
             fc_1_biases,
             fc_1_weights,
             fc_2_biases,
             fc_2_weights,
-            #[cfg(feature = "nnue_standard")]
             fc_kernels,
         }
     }

@@ -702,6 +702,20 @@ impl ContinuationCorrectionHistory {
         self.table[plane][piece_code(pc)][to.index() as usize] as i32
     }
 
+    /// Issue an L1 prefetch hint for `table[plane][pc][to]` (`ENG_HISTPF`).
+    #[inline]
+    pub fn prefetch_at(&self, plane: usize, pc: Piece, to: Square) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            let ptr = &self.table[plane][piece_code(pc)][to.index() as usize] as *const i16;
+            // SAFETY: non-faulting hint to a valid table element.
+            unsafe { _mm_prefetch(ptr.cast::<i8>(), _MM_HINT_T0) };
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (plane, pc, to);
+    }
+
     /// Gravity-update the inner `[pc][to]` entry in `plane`.
     pub fn update_at(&mut self, plane: usize, pc: Piece, to: Square, bonus: i32) {
         let cell = &mut self.table[plane][piece_code(pc)][to.index() as usize];

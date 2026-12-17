@@ -358,6 +358,14 @@ pub mod post_ft_kernel {
             super::avx2_post_ft::affine_u7_wide(output, biases, weights, input, in_dims, padded_in)
         }
     }
+
+    /// Sparse-input `fc_0` kernel over column-major `weights_col`.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn affine_u7_sparse(output: &mut [i32], biases: &[i32], weights_col: &[i8], input: &[u8]) {
+        // SAFETY: a build enabling avx512bw enables avx2 with it.
+        unsafe { super::avx2_post_ft::affine_u7_sparse(output, biases, weights_col, input) }
+    }
 }
 
 /// Output-transform and layer element-wise kernels — scalar arm (the AVX-512 arm
@@ -439,6 +447,14 @@ pub mod post_ft_kernel {
         unsafe {
             super::avx2_post_ft::affine_u7_wide(output, biases, weights, input, in_dims, padded_in)
         }
+    }
+
+    /// Sparse-input `fc_0` kernel over column-major `weights_col`.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn affine_u7_sparse(output: &mut [i32], biases: &[i32], weights_col: &[i8], input: &[u8]) {
+        // SAFETY: this module is compiled only into an AVX2 build.
+        unsafe { super::avx2_post_ft::affine_u7_sparse(output, biases, weights_col, input) }
     }
 
     /// Pairwise element-wise multiply for one perspective half. Used by the SFNN

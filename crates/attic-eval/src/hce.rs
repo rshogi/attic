@@ -596,6 +596,16 @@ impl Accumulator {
         _cache: &mut FinnyCache,
     ) {
     }
+
+    /// Incremental derive (no-op for HCE).
+    #[inline]
+    pub fn derive_incremental(
+        _src: &Accumulator,
+        _dst: &mut Accumulator,
+        _net: &HceNetwork,
+        _delta: &MoveDelta,
+    ) {
+    }
 }
 
 /// Where NNUE keeps its king-bucket refresh cache. There is no refresh to
@@ -629,6 +639,15 @@ impl PerspectiveDelta {
 pub struct MoveDelta;
 
 impl MoveDelta {
+    /// Empty sentinel delta.
+    pub const EMPTY: MoveDelta = MoveDelta;
+
+    /// Always `false`: HCE has no accumulator to defer.
+    #[inline]
+    pub fn is_both_incremental(&self) -> bool {
+        false
+    }
+
     /// Always `None`: every perspective is "refreshed", and a refresh is free.
     pub fn half(&self, _perspective: Color) -> Option<&PerspectiveDelta> {
         None

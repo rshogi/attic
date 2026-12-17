@@ -281,6 +281,8 @@ fn parse_from_bytes(
             })?;
         }
     }
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    crate::simd::avx2_post_ft::permute_threat_weights_avx2(threat);
     leb.finish()?;
 
     for i in 0..dims.layer_stacks {

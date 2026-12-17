@@ -40,7 +40,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use attic_eval::{Accumulator, FinnyCache, MoveDelta, NnueNetwork, evaluate_with};
+#[cfg(not(feature = "sfnn_txd"))]
+use attic_eval::evaluate_with;
+use attic_eval::{Accumulator, FinnyCache, MoveDelta, NnueNetwork};
 use attic_state::{Color, Move, Piece, PieceKind, Position, RepetitionState, piece_value};
 use attic_storage::{Bound, TranspositionTable, TtSlot, Value};
 
@@ -490,6 +492,13 @@ pub struct QSearch<'a> {
     /// live top of the do/undo stack). Incremented per `do_move`, decremented per
     /// `undo_move`; `0` at every root node.
     acc_depth: usize,
+    /// Highest depth `<= acc_depth` whose [`Self::acc_stack`] slot is already
+    /// materialized. Pending incremental deltas for `(acc_computed_depth + 1)..=acc_depth`
+    /// sit in [`Self::acc_deltas`] and are applied lazily only when
+    /// [`Self::static_eval`] (or a king-move rebuild) needs them.
+    acc_computed_depth: usize,
+    /// Pending per-ply incremental deltas for lazy accumulator evaluation.
+    acc_deltas: Box<[MoveDelta; ACC_LEN]>,
     /// This worker's private finny table: one cached refreshed
     /// accumulator half per (perspective, own-king square), so a `do_move` whose
     /// own king moved diffs against that cached half instead of summing all 40
@@ -748,6 +757,8 @@ impl<'a> QSearch<'a> {
                 .map_err(|_| ())
                 .expect("ACC_LEN slots collected"),
             acc_depth: 0,
+            acc_computed_depth: 0,
+            acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
             finny: FinnyCache::new(),
             verify_accumulator: false,
             histories,
@@ -1100,12 +1111,55 @@ impl<'a> QSearch<'a> {
         &self.acc_stack[self.acc_depth]
     }
 
-    /// The node's NNUE static evaluation, read through the differentially
-    /// maintained accumulator rather than a per-node full refresh. Every
+    /// Materialize any pending lazy accumulator deltas up to `self.acc_depth`.
+    #[inline]
+    fn ensure_accumulator(&mut self) {
+        let target = self.acc_depth;
+        let mut d = self.acc_computed_depth;
+        if d < target {
+            let net = self.net;
+            while d < target {
+                let delta = &self.acc_deltas[d + 1];
+                let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
+                Accumulator::derive_incremental(&parent_slots[d], &mut child_slots[0], net, delta);
+                d += 1;
+            }
+            self.acc_computed_depth = target;
+        }
+    }
+
+    /// Prefetch the child node's continuation-correction-history entries
+    /// (`ss-2/ss-4/ss-6` in the child correspond to `s-1/s-3/s-5` here,
+    /// matching Rijin's `ENG_HISTPF`).
+    #[inline]
+    fn prefetch_cont_corr(&self, s: usize, pc: Piece, to: attic_state::Square) {
+        let cc = &self.histories.continuation_correction;
+        cc.prefetch_at(self.stack[s - 1].cont_corr, pc, to);
+        cc.prefetch_at(self.stack[s - 3].cont_corr, pc, to);
+        cc.prefetch_at(self.stack[s - 5].cont_corr, pc, to);
+    }
+
+    /// The node's NNUE static evaluation, read through the lazily maintained
+    /// differential accumulator rather than a per-node full refresh. Every
     /// evaluation site in the search routes through here.
     #[inline]
-    fn static_eval(&self, pos: &Position) -> Value {
-        let value = evaluate_with(self.net, self.acc(), pos);
+    fn static_eval(&mut self, pos: &Position) -> Value {
+        #[cfg(feature = "sfnn_txd")]
+        let value = {
+            // `NNUE_THREAT_EARLY_PF`: collect active threat rows and prefetch
+            // their weight cache lines before materializing the lazy HalfKA
+            // accumulator so threat-table L3/DRAM misses overlap with HalfKA.
+            let mut rows = attic_eval::threat_txd::ThreatRows::new();
+            attic_eval::threat_txd::collect(pos, &mut rows);
+            attic_eval::threat_txd::prefetch_rows(self.net, &rows);
+            self.ensure_accumulator();
+            attic_eval::evaluate_with_txd_rows(self.net, self.acc(), pos, &rows)
+        };
+        #[cfg(not(feature = "sfnn_txd"))]
+        let value = {
+            self.ensure_accumulator();
+            evaluate_with(self.net, self.acc(), pos)
+        };
         if self.verify_accumulator {
             assert_eq!(
                 value,
@@ -1126,13 +1180,15 @@ impl<'a> QSearch<'a> {
     fn seed_accumulator(&mut self, pos: &Position) {
         let net = self.net;
         self.acc_depth = 0;
+        self.acc_computed_depth = 0;
         self.acc_stack[0].refresh(net, pos);
     }
 
-    /// Derive the child accumulator from the current top and advance the depth,
-    /// mirroring a `do_move`. `post_pos` is the position *after* the move, read
-    /// only to rebuild a perspective whose own king moved; that rebuild goes
-    /// through this worker's finny table.
+    /// Record or derive the child accumulator and advance the depth, mirroring
+    /// a `do_move`. When both halves are incremental (non-king moves, ~94% of
+    /// moves) and the shape does not keep threat lists inside the accumulator,
+    /// the delta is queued lazily and only applied if [`Self::static_eval`] is
+    /// actually reached (skipping HalfKA work on TT cutoffs, checks, etc.).
     #[inline]
     fn push_accumulator(&mut self, post_pos: &Position, delta: &MoveDelta) {
         // The reference prefetches the child's TT cluster inside
@@ -1153,6 +1209,15 @@ impl<'a> QSearch<'a> {
         shared.correction_prefetch(post_pos.non_pawn_key(Color::White), us);
         shared.correction_prefetch(post_pos.non_pawn_key(Color::Black), us);
 
+        #[cfg(not(any(feature = "sfnn_threat", feature = "hce")))]
+        if delta.is_both_incremental() {
+            let next = self.acc_depth + 1;
+            self.acc_deltas[next] = *delta;
+            self.acc_depth = next;
+            return;
+        }
+
+        self.ensure_accumulator();
         let net = self.net;
         let d = self.acc_depth;
         let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
@@ -1165,6 +1230,7 @@ impl<'a> QSearch<'a> {
             &mut self.finny,
         );
         self.acc_depth = d + 1;
+        self.acc_computed_depth = d + 1;
     }
 
     /// Pop the child accumulator, mirroring an `undo_move`.
@@ -1173,6 +1239,9 @@ impl<'a> QSearch<'a> {
     #[inline]
     fn pop_accumulator(&mut self) {
         self.acc_depth -= 1;
+        if self.acc_computed_depth > self.acc_depth {
+            self.acc_computed_depth = self.acc_depth;
+        }
     }
 
     /// `drawValueTable[rs][c]`, whose `REPETITION_DRAW` row is overwritten from
@@ -1506,6 +1575,7 @@ impl<'a> QSearch<'a> {
             // corrected eval once the tables warm up — a divergence that only
             // surfaces from depth 6.
             let moved = mv.moved_piece_after();
+            self.prefetch_cont_corr(Self::si(ply), moved, mv.to_sq());
             self.stack[Self::si(ply)].current_move = mv; // ss->currentMove.
             self.stack[Self::si(ply)].cont_hist =
                 ContinuationHistory::plane_index(in_check, capture, moved, mv.to_sq());
@@ -1839,6 +1909,7 @@ impl QSearch<'_> {
                     self.root_depth = root_depth;
                     // Slot 0 still holds the root refresh seeded above.
                     self.acc_depth = 0;
+                    self.acc_computed_depth = 0;
                     best_value = self.search(
                         &mut work,
                         0,
@@ -3104,6 +3175,7 @@ impl QSearch<'_> {
                     }
                     let undo = pos.do_move(mv);
                     let moved = mv.moved_piece_after();
+                    self.prefetch_cont_corr(s, moved, mv.to_sq());
                     self.stack[s].current_move = mv;
                     self.stack[s].cont_hist =
                         ContinuationHistory::plane_index(in_check, true, moved, mv.to_sq());
@@ -3406,6 +3478,7 @@ impl QSearch<'_> {
                     capture && node_threats(&mut threats_cache, pos).test(mv.to_sq());
             }
             let undo = pos.do_move_with_check(mv, gives_check);
+            self.prefetch_cont_corr(s, moved_piece, mv.to_sq());
             self.stack[s].current_move = mv;
             self.stack[s].cont_hist =
                 ContinuationHistory::plane_index(in_check, capture, moved_piece, mv.to_sq());
