@@ -25,6 +25,7 @@ const NNUE_VERSION: u32 = 0x7AF3_2F16;
 
 #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
 const NNUE_HASH_VALUE: u32 = 0x3C20_3B32;
+// Rijin's file carries the SFNN hash too, and an architecture string of its own.
 /// Sirius's header hash. Unlike the other SFNN shapes' it is not a warning when it differs:
 /// the file's layout depends on it (see [`parse_from_bytes`] under the threat shape).
 #[cfg(feature = "sfnn_threat")]
@@ -33,7 +34,12 @@ const NNUE_HASH_VALUE: u32 = 0x684F_7658;
 const FT_HASH: u32 = 0x5F13_4AB8;
 #[cfg(feature = "sfnn")]
 const NET_HASH: u32 = 0x6333_718A;
-#[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+#[cfg(feature = "sfnn_txd")]
+const ARCH_STRING: &str = "ModelType=SFNNWithoutPsqt;Features=HalfKA_hm2(Friend)[265945->768x2],Network=SFNN-768{LayerStack=9}";
+#[cfg(all(
+    feature = "sfnn",
+    not(any(feature = "sfnn_threat", feature = "sfnn_txd"))
+))]
 const ARCH_STRING: &str = "ModelType=SFNNWithoutPsqt;Features=HalfKA_hm(Friend)[73305->1536x2],Network=AffineTransform[1<-32](ClippedReLU[32](AffineTransform[32<-15](ClippedReLU[15](AffineTransform[15<-3072](InputSlice[3072(0:3072)]))))){LayerStack=9}";
 /// The architecture string Sirius's loader substitutes for the empty one its file carries.
 #[cfg(feature = "sfnn_threat")]
@@ -150,7 +156,7 @@ pub fn load_network_with_dims(
     parse_from_bytes(&bytes, dims, sha256)
 }
 
-#[cfg(not(feature = "sfnn_threat"))]
+#[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd")))]
 fn parse_from_bytes(
     bytes: &[u8],
     dims: &NetDims,
@@ -227,6 +233,118 @@ fn parse_from_bytes(
     Ok((builder.build(), warnings))
 }
 
+/// Rijin's file: the standard SFNN header and layout, with the feature transformer's
+/// weight block running on past the 73,305 HalfKA_hm2 rows into the 192,640 threat rows
+/// (`kWeightRows`), all in one LEB128 block. The HalfKA part is doubled, as every SFNN
+/// transformer is; of each threat row only the 256 lanes Rijin reads are kept, as the bytes
+/// the file holds (they are doubled where they are added, see [`crate::threat_txd`]).
+#[cfg(feature = "sfnn_txd")]
+fn parse_from_bytes(
+    bytes: &[u8],
+    dims: &NetDims,
+    sha256: [u8; 32],
+) -> Result<(NnueNetwork, Vec<String>), NnueError> {
+    use crate::threat_txd::{HALF_WIDTH, THREAT_WIDTH};
+
+    let mut warnings = Vec::new();
+    let mut reader = ByteReader::new(bytes);
+    let header = read_header(&mut reader, &mut warnings)?;
+    let mut builder = NnueNetworkBuilder::with_dims(header, sha256, dims);
+
+    let ft_hash = reader.read_u32_le()?;
+    if ft_hash != FT_HASH {
+        warnings.push(SECTION_HASH_WARNING.to_string());
+    }
+    read_leb128_i16_into(&mut reader, builder.ft_biases_mut())?;
+    scale_ft_i16_x2_in_place(builder.ft_biases_mut())?;
+
+    let hidden = dims.hidden_size;
+    let mut leb = Leb128Block::open(&mut reader, hidden * (dims.num_features + dims.threat_rows))?;
+    leb.read_into(builder.ft_weights_mut())?;
+    scale_ft_i16_x2_in_place(builder.ft_weights_mut())?;
+    let second = hidden / 2;
+    let mut row = vec![0i16; hidden];
+    let threat = builder.threat_weights_mut();
+    for (r, dst) in threat.chunks_exact_mut(THREAT_WIDTH).enumerate() {
+        leb.read_into(&mut row)?;
+        let lanes = row[..HALF_WIDTH].iter().chain(&row[second..second + HALF_WIDTH]);
+        for (slot, &v) in dst.iter_mut().zip(lanes) {
+            *slot = i8::try_from(v).map_err(|_| NnueError::InvalidFormat {
+                reason: format!("threat row {r} holds {v}, which does not fit a byte"),
+            })?;
+        }
+    }
+    leb.finish()?;
+
+    for i in 0..dims.layer_stacks {
+        read_network_block(&mut reader, &mut builder, i, &mut warnings)?;
+    }
+    reader.assert_eof()?;
+    crate::threat_txd::warm_up();
+    Ok((builder.build(), warnings))
+}
+
+/// A LEB128 block read in pieces: the magic and the byte count up front, then the values
+/// into consecutive slices, then a check that exactly the payload was used.
+#[cfg(feature = "sfnn_txd")]
+struct Leb128Block<'a> {
+    payload: &'a [u8],
+    pos: usize,
+    remaining: usize,
+}
+
+#[cfg(feature = "sfnn_txd")]
+impl<'a> Leb128Block<'a> {
+    fn open(reader: &mut ByteReader<'a>, count: usize) -> Result<Self, NnueError> {
+        let magic = reader.read_slice(LEB128_MAGIC.len())?;
+        if magic != LEB128_MAGIC {
+            return Err(NnueError::InvalidFormat {
+                reason: "expected LEB128 magic for the feature transformer weights".to_string(),
+            });
+        }
+        let bytes_left = reader.read_u32_le()? as usize;
+        if bytes_left > count.saturating_mul(3) {
+            return Err(NnueError::InvalidFormat {
+                reason: format!("LEB128 bytes_left {bytes_left} exceeds the bound for {count} values"),
+            });
+        }
+        Ok(Self {
+            payload: reader.read_slice(bytes_left)?,
+            pos: 0,
+            remaining: count,
+        })
+    }
+
+    fn read_into(&mut self, out: &mut [i16]) -> Result<(), NnueError> {
+        if out.len() > self.remaining {
+            return Err(NnueError::InvalidFormat {
+                reason: "LEB128 block has fewer values than the shape needs".to_string(),
+            });
+        }
+        self.remaining -= out.len();
+        for slot in out.iter_mut() {
+            let v = read_signed_leb128(self.payload, &mut self.pos)?;
+            *slot = i16::try_from(v).map_err(|_| NnueError::InvalidFormat {
+                reason: format!("LEB128 value {v} out of i16 range"),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(), NnueError> {
+        if self.remaining != 0 || self.pos != self.payload.len() {
+            return Err(NnueError::InvalidFormat {
+                reason: format!(
+                    "LEB128 block: {} values unread, {} bytes unused",
+                    self.remaining,
+                    self.payload.len() - self.pos
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Sirius's header: the version, the hash `0x684f7658`, and an architecture string of
 /// length zero (its loader then uses a built-in one, which [`ARCH_STRING`] spells).
 #[cfg(feature = "sfnn_threat")]
@@ -300,7 +418,7 @@ fn read_header(
 
 /// Decode one signed-LEB128 block straight into `out`, whose length is the
 /// value count.
-#[cfg(not(feature = "sfnn_threat"))]
+#[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd")))]
 fn read_i16_block_into(reader: &mut ByteReader, out: &mut [i16]) -> Result<(), NnueError> {
     if reader.peek_slice(LEB128_MAGIC.len()) == Some(&LEB128_MAGIC[..]) {
         return read_leb128_i16_into(reader, out);
@@ -494,7 +612,7 @@ impl<'a> ByteReader<'a> {
     ///
     /// `None` when fewer than `n` remain, which is an ordinary answer here and
     /// not an error: the only caller is asking whether a magic is present.
-    #[cfg(not(feature = "sfnn_threat"))]
+    #[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd")))]
     fn peek_slice(&self, n: usize) -> Option<&'a [u8]> {
         self.bytes.get(self.pos..self.pos.checked_add(n)?)
     }
@@ -683,7 +801,7 @@ mod sha256 {
     }
 }
 
-#[cfg(all(test, not(feature = "sfnn_threat")))]
+#[cfg(all(test, not(any(feature = "sfnn_threat", feature = "sfnn_txd"))))]
 mod tests {
     use super::*;
 

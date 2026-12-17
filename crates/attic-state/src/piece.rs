@@ -61,18 +61,18 @@ impl Piece {
     /// The number of distinct [`Self::code`] values: `promoted(2) x color(2) x
     /// kind(8)`. A promoted gold or king is never realised on a board but keeps
     /// a slot, so that the code stays a branch-free index computation.
-    pub(crate) const CODES: usize = 2 * Color::COUNT * PieceKind::COUNT;
+    pub const CODES: usize = 2 * Color::COUNT * PieceKind::COUNT;
 
     /// A dense index `0..CODES` over every `(kind, color, promoted)`, for the
     /// per-piece lookup tables.
     #[inline(always)]
-    pub(crate) const fn code(self) -> usize {
+    pub const fn code(self) -> usize {
         (self.promoted as usize * Color::COUNT + self.color as usize) * PieceKind::COUNT
             + self.kind as usize
     }
 
     /// The inverse of [`Self::code`].
-    pub(crate) const fn from_code(code: usize) -> Piece {
+    pub const fn from_code(code: usize) -> Piece {
         Piece {
             kind: PieceKind::from_index(code % PieceKind::COUNT),
             color: if (code / PieceKind::COUNT).is_multiple_of(Color::COUNT) {

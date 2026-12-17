@@ -167,6 +167,15 @@ pub fn ewm_one_perspective(half: &[i16], out: &mut [u8]) {
     }
 }
 
+/// [`ewm_one_perspective`] on `half` with Rijin's doubled threat rows added onto its lanes
+/// `0..128` and `HIDDEN_SIZE/2..HIDDEN_SIZE/2 + 128` (see [`crate::threat_txd`]).
+#[cfg(feature = "sfnn_txd")]
+pub fn ewm_one_perspective_txd(half: &[i16], weights: &[i8], rows: &[u32], out: &mut [u8]) {
+    let mut with_threats = [0i16; HIDDEN_SIZE];
+    crate::threat_txd::add_rows_scalar(half, weights, rows, &mut with_threats);
+    ewm_one_perspective(&with_threats, out);
+}
+
 /// [`ewm_one_perspective`] for an accumulator at the scale the file holds (the threat
 /// shape, whose feature transformer is not doubled): each lane is clamped to `[0, 127]`,
 /// the pair multiplied, and the product shifted right by 7. Same result as the doubled form

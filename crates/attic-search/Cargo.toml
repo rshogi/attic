@@ -27,6 +27,8 @@ sfnn_halfkahm2_2304_15_64_progress8ek = ["attic-eval/sfnn_halfkahm2_2304_15_64_p
 sfnn_ka2_2048_8_64_progress8x = ["attic-eval/sfnn_ka2_2048_8_64_progress8x", "sfnn_progress", "sfnn_ka2"]
 sfnn_ka2_4096_8_64_progress8x = ["attic-eval/sfnn_ka2_4096_8_64_progress8x", "sfnn_progress", "sfnn_ka2"]
 sfnn_halfkahm2_threat_1024_15_64_8gp = ["attic-eval/sfnn_halfkahm2_threat_1024_15_64_8gp", "sfnn_threat"]
+# Rijin 1.0's network, and with it the search Rijin ships (`rijin`, below).
+sfnn_halfkahm2txd_768_15_32_k3k3 = ["attic-eval/sfnn_halfkahm2txd_768_15_32_k3k3", "sfnn_txd", "rijin"]
 nnue_kp_256x2_32_32 = ["attic-eval/nnue_kp_256x2_32_32"]
 nnue_kp_128x2_32_32 = ["attic-eval/nnue_kp_128x2_32_32"]
 nnue_halfkp_256x2_32_32 = ["attic-eval/nnue_halfkp_256x2_32_32"]
@@ -51,6 +53,7 @@ hce_fit_qsearched = ["attic-eval/hce_fit_qsearched"]
 # selects a network; a shape turns on the ones that describe it.
 #   sfnn            every SFNN shape: HalfKA_hm2, a shortcut row in fc_0
 #   sfnn_progress   ... whose stack comes from a `progress.bin` beside `nn.bin`
+#   sfnn_txd        ... that adds Rijin's threat features at the output transform
 #   sfnn_threat     ... that adds the threat features and picks its stack by an integer
 #                   game-phase sum (Sirius); no `progress.bin`
 #   sym             every Manaka shape: a network, but one the tests cannot build
@@ -61,6 +64,13 @@ sfnn = []
 sfnn_progress = ["sfnn"]
 sfnn_ka2 = []
 sfnn_threat = ["sfnn"]
+sfnn_txd = ["sfnn"]
+# The search of Rijin 1.0 (`-DENG_REP2 -DENG_YP1 -DENG_YP2 -DENG_YP3 -DENG_YP4 -DENG_HISTPF
+# -DENG_QDECAY -DENG_QDECAY_DEFAULT=1 -DBULLETOU_RELEASE` over YaneuraOu 9.96): its SPSA-tuned
+# constants, the threat-split capture history, the declaration-win handling of the table, the
+# null-move tweaks, QuietDecay and the opening time scale. Only the Rijin shape turns it on, so
+# no other build searches differently. `attic-state/rijin` counts the plies without progress.
+rijin = ["attic-state/rijin"]
 sym = []
 hce = []
 # Make `go nodes N` stop where the reference does: leave the `check_time` poll out

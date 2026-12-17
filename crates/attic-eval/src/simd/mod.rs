@@ -461,6 +461,14 @@ pub mod post_ft_kernel {
         unsafe { super::avx2_post_ft::ewm_one_perspective_file_scale(half, out) }
     }
 
+    /// Rijin's element-wise multiply: one perspective with its threat rows added on.
+    #[cfg(feature = "sfnn_txd")]
+    #[inline]
+    pub fn ewm_one_perspective_txd(half: &[i16], weights: &[i8], rows: &[u32], out: &mut [u8]) {
+        // SAFETY: see `ewm_one_perspective`.
+        unsafe { super::avx2_post_ft::ewm_one_perspective_txd(half, weights, rows, out) }
+    }
+
     /// Clipped ReLU.
     #[inline]
     pub fn clipped_relu(input: &[i32], output: &mut [u8]) {
@@ -480,6 +488,8 @@ pub mod post_ft_kernel {
 pub mod post_ft_kernel {
     #[cfg(feature = "sfnn_threat")]
     pub use super::scalar_post_ft::ewm_one_perspective_file_scale;
+    #[cfg(feature = "sfnn_txd")]
+    pub use super::scalar_post_ft::ewm_one_perspective_txd;
     pub use super::scalar_post_ft::{
         affine, affine_u7, affine_u7_wide, clipped_relu, ewm_one_perspective, sqr_clipped_relu,
     };

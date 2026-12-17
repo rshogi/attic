@@ -5,12 +5,12 @@ use crate::square::Square;
 
 /// The number of distinct attack patterns tracked by [`Board`]'s per-colour
 /// piece sets (see [`pattern_of`]).
-pub(crate) const PATTERN_COUNT: usize = 10;
+pub const PATTERN_COUNT: usize = 10;
 
 /// The attack-pattern slot indices, named. The four promoted minors collapse to
 /// [`pat::GOLD`]; horse and dragon are distinct. This is the reference
-/// `type_of(...)` index into `st->checkSquares[]`.
-pub(crate) mod pat {
+/// `type_of(...)` index into `st->checkSquares[]`, and what [`Board::pieces_pattern`] takes.
+pub mod pat {
     pub const PAWN: usize = 0;
     pub const LANCE: usize = 1;
     pub const KNIGHT: usize = 2;
@@ -126,13 +126,14 @@ impl Board {
         self.occupied
     }
 
-    pub(crate) fn pieces_color(&self, color: Color) -> Bitboard {
+    /// Every `color` piece on the board.
+    pub fn pieces_color(&self, color: Color) -> Bitboard {
         self.by_color[color.index()]
     }
 
     /// The `color` pieces whose attack pattern is `pattern` (a [`pattern_of`]
     /// slot).
-    pub(crate) fn pieces_pattern(&self, color: Color, pattern: usize) -> Bitboard {
+    pub fn pieces_pattern(&self, color: Color, pattern: usize) -> Bitboard {
         self.by_pattern[color.index()][pattern]
     }
 }
