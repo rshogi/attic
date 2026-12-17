@@ -154,6 +154,112 @@ pub unsafe fn ewm_one_perspective_file_scale(half: &[i16], out: &mut [u8]) {
     unsafe { ewm_one_perspective_file_scale_ptr(half.as_ptr(), out.as_mut_ptr()) }
 }
 
+/// [`ewm_one_perspective`] for Rijin's shape, with the threat rows fused in: the rows are
+/// summed in registers over the 128 lanes of each half they touch, doubled, added to the
+/// accumulator lanes, and the clamp and multiply follow without the sum leaving the registers
+/// (`NNUE_THREAT_FUSED_ROWS`). The rows are paired and summed with `maddubs` against ones, as
+/// Rijin's `NNUE_THREAT_PAIR8` does: `1 * a + 1 * b` of two signed bytes cannot saturate.
+/// Every addition wraps in `i16`, so the order makes no difference to the result.
+///
+/// # Safety
+/// The running CPU must support `avx2`.
+#[cfg(feature = "sfnn_txd")]
+#[target_feature(enable = "avx2")]
+pub unsafe fn ewm_one_perspective_txd(half: &[i16], weights: &[i8], rows: &[u32], out: &mut [u8]) {
+    use crate::threat_txd::{HALF_WIDTH, THREAT_WIDTH};
+    // The 128 threat lanes of each half are eight registers of sixteen.
+    const T_REGS: usize = HALF_WIDTH / I16_LANES;
+    assert_eq!(half.len(), HIDDEN_SIZE);
+    assert_eq!(out.len(), EWM_HALF);
+    let n_rows = weights.len() / THREAT_WIDTH;
+    assert!(
+        rows.iter().all(|&r| (r as usize) < n_rows),
+        "a threat row is out of range"
+    );
+
+    let w = weights.as_ptr();
+    let mut t0 = [_mm256_setzero_si256(); T_REGS];
+    let mut t1 = [_mm256_setzero_si256(); T_REGS];
+    let ones = _mm256_set1_epi8(1);
+    let mut k = 0;
+    // SAFETY: every row was checked above to lie inside `weights`, and a row is
+    // `THREAT_WIDTH` bytes; the loads are unaligned.
+    unsafe {
+        while k + 1 < rows.len() {
+            let ra = w.add(rows[k] as usize * THREAT_WIDTH);
+            let rb = w.add(rows[k + 1] as usize * THREAT_WIDTH);
+            // 32 bytes of each row at a time: the low and high 16 lanes of the pair come out
+            // of `unpacklo` / `unpackhi` in lane-local order, so the bytes are pre-permuted
+            // (0, 2, 1, 3 in 64-bit groups) to make the two halves the natural 16 + 16.
+            for h in 0..2 {
+                for j in 0..HALF_WIDTH / 32 {
+                    let off = h * HALF_WIDTH + j * 32;
+                    let a = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_loadu_si256(
+                        ra.add(off).cast::<__m256i>(),
+                    ));
+                    let b = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_loadu_si256(
+                        rb.add(off).cast::<__m256i>(),
+                    ));
+                    let lo = _mm256_maddubs_epi16(ones, _mm256_unpacklo_epi8(a, b));
+                    let hi = _mm256_maddubs_epi16(ones, _mm256_unpackhi_epi8(a, b));
+                    let t = if h == 0 { &mut t0 } else { &mut t1 };
+                    t[2 * j] = _mm256_add_epi16(t[2 * j], lo);
+                    t[2 * j + 1] = _mm256_add_epi16(t[2 * j + 1], hi);
+                }
+            }
+            k += 2;
+        }
+        if k < rows.len() {
+            let ra = w.add(rows[k] as usize * THREAT_WIDTH);
+            for h in 0..2 {
+                for (j, slot) in (if h == 0 { &mut t0 } else { &mut t1 })
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let v = _mm256_cvtepi8_epi16(_mm_loadu_si128(
+                        ra.add(h * HALF_WIDTH + j * I16_LANES).cast::<__m128i>(),
+                    ));
+                    *slot = _mm256_add_epi16(*slot, v);
+                }
+            }
+        }
+    }
+
+    let zero = _mm256_setzero_si256();
+    let cap = _mm256_set1_epi16(EWM_CLAMP_I16);
+    let hp = half.as_ptr();
+    let op = out.as_mut_ptr();
+    let chunks = EWM_HALF / (I16_LANES * 2);
+    for chunk in 0..chunks {
+        let off = chunk * I16_LANES * 2;
+        let mut packed = [zero; 2];
+        for (i, slot) in packed.iter_mut().enumerate() {
+            let at = off + i * I16_LANES;
+            // SAFETY: at + I16_LANES <= EWM_HALF, and the second load is EWM_HALF further
+            // into the HIDDEN_SIZE lanes of `half` (checked above).
+            let (mut in0, mut in1) = unsafe {
+                (
+                    _mm256_loadu_si256(hp.add(at).cast::<__m256i>()),
+                    _mm256_loadu_si256(hp.add(at + EWM_HALF).cast::<__m256i>()),
+                )
+            };
+            let reg = at / I16_LANES;
+            if reg < T_REGS {
+                in0 = _mm256_add_epi16(in0, _mm256_slli_epi16::<1>(t0[reg]));
+                in1 = _mm256_add_epi16(in1, _mm256_slli_epi16::<1>(t1[reg]));
+            }
+            let sum0 = _mm256_max_epi16(_mm256_min_epi16(in0, cap), zero);
+            let sum1 = _mm256_max_epi16(_mm256_min_epi16(in1, cap), zero);
+            let shifted = _mm256_slli_epi16::<EWM_PRESHIFT>(sum0);
+            *slot = _mm256_mulhi_epi16(shifted, sum1);
+        }
+        // SAFETY: guarded by this function's own target_feature.
+        let bytes = unsafe { fix_pack_lanes(_mm256_packus_epi16(packed[0], packed[1])) };
+        // SAFETY: off + 32 <= EWM_HALF keeps the 32-byte store in range of `out` (checked).
+        unsafe { _mm256_storeu_si256(op.add(off).cast::<__m256i>(), bytes) };
+    }
+}
+
 /// `output = clamp(input >> WEIGHT_SCALE_BITS, 0, 127)`.
 ///
 /// Processes 32 `i32` per iteration (a full 32-byte store), then 16, so the
@@ -755,6 +861,45 @@ mod tests {
                 return;
             }
         };
+    }
+
+    /// The fused threat kernel against the scalar one: odd and even row counts, no rows, a
+    /// row repeated, and weights at both ends of the byte range, so that the paired
+    /// `maddubs` sum and the wrapping `i16` additions are both exercised.
+    #[cfg(feature = "sfnn_txd")]
+    #[test]
+    fn txd_kernel_matches_scalar() {
+        require_avx2!();
+        use crate::threat_txd::THREAT_WIDTH;
+        let n_rows = 64usize;
+        let mut x = 0x1234_5678u32;
+        let mut rnd = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        let weights: Vec<i8> = (0..n_rows * THREAT_WIDTH)
+            .map(|i| match i % 97 {
+                0 => -128,
+                1 => 127,
+                _ => rnd() as i8,
+            })
+            .collect();
+        for count in [0usize, 1, 2, 3, 7, 30, 31, 64, 200] {
+            let rows: Vec<u32> = (0..count)
+                .map(|_| (rnd() as usize % n_rows) as u32)
+                .collect();
+            for seed in [0i16, 3, 91] {
+                let half = seeded_half(seed);
+                let mut want = vec![0u8; EWM_HALF];
+                let mut got = vec![0u8; EWM_HALF];
+                scalar_post_ft::ewm_one_perspective_txd(&half, &weights, &rows, &mut want);
+                // SAFETY: avx2 checked above.
+                unsafe { ewm_one_perspective_txd(&half, &weights, &rows, &mut got) };
+                assert_eq!(got, want, "{count} rows, seed {seed}");
+            }
+        }
     }
 
     /// Values spanning the clamp boundaries in both directions, so the test

@@ -62,14 +62,20 @@ use std::cell::RefCell;
 use std::hint::select_unpredictable;
 use std::sync::atomic::{AtomicI16, Ordering};
 
-use attic_state::{CheckSquares, ExtMove, Move, Position, piece_value};
+use attic_state::board::{PATTERN_COUNT, pat};
+use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Position, piece_value};
 
 use crate::history::{LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_TO_LEN, move16_index, piece_to_index};
 use crate::update::WorkerHistories;
 
 /// `goodQuietThreshold`: quiets scoring above this go to `GOOD_QUIET`, the rest
 /// to `BAD_QUIET`.
-const GOOD_QUIET_THRESHOLD: i32 = -14000;
+const GOOD_QUIET_THRESHOLD: i32 = tune!(-14000, -14545);
+
+/// The quiet sort's limit per unit of depth, and the divisor of a capture's score that gives
+/// its good-capture SEE threshold.
+const QUIET_SORT_LIMIT: i32 = tune!(-3560, -3574);
+const GOOD_CAPTURE_SEE_DIV: i32 = tune!(18, 19);
 
 /// The reference `MovePicker`'s fixed buffer capacity. The maximum number of
 /// legal moves in a shogi position is 593.
@@ -295,7 +301,7 @@ fn insertion_partial(a: &mut [ExtMove], limit: i32) {
 /// The moving-piece index is the reference's `moved_piece(m)`, which aliases
 /// `moved_piece_after()` — the **after-promotion** piece. The pre-move piece
 /// would index `captureHistory` wrongly for a promoting capture.
-fn score_capture(pos: &Position, m: Move, hist: &WorkerHistories) -> i32 {
+fn score_capture(pos: &Position, m: Move, hist: &WorkerHistories, threats: Bitboard) -> i32 {
     let to = m.to_sq();
     let moved = m.moved_piece_after();
     // A capture's destination always holds the victim, so this arm is
@@ -303,7 +309,15 @@ fn score_capture(pos: &Position, m: Move, hist: &WorkerHistories) -> i32 {
     let Some(victim) = pos.board().get(to) else {
         return 0;
     };
-    hist.capture.get(moved, to, victim) + 7 * piece_value(victim)
+    if cfg!(feature = "rijin") {
+        // In Q8, summed and then truncated once, as the reference does; the history is split
+        // by whether the other side attacks `to` (`ENG_YP2`).
+        (256 * hist.capture.get_at(moved, to, threats.test(to), victim)
+            + 1837 * piece_value(victim))
+            / 256
+    } else {
+        hist.capture.get(moved, to, victim) + 7 * piece_value(victim)
+    }
 }
 
 /// `score<EVASIONS>` for a single evasion. A capturing evasion is offset by
@@ -350,6 +364,9 @@ struct QuietScorer<'a> {
     low_ply: Option<&'a [i16; MOVE16_NB]>,
     /// `ss->ply`, the `lowPlyHistory` divisor's term.
     ply: i32,
+    /// Rijin's `threatByLesser`, per attack pattern of the moving piece (`ENG_YP2`); empty
+    /// in every other build.
+    lesser: [Bitboard; PATTERN_COUNT],
 }
 
 impl<'a> QuietScorer<'a> {
@@ -368,11 +385,19 @@ impl<'a> QuietScorer<'a> {
             low_ply: ((ply as usize) < LOW_PLY_HISTORY_SIZE)
                 .then(|| hist.low_ply.row(ply as usize)),
             ply,
+            lesser: if cfg!(feature = "rijin") {
+                crate::rijin::threat_by_lesser(&crate::rijin::threats(pos))
+            } else {
+                [Bitboard::EMPTY; PATTERN_COUNT]
+            },
         }
     }
 
     #[inline(always)]
     fn score(&self, pos: &Position, m: Move, check_squares: &CheckSquares) -> i32 {
+        if cfg!(feature = "rijin") {
+            return self.score_rijin(pos, m, check_squares);
+        }
         let raw = move16_index(m);
         let pc_to = piece_to_index(m);
 
@@ -397,6 +422,64 @@ impl<'a> QuietScorer<'a> {
 
         value
     }
+
+    /// Rijin's quiet score: the terms in Q8 with its tuned weights, summed and truncated
+    /// once; the check bonus; the move toward or away from an attack by a lesser piece
+    /// (`ENG_YP2`); the low-ply history.
+    #[inline(always)]
+    fn score_rijin(&self, pos: &Position, m: Move, check_squares: &CheckSquares) -> i32 {
+        let raw = move16_index(m);
+        let pc_to = piece_to_index(m);
+
+        let mut q8 = 503 * self.main[raw] as i32;
+        q8 += 577 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
+        for plane in &self.cont {
+            q8 += 256 * plane[pc_to].load(Ordering::Relaxed) as i32;
+        }
+        if check_squares.gives_direct_check(m) && pos.see_ge(m, -73) {
+            q8 += 256 * 16152;
+        }
+        let mut value = q8 / 256;
+
+        let moved = m.moved_piece_after();
+        let from_threatened = !m.is_drop() && {
+            let from = m.from_sq();
+            let before = pos
+                .board()
+                .get(from)
+                .expect("a board move has a piece on `from`");
+            self.lesser[pattern_of(before)].test(from)
+        };
+        let to_threatened = self.lesser[pattern_of(moved)].test(m.to_sq());
+        value += piece_value(moved) * 20 * (from_threatened as i32 - to_threatened as i32);
+
+        if let Some(low_ply) = self.low_ply {
+            value += 1974 * low_ply[raw] as i32 / (256 * (1 + self.ply));
+        }
+        value
+    }
+}
+
+/// The attack pattern a piece moves with ([`pat`]): its kind, the four small promotions as a
+/// gold, a promoted bishop or rook as a horse or dragon.
+#[inline(always)]
+fn pattern_of(p: attic_state::Piece) -> usize {
+    use attic_state::PieceKind;
+    match (p.kind, p.promoted) {
+        (PieceKind::Pawn, false) => pat::PAWN,
+        (PieceKind::Lance, false) => pat::LANCE,
+        (PieceKind::Knight, false) => pat::KNIGHT,
+        (PieceKind::Silver, false) => pat::SILVER,
+        (PieceKind::Gold, _)
+        | (PieceKind::Pawn | PieceKind::Lance | PieceKind::Knight | PieceKind::Silver, true) => {
+            pat::GOLD
+        }
+        (PieceKind::Bishop, false) => pat::BISHOP,
+        (PieceKind::Rook, false) => pat::ROOK,
+        (PieceKind::Bishop, true) => pat::HORSE,
+        (PieceKind::Rook, true) => pat::DRAGON,
+        (PieceKind::King, _) => pat::KING,
+    }
 }
 
 /// `score<QUIETS>` for a single quiet move, one table lookup at a time: the
@@ -414,6 +497,26 @@ fn score_quiet(
     let us = pos.side_to_move();
     let to = m.to_sq();
     let pc = m.moved_piece_after();
+
+    if cfg!(feature = "rijin") {
+        let c = |i: usize| hist.continuation().get_at(cont_planes[i], pc, to);
+        let mut q8 =
+            503 * hist.main.get(us, m) + 577 * hist.shared.pawn_get(pos.pawn_key(), pc, to);
+        q8 += 256 * (c(0) + c(1) + c(2) + c(3) + c(5));
+        if check_squares.gives_direct_check(m) && pos.see_ge(m, -73) {
+            q8 += 256 * 16152;
+        }
+        let mut value = q8 / 256;
+        let lesser = crate::rijin::threat_by_lesser(&crate::rijin::threats(pos));
+        let from_t = !m.is_drop()
+            && lesser[pattern_of(pos.board().get(m.from_sq()).unwrap())].test(m.from_sq());
+        let to_t = lesser[pattern_of(pc)].test(to);
+        value += piece_value(pc) * 20 * (from_t as i32 - to_t as i32);
+        if (ply as usize) < LOW_PLY_HISTORY_SIZE {
+            value += 1974 * hist.low_ply.get(ply as usize, m) / (256 * (1 + ply));
+        }
+        return value;
+    }
 
     let mut value = 2 * hist.main.get(us, m);
     value += 2 * hist.shared.pawn_get(pos.pawn_key(), pc, to);
@@ -681,12 +784,18 @@ impl MovePicker {
     /// Score the captures / evasions region in place against the *live* `hist`.
     fn score_captures_in_place(&mut self, pos: &Position, hist: &WorkerHistories) {
         let evasion = self.kind == Kind::Evasion;
+        // Rijin splits the capture history by whether the target square is attacked.
+        let threats = if cfg!(feature = "rijin") && !evasion && self.end_captures > 0 {
+            crate::rijin::threats(pos).all
+        } else {
+            Bitboard::EMPTY
+        };
         for i in 0..self.end_captures {
             let m = self.scratch.buf[i].mv;
             self.scratch.buf[i].value = if evasion {
                 score_evasion(pos, m, hist, self.cont_planes[0])
             } else {
-                score_capture(pos, m, hist)
+                score_capture(pos, m, hist, threats)
             };
         }
     }
@@ -721,7 +830,7 @@ impl MovePicker {
         self.score_quiets_in_place(pos, hist);
         partial_insertion_sort(
             &mut self.scratch.buf[self.end_captures..self.end_generated],
-            -3560 * self.depth,
+            QUIET_SORT_LIMIT * self.depth,
         );
     }
 
@@ -774,7 +883,7 @@ impl MovePicker {
                 Stage::GoodCapture => {
                     if let Some(m) = self.select(pos, |s, p| {
                         let e = s.scratch.buf[s.cur];
-                        if p.see_ge(e.mv, -e.value / 18) {
+                        if p.see_ge(e.mv, -e.value / GOOD_CAPTURE_SEE_DIV) {
                             true
                         } else {
                             s.scratch.buf.swap(s.end_bad_captures, s.cur);
@@ -900,8 +1009,8 @@ mod twin {
     use attic_state::{Move, Position};
 
     use super::{
-        ExtMove, GOOD_QUIET_THRESHOLD, Kind, partial_insertion_sort, score_capture, score_evasion,
-        score_quiet,
+        ExtMove, GOOD_CAPTURE_SEE_DIV, GOOD_QUIET_THRESHOLD, Kind, QUIET_SORT_LIMIT,
+        partial_insertion_sort, score_capture, score_evasion, score_quiet,
     };
     use crate::update::WorkerHistories;
 
@@ -1088,7 +1197,12 @@ mod twin {
                 let value = if self.kind == Kind::Evasion {
                     score_evasion(pos, m, hist, self.cont_planes[0])
                 } else {
-                    score_capture(pos, m, hist)
+                    let threats = if cfg!(feature = "rijin") {
+                        crate::rijin::threats(pos).all
+                    } else {
+                        attic_state::Bitboard::EMPTY
+                    };
+                    score_capture(pos, m, hist, threats)
                 };
                 self.scratch.scored.push(ExtMove { mv: m, value });
             }
@@ -1098,7 +1212,7 @@ mod twin {
                 Kind::Main => {
                     for i in 0..self.scratch.scored.len() {
                         let e = self.scratch.scored[i];
-                        if pos.see_ge(e.mv, -e.value / 18) {
+                        if pos.see_ge(e.mv, -e.value / GOOD_CAPTURE_SEE_DIV) {
                             self.scratch.good_captures.push(e.mv);
                         } else {
                             self.scratch.bad_captures.push(e.mv);
@@ -1130,7 +1244,7 @@ mod twin {
                 let value = score_quiet(pos, m, self.ply, hist, self.cont_planes, &check_squares);
                 self.scratch.scored.push(ExtMove { mv: m, value });
             }
-            partial_insertion_sort(&mut self.scratch.scored, -3560 * self.depth);
+            partial_insertion_sort(&mut self.scratch.scored, QUIET_SORT_LIMIT * self.depth);
             for i in 0..self.scratch.scored.len() {
                 let e = self.scratch.scored[i];
                 if e.value > GOOD_QUIET_THRESHOLD {
@@ -1620,19 +1734,24 @@ mod tests {
     fn split_and_check(p: &Position, hist: &WorkerHistories, emitted: &[Move]) -> bool {
         let is_cap = |m: Move| !m.is_drop() && p.board().get(m.to_sq()).is_some();
         let first_quiet = emitted.iter().position(|&m| !is_cap(m));
-        let cap_score = |m: Move| score_capture(p, m, hist);
+        let threats = if cfg!(feature = "rijin") {
+            crate::rijin::threats(p).all
+        } else {
+            attic_state::Bitboard::EMPTY
+        };
+        let cap_score = |m: Move| score_capture(p, m, hist, threats);
         match first_quiet {
             None => emitted
                 .iter()
-                .all(|&m| !is_cap(m) || p.see_ge(m, -cap_score(m) / 18)),
+                .all(|&m| !is_cap(m) || p.see_ge(m, -cap_score(m) / GOOD_CAPTURE_SEE_DIV)),
             Some(fq) => {
                 let good_ok = emitted[..fq]
                     .iter()
-                    .all(|&m| !is_cap(m) || p.see_ge(m, -cap_score(m) / 18));
+                    .all(|&m| !is_cap(m) || p.see_ge(m, -cap_score(m) / GOOD_CAPTURE_SEE_DIV));
                 let bad_ok = emitted[fq..]
                     .iter()
                     .filter(|&&m| is_cap(m))
-                    .all(|&m| !p.see_ge(m, -cap_score(m) / 18));
+                    .all(|&m| !p.see_ge(m, -cap_score(m) / GOOD_CAPTURE_SEE_DIV));
                 good_ok && bad_ok
             }
         }

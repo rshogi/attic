@@ -333,6 +333,34 @@ impl Accumulator {
         post_ft_kernel::ewm_one_perspective(other_half, &mut out[HALF..]);
     }
 
+    /// Rijin's output transform: the same layout and the same clamp and multiply, on each half
+    /// with the doubled threat rows of `pos` added onto its lanes `0..128` and `384..512` first
+    /// (see [`crate::threat_txd`]). The accumulator itself carries no threat rows; they are
+    /// enumerated afresh here, as Rijin does at every evaluation.
+    ///
+    /// # Panics
+    /// Panics if `pos` is missing either king.
+    #[cfg(feature = "sfnn_txd")]
+    pub fn output_transform_txd(
+        &self,
+        net: &NnueNetwork,
+        pos: &attic_state::Position,
+        out: &mut [u8; FT_OUTPUT_DIMS],
+    ) {
+        const HALF: usize = HIDDEN_SIZE / 2;
+        let mut rows = crate::threat_txd::ThreatRows::new();
+        crate::threat_txd::collect(pos, &mut rows);
+        let stm = pos.side_to_move();
+        for (color, dst) in [(stm, 0), (stm.flip(), HALF)] {
+            post_ft_kernel::ewm_one_perspective_txd(
+                &self.perspectives[color.index()],
+                &net.threat_weights,
+                rows.of(color),
+                &mut out[dst..dst + HALF],
+            );
+        }
+    }
+
     /// The threat shape's output transform: the same layout, on an accumulator at the scale
     /// the file holds, so each lane is clamped to `[0, 127]` and the product shifted by 7.
     #[cfg(feature = "sfnn_threat")]
@@ -372,9 +400,11 @@ impl Default for Accumulator {
     }
 }
 
-/// Whether every update is a rebuild (the `threat_force_refresh` checking build).
+/// Whether every update is a rebuild (the `threat_force_refresh` checking build). Under
+/// Rijin's shape the threat rows are always summed afresh, so what it rebuilds there is the
+/// HalfKA half, which the search otherwise derives move by move.
 const FORCE_REFRESH: bool = cfg!(all(
-    feature = "sfnn_threat",
+    any(feature = "sfnn_threat", feature = "sfnn_txd"),
     feature = "threat_force_refresh"
 ));
 

@@ -39,6 +39,7 @@ use attic_storage::{ArenaLayout, ArenaSlice, LargePageArena, Section};
     feature = "sfnn_halfkahm2_1024_15_64_progress8ek",
     feature = "sfnn_halfkahm2_2304_15_64_progress8ek",
     feature = "sfnn_halfkahm2_threat_1024_15_64_8gp",
+    feature = "sfnn_halfkahm2txd_768_15_32_k3k3",
     feature = "nnue_kp_256x2_32_32",
     feature = "nnue_kp_128x2_32_32",
     feature = "nnue_halfkp_256x2_32_32",
@@ -52,16 +53,21 @@ compile_error!(
     "select a network: --features sfnn_halfkahm2_1536_15_32_k3k3, \
      sfnn_halfkahm2_1024_15_64_progress8kpabs, sfnn_halfkahm2_1024_15_64_progress8ek, \
      sfnn_halfkahm2_2304_15_64_progress8ek, sfnn_halfkahm2_threat_1024_15_64_8gp, \
+     sfnn_halfkahm2txd_768_15_32_k3k3, \
      sfnn_ka2_2048_8_64_progress8x, sfnn_ka2_4096_8_64_progress8x, \
      nnue_kp_256x2_32_32, nnue_kp_128x2_32_32, nnue_halfkp_256x2_32_32, nnue_halfkp_128x2_32_32, nnue_halfkp_768x2_16_64, one of the synn_* shapes listed in \
      attic-eval's Cargo.toml, hce_material_17 or hce_mobility_107_57"
 );
 
 // A checking build of the threat shape's update; any other shape has nothing for it to force.
-#[cfg(all(feature = "threat_force_refresh", not(feature = "sfnn_threat")))]
+#[cfg(all(
+    feature = "threat_force_refresh",
+    not(any(feature = "sfnn_threat", feature = "sfnn_txd"))
+))]
 compile_error!(
-    "`threat_force_refresh` rebuilds the accumulator of the threat shape \
-     (sfnn_halfkahm2_threat_1024_15_64_8gp); no other shape has a threat update to check"
+    "`threat_force_refresh` rebuilds the accumulator of a threat shape \
+     (sfnn_halfkahm2_threat_1024_15_64_8gp, sfnn_halfkahm2txd_768_15_32_k3k3); no other shape \
+     has an incremental update to check"
 );
 
 #[cfg(all(
@@ -76,6 +82,7 @@ compile_error!(
         feature = "sfnn_halfkahm2_1024_15_64_progress8ek",
         feature = "sfnn_halfkahm2_2304_15_64_progress8ek",
         feature = "sfnn_threat",
+        feature = "sfnn_txd",
         feature = "nnue_standard",
         feature = "sym",
         feature = "hce"
@@ -90,6 +97,7 @@ compile_error!("the K-A2 SFNN shapes must be selected individually");
         feature = "sfnn_halfkahm2_1024_15_64_progress8ek",
         feature = "sfnn_halfkahm2_2304_15_64_progress8ek",
         feature = "sfnn_halfkahm2_threat_1024_15_64_8gp",
+        feature = "sfnn_halfkahm2txd_768_15_32_k3k3",
         feature = "nnue_kp_256x2_32_32",
         feature = "nnue_kp_128x2_32_32",
         feature = "nnue_halfkp_256x2_32_32",
@@ -107,6 +115,7 @@ compile_error!("sfnn_halfkahm2_1536_15_32_k3k3 is a different network from the r
         feature = "sfnn_halfkahm2_1024_15_64_progress8ek",
         feature = "sfnn_halfkahm2_2304_15_64_progress8ek",
         feature = "sfnn_halfkahm2_threat_1024_15_64_8gp",
+        feature = "sfnn_halfkahm2txd_768_15_32_k3k3",
         feature = "nnue_kp_256x2_32_32",
         feature = "nnue_kp_128x2_32_32",
         feature = "nnue_halfkp_256x2_32_32",
@@ -125,6 +134,7 @@ compile_error!(
     any(
         feature = "sfnn_halfkahm2_2304_15_64_progress8ek",
         feature = "sfnn_halfkahm2_threat_1024_15_64_8gp",
+        feature = "sfnn_halfkahm2txd_768_15_32_k3k3",
         feature = "nnue_kp_256x2_32_32",
         feature = "nnue_kp_128x2_32_32",
         feature = "nnue_halfkp_256x2_32_32",
@@ -142,6 +152,7 @@ compile_error!(
     feature = "sfnn_halfkahm2_2304_15_64_progress8ek",
     any(
         feature = "sfnn_halfkahm2_threat_1024_15_64_8gp",
+        feature = "sfnn_halfkahm2txd_768_15_32_k3k3",
         feature = "nnue_kp_256x2_32_32",
         feature = "nnue_kp_128x2_32_32",
         feature = "nnue_halfkp_256x2_32_32",
@@ -158,6 +169,7 @@ compile_error!(
 #[cfg(all(
     feature = "sfnn_halfkahm2_threat_1024_15_64_8gp",
     any(
+        feature = "sfnn_halfkahm2txd_768_15_32_k3k3",
         feature = "nnue_kp_256x2_32_32",
         feature = "nnue_kp_128x2_32_32",
         feature = "nnue_halfkp_256x2_32_32",
@@ -170,6 +182,20 @@ compile_error!(
 compile_error!(
     "sfnn_halfkahm2_threat_1024_15_64_8gp is a different network from the rest; select one"
 );
+
+#[cfg(all(
+    feature = "sfnn_halfkahm2txd_768_15_32_k3k3",
+    any(
+        feature = "nnue_kp_256x2_32_32",
+        feature = "nnue_kp_128x2_32_32",
+        feature = "nnue_halfkp_256x2_32_32",
+        feature = "nnue_halfkp_128x2_32_32",
+        feature = "nnue_halfkp_768x2_16_64",
+        feature = "sym",
+        feature = "hce"
+    )
+))]
+compile_error!("sfnn_halfkahm2txd_768_15_32_k3k3 is a different network from the rest; select one");
 
 #[cfg(all(
     feature = "nnue_kp_256x2_32_32",
@@ -254,7 +280,10 @@ pub const HIDDEN_SIZE: usize = 128;
 pub const HIDDEN_SIZE: usize = 2_048;
 #[cfg(feature = "sfnn_ka2_4096_8_64_progress8x")]
 pub const HIDDEN_SIZE: usize = 4_096;
-#[cfg(feature = "nnue_halfkp_768x2_16_64")]
+#[cfg(any(
+    feature = "nnue_halfkp_768x2_16_64",
+    feature = "sfnn_halfkahm2txd_768_15_32_k3k3"
+))]
 pub const HIDDEN_SIZE: usize = 768;
 
 /// Rows of the feature transformer.
@@ -302,8 +331,18 @@ pub const LAYER_STACKS: usize = 8;
 /// can make on an empty board) and 1,296 king-count rows. Only the threat shape has them.
 #[cfg(feature = "sfnn_threat")]
 pub const THREAT_ROWS: usize = 218_016;
+/// Rows of Rijin's threat block: `ThreatProfile 10` (the 96,320 attacks of a piece on one of
+/// the other side's, of another class) twice over, undefended then defended. Only the first 128
+/// lanes of each half of a row are read (`NNUE_THREAT_WIDTH 256`), see `crate::threat_txd`.
+#[cfg(feature = "sfnn_txd")]
+pub const THREAT_ROWS: usize = 192_640;
 /// Only a shape that has a `NetDims` reads it; the Manaka and hand-crafted ones have none.
-#[cfg(not(any(feature = "sfnn_threat", feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sfnn_threat",
+    feature = "sfnn_txd",
+    feature = "sym",
+    feature = "hce"
+)))]
 pub const THREAT_ROWS: usize = 0;
 #[cfg(feature = "nnue_standard")]
 pub const LAYER_STACKS: usize = 1;
@@ -328,6 +367,7 @@ pub const HIDDEN1_DIMS: usize = 16;
 
 #[cfg(any(
     feature = "sfnn_halfkahm2_1536_15_32_k3k3",
+    feature = "sfnn_txd",
     feature = "nnue_kp",
     feature = "nnue_halfkp_256x2_32_32",
     feature = "nnue_halfkp_128x2_32_32"
@@ -595,6 +635,10 @@ struct NetLayout {
     /// The int8 threat block, `threat_rows * hidden_size`, in file-row order.
     #[cfg(feature = "sfnn_threat")]
     threat_weights: Section<i8>,
+    /// Rijin's threat block, `threat_rows * THREAT_WIDTH`: of each row only the lanes it is
+    /// read at, as bytes. See `crate::threat_txd`.
+    #[cfg(feature = "sfnn_txd")]
+    threat_weights: Section<i8>,
     stacks: Vec<StackSections>,
     total_bytes: usize,
 }
@@ -609,6 +653,8 @@ impl NetLayout {
         let ft_weights = l.reserve::<i16>(dims.hidden_size * dims.num_features);
         #[cfg(feature = "sfnn_threat")]
         let threat_weights = l.reserve::<i8>(dims.hidden_size * dims.threat_rows);
+        #[cfg(feature = "sfnn_txd")]
+        let threat_weights = l.reserve::<i8>(crate::threat_txd::THREAT_WIDTH * dims.threat_rows);
         let mut stacks = Vec::with_capacity(dims.layer_stacks);
         for _ in 0..dims.layer_stacks {
             stacks.push(StackSections {
@@ -623,7 +669,7 @@ impl NetLayout {
         Self {
             ft_biases,
             ft_weights,
-            #[cfg(feature = "sfnn_threat")]
+            #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
             threat_weights,
             stacks,
             total_bytes: l.total_bytes(),
@@ -813,6 +859,10 @@ pub struct NnueNetwork {
     /// the file's rows (which is the order `crate::threat` numbers them in).
     #[cfg(feature = "sfnn_threat")]
     pub threat_weights: ArenaSlice<i8>,
+    /// Rijin's threat block: `THREAT_ROWS` rows of `crate::threat_txd::THREAT_WIDTH` signed
+    /// bytes, the weights as the file holds them (before the transformer's doubling).
+    #[cfg(feature = "sfnn_txd")]
+    pub threat_weights: ArenaSlice<i8>,
     pub stacks: Vec<NetworkStack>,
     pub sha256: [u8; 32],
 }
@@ -829,7 +879,7 @@ impl NnueNetwork {
     ) -> Self {
         let ft_biases = arena.view(layout.ft_biases);
         let ft_weights = arena.view(layout.ft_weights);
-        #[cfg(feature = "sfnn_threat")]
+        #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
         let threat_weights = arena.view(layout.threat_weights);
         let stacks = layout
             .stacks
@@ -842,7 +892,7 @@ impl NnueNetwork {
             layout,
             ft_biases,
             ft_weights,
-            #[cfg(feature = "sfnn_threat")]
+            #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
             threat_weights,
             stacks,
             sha256,
@@ -910,7 +960,7 @@ impl NnueNetworkBuilder {
     }
 
     /// Mutable view of the threat block (`threat_rows * hidden_size` i8).
-    #[cfg(feature = "sfnn_threat")]
+    #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
     pub fn threat_weights_mut(&mut self) -> &mut [i8] {
         self.arena.slice_mut(self.layout.threat_weights)
     }

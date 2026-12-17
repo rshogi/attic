@@ -27,6 +27,10 @@ mod types;
 pub mod gp;
 #[cfg(feature = "sfnn_threat")]
 pub mod threat;
+// Rijin 1.0's threat features: which piece attacks which, and whether the target is defended,
+// summed afresh at every evaluation. Public for the tests outside the crate.
+#[cfg(feature = "sfnn_txd")]
+pub mod threat_txd;
 
 #[cfg(not(any(feature = "sym", feature = "hce")))]
 mod finny;
@@ -98,7 +102,7 @@ pub use features::{MoveDelta, PerspectiveDelta};
 pub use finny::FinnyCache;
 #[cfg(not(any(feature = "sym", feature = "hce")))]
 pub use loader::{load_network, load_network_with_dims, load_network_with_warnings};
-#[cfg(feature = "sfnn_threat")]
+#[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
 pub use network::SCORE_LIMIT;
 #[cfg(not(any(feature = "sym", feature = "hce")))]
 pub use network::{evaluate, evaluate_with, layer_stack_index};

@@ -12,6 +12,10 @@ use std::path::Path;
 use attic_eval::{Accumulator, NnueError, NnueNetwork, evaluate_with};
 use attic_state::{Move, Position};
 
+// First, so that its `tune!` macro is in scope in every module after it.
+#[macro_use]
+pub mod rijin;
+
 pub mod book;
 pub mod history;
 pub mod movepick;
@@ -27,7 +31,8 @@ pub use attic_eval::{FV_SCALE_DEFAULT, fv_scale, set_fv_scale};
 // The same, for the counters a `clip_stats` build has: the `clipstats` command reads them.
 #[cfg(feature = "clip_stats")]
 pub use attic_eval::manaka::clip_stats;
-pub use timeman::{TimeInput, TimeManagement};
+pub use rijin::QuietDecay;
+pub use timeman::{OpeningTimeScale, TimeInput, TimeManagement};
 
 pub use history::{
     ButterflyHistory, CapturePieceToHistory, ContinuationCorrectionHistory, ContinuationHistory,

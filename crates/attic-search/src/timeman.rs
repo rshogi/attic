@@ -56,6 +56,24 @@ pub struct TimeInput {
     pub start_time: Instant,
 }
 
+/// Rijin's `OpeningTimeRatio` / `OpeningTimePly` / `OpeningTimeEval` options, see
+/// [`TimeManagement::apply_opening_scale`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpeningTimeScale {
+    pub ratio: i32,
+    pub plies: i32,
+    pub eval: i32,
+}
+
+impl OpeningTimeScale {
+    /// Rijin 1.0's release defaults.
+    pub const RIJIN: OpeningTimeScale = OpeningTimeScale {
+        ratio: 40,
+        plies: 30,
+        eval: 100,
+    };
+}
+
 /// The reference `TimeManagement` state for one `go`.
 #[derive(Clone, Debug)]
 pub struct TimeManagement {
@@ -276,6 +294,34 @@ impl TimeManagement {
     /// Elapsed time [ms] since `startTime`, measured now.
     pub fn elapsed(&self) -> i64 {
         self.elapsed_from(Instant::now())
+    }
+
+    /// Rijin's opening time scale (`TimeManagement::apply_opening_scale`): over the first
+    /// `scale.plies` plies of the game the optimum and maximum are multiplied by a factor
+    /// rising linearly from `scale.ratio`% at ply 1 to 100% after the last, unless the
+    /// previous search's score was at least `scale.eval` away from zero. Applied after
+    /// [`Self::init`], and only when the `go` is time-managed. `ply` is the root's game ply
+    /// (1 at the start position).
+    pub fn apply_opening_scale(
+        &mut self,
+        scale: OpeningTimeScale,
+        use_time_management: bool,
+        ply: i32,
+        prev_score: i32,
+    ) {
+        let (p, r0, e) = (scale.plies, scale.ratio, scale.eval);
+        if p <= 0 || r0 >= 100 || ply < 1 || ply > p || !use_time_management || self.is_final_push {
+            return;
+        }
+        if e > 0 && prev_score.abs() >= e {
+            return;
+        }
+        let f = (r0 as f64 + (100.0 - r0 as f64) * (ply - 1) as f64 / p as f64) / 100.0;
+        self.optimum_time = ((self.optimum_time as f64 * f) as i64).max(1);
+        self.maximum_time = self
+            .minimum_time
+            .max(self.round_up((self.maximum_time as f64 * f) as i64))
+            .min(self.remain_time);
     }
 
     /// `optimum()` — the target think time [ms].
@@ -723,5 +769,47 @@ mod tests {
         // min(1880, remain_time=380) = 380.
         tm.set_search_end(100);
         assert_eq!(tm.search_end, 380);
+    }
+
+    #[test]
+    fn rijin_opening_scale_shrinks_the_first_plies_only() {
+        let mut input = base();
+        input.time_us = 600_000;
+        input.byoyomi_us = 10_000;
+        input.ply = 1;
+        let full = init(&input);
+        let scale = OpeningTimeScale::RIJIN;
+
+        // Ply 1: 40% of the optimum; the maximum is rounded up again, floored at the minimum.
+        let mut tm = full.clone();
+        tm.apply_opening_scale(scale, true, 1, 0);
+        assert_eq!(tm.optimum(), (full.optimum() as f64 * 0.4) as i64);
+        assert_eq!(
+            tm.maximum(),
+            full.minimum()
+                .max(full.round_up((full.maximum() as f64 * 0.4) as i64))
+                .min(full.remain_time)
+        );
+
+        // Past the last scaled ply, with a decided previous score, or without time
+        // management: untouched.
+        for (ply, prev, managed) in [
+            (31, 0, true),
+            (5, 100, true),
+            (5, -150, true),
+            (5, 0, false),
+        ] {
+            let mut tm = full.clone();
+            tm.apply_opening_scale(scale, managed, ply, prev);
+            assert_eq!(
+                (tm.optimum(), tm.maximum()),
+                (full.optimum(), full.maximum())
+            );
+        }
+
+        // `OpeningTimePly` 0 turns it off.
+        let mut tm = full.clone();
+        tm.apply_opening_scale(OpeningTimeScale { plies: 0, ..scale }, true, 1, 0);
+        assert_eq!(tm.optimum(), full.optimum());
     }
 }

@@ -18,15 +18,15 @@ use crate::history::{
 };
 
 /// Reference `clear()` init constants.
-const MAIN_HISTORY_INIT: i16 = -5;
-const CAPTURE_HISTORY_INIT: i16 = -742;
-const CONTINUATION_CORRECTION_INIT: i16 = 5;
+const MAIN_HISTORY_INIT: i16 = tune!(-5, 3);
+const CAPTURE_HISTORY_INIT: i16 = tune!(-742, -789);
+const CONTINUATION_CORRECTION_INIT: i16 = tune!(5, 4);
 /// The pawn-history and continuation-history inits are applied by
 /// [`SharedHistories::new`] instead.
 #[cfg(test)]
-const PAWN_HISTORY_INIT: i16 = -1338;
+const PAWN_HISTORY_INIT: i16 = tune!(-1338, -1281);
 #[cfg(test)]
-const CONTINUATION_INIT: i16 = -586;
+const CONTINUATION_INIT: i16 = tune!(-586, -570);
 
 /// Capacity of a searched-move list (`SEARCHEDLIST_CAPACITY`).
 pub const SEARCHED_LIST_CAPACITY: usize = 32;
@@ -183,6 +183,9 @@ pub struct SearchStackCell {
     /// `ss->priorNMPFailHigh` — how many null-move searches failed high at
     /// this ply since the parent node last reset it.
     pub prior_nmp_fail_high: i32,
+    /// `ss->captureToAttacked` (Rijin's `ENG_YP2`): whether this ply's move captured on a
+    /// square the other side attacked. Only Rijin's build sets it.
+    pub capture_to_attacked: bool,
     /// `ss->excludedMove` — the singular-extension excluded move.
     pub excluded_move: Move,
     /// `ss->followPV` — whether this ply follows the previous iteration's PV.
@@ -211,6 +214,7 @@ impl Default for SearchStackCell {
             reduction: 0,
             cutoff_cnt: 0,
             prior_nmp_fail_high: 0,
+            capture_to_attacked: false,
             excluded_move: Move::none(),
             follow_pv: false,
             pv: Vec::new(),
@@ -222,7 +226,10 @@ impl Default for SearchStackCell {
 
 /// Plies-and-weights for [`update_continuation_histories`]:
 /// `{1:520, 2:390, 3:145, 4:251, 6:209}`. Ply 5 is not updated.
-const CONTHIST_BONUSES: [(usize, i32); 5] = [(1, 520), (2, 390), (3, 145), (4, 251), (6, 209)];
+const CONTHIST_BONUSES: [(usize, i32); 5] = tune!(
+    [(1, 520), (2, 390), (3, 145), (4, 251), (6, 209)],
+    [(1, 519), (2, 394), (3, 149), (4, 255), (6, 211)],
+);
 
 /// Continuation-history consistency multipliers (`CMHCMultipliers`), indexed by
 /// how many of the planes updated so far, the current one included, held a
@@ -268,7 +275,7 @@ pub fn update_continuation_histories(
                 positive_count += 1;
             }
             let multiplier = CMHC_MULTIPLIERS[positive_count];
-            let value = bonus * weight * multiplier / 65536 + 73 * (i < 2) as i32;
+            let value = bonus * weight * multiplier / 65536 + tune!(73, 75) * (i < 2) as i32;
             hist.continuation().update_at(prev.cont_hist, pc, to, value);
         }
     }
@@ -289,16 +296,30 @@ pub fn update_quiet_histories(
 
     let ply = stack[ss].ply;
     if (ply as usize) < LOW_PLY_HISTORY_SIZE {
-        hist.low_ply.update(ply as usize, m, bonus * 712 / 1024);
+        hist.low_ply
+            .update(ply as usize, m, bonus * tune!(712, 702) / 1024);
     }
 
     // `pos.moved_piece(move)` is `moved_piece_after` in this engine.
     let moved = m.moved_piece_after();
-    update_continuation_histories(hist, stack, ss, moved, m.to_sq(), bonus * 750 / 1024);
+    update_continuation_histories(
+        hist,
+        stack,
+        ss,
+        moved,
+        m.to_sq(),
+        bonus * tune!(750, 737) / 1024,
+    );
 
     // Asymmetric pawn-history bump: 1104/1024 of a bonus above -4, 459/1024 of
     // anything lower.
-    let pawn_bonus = bonus * (if bonus > -4 { 1104 } else { 459 }) / 1024;
+    let pawn_bonus = bonus
+        * (if bonus > -4 {
+            tune!(1104, 1052)
+        } else {
+            tune!(459, 502)
+        })
+        / 1024;
     hist.shared
         .pawn_update(pos.pawn_key(), moved, m.to_sq(), pawn_bonus);
 }
@@ -313,6 +334,9 @@ pub fn update_quiet_histories(
 /// move that reached this node captured. It is a caller argument because this
 /// module does not model the Position's captured-piece stack. The best move's
 /// bonus grows with the number of moves searched at the node.
+///
+/// `threats` is the side not to move's attack set, which Rijin's build splits the capture
+/// history by (`ENG_YP2`); every other build passes an empty set and ignores it.
 #[allow(clippy::too_many_arguments)]
 pub fn update_all_stats(
     hist: &mut WorkerHistories,
@@ -326,13 +350,14 @@ pub fn update_all_stats(
     depth: i32,
     tt_move: Move,
     prior_capture: bool,
+    threats: attic_state::Bitboard,
 ) {
     let moved_piece = best_move.moved_piece_after();
 
-    let mut bonus = (133 * depth - 81).min(1487)
-        + 364 * (best_move == tt_move) as i32
+    let mut bonus = (tune!(133, 140) * depth - tune!(81, 86)).min(tune!(1487, 1479))
+        + tune!(364, 376) * (best_move == tt_move) as i32
         + stack[ss - 1].stat_score / 28;
-    let malus = (968 * depth - 235).min(2244);
+    let malus = (tune!(968, 994) * depth - tune!(235, 241)).min(tune!(2244, 2166));
 
     // The reference multiplies in `u64`: a negative bonus wraps, so the
     // quotient rounds toward minus infinity, and the cast back keeps the low
@@ -353,9 +378,10 @@ pub fn update_all_stats(
         // Increase stats for the best move when it was a capture. A capture's
         // destination is always occupied, so the `if let` never falls through;
         // it just keeps the site panic-free instead of an `expect`.
-        hist.capture.update(
+        hist.capture.update_at(
             moved_piece,
             best_move.to_sq(),
+            threats.test(best_move.to_sq()),
             captured,
             bonus * 1427 / 1024,
         );
@@ -382,8 +408,13 @@ pub fn update_all_stats(
     for &mv in captures_searched {
         let moved = mv.moved_piece_after();
         if let Some(captured) = pos.board().get(mv.to_sq()) {
-            hist.capture
-                .update(moved, mv.to_sq(), captured, -malus * 1489 / 1024);
+            hist.capture.update_at(
+                moved,
+                mv.to_sq(),
+                threats.test(mv.to_sq()),
+                captured,
+                -malus * 1489 / 1024,
+            );
         }
     }
 }
@@ -411,13 +442,13 @@ pub fn update_correction_history(
         pos.non_pawn_key(Color::White),
         us,
         CorrChannel::NonPawnWhite,
-        bonus * 186 / 128,
+        bonus * tune!(186, 175) / 128,
     );
     hist.shared.correction_update(
         pos.non_pawn_key(Color::Black),
         us,
         CorrChannel::NonPawnBlack,
-        bonus * 186 / 128,
+        bonus * tune!(186, 175) / 128,
     );
 
     let m = stack[ss - 1].current_move;
@@ -428,13 +459,13 @@ pub fn update_correction_history(
                 stack[ss - 2].cont_corr,
                 pc,
                 to,
-                bonus * 130 / 128,
+                bonus * tune!(130, 139) / 128,
             );
             hist.continuation_correction.update_at(
                 stack[ss - 4].cont_corr,
                 pc,
                 to,
-                bonus * 70 / 128,
+                bonus * tune!(70, 76) / 128,
             );
             hist.continuation_correction.update_at(
                 stack[ss - 6].cont_corr,
@@ -538,6 +569,10 @@ mod tests {
 
     // ---- WorkerHistories init/clear under the large-page allocation -------
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn worker_histories_new_applies_reference_init_values() {
@@ -718,6 +753,10 @@ mod tests {
 
     // ---- update_continuation_histories ------------------------------------
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn continuation_histories_writes_expected_cells() {
@@ -766,6 +805,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn continuation_histories_multiplier_counts_positive_entries() {
@@ -871,6 +914,10 @@ mod tests {
 
     // ---- update_quiet_histories -------------------------------------------
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn quiet_histories_hand_computed() {
@@ -922,6 +969,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn quiet_histories_negative_bonus_uses_459_pawn_scale() {
@@ -969,6 +1020,10 @@ mod tests {
 
     // ---- update_all_stats -------------------------------------------------
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn all_stats_capture_best_updates_capture_history() {
@@ -1004,6 +1059,7 @@ mod tests {
             depth,
             Move::none(),
             false,
+            attic_state::Bitboard::EMPTY,
         );
 
         assert_eq!(
@@ -1012,6 +1068,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn all_stats_quiet_best_bumps_best_and_decays_others() {
@@ -1056,6 +1116,7 @@ mod tests {
                 depth,
                 tt_move,
                 false,
+                attic_state::Bitboard::EMPTY,
             );
 
             // Best move mainHistory: +bonus*899/1024.
@@ -1074,6 +1135,10 @@ mod tests {
         }
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn all_stats_non_best_capture_gets_malus() {
@@ -1112,6 +1177,7 @@ mod tests {
             depth,
             Move::none(),
             false,
+            attic_state::Bitboard::EMPTY,
         );
 
         assert_eq!(
@@ -1120,6 +1186,10 @@ mod tests {
         );
     }
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn all_stats_refutation_penalty_hits_prev_ply_continuation() {
@@ -1167,6 +1237,7 @@ mod tests {
             depth,
             Move::none(),
             false,
+            attic_state::Bitboard::EMPTY,
         );
 
         let write = -malus * 713 / 1024 * CONTHIST_BONUSES[0].1 * 94 / 65536 + 73;
@@ -1178,6 +1249,10 @@ mod tests {
 
     // ---- update_correction_history ----------------------------------------
 
+    #[cfg_attr(
+        feature = "rijin",
+        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
     fn correction_history_hand_computed() {

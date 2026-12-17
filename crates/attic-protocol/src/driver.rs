@@ -1209,6 +1209,25 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
             if tm.mtg_error {
                 let _ = self.info_string("Error! : MaxMovesToDraw is too small.");
             }
+            // Rijin's opening time scale, judged on the previous search's score as it was
+            // reported (its magnitude, so the side it was reported for does not matter).
+            let mut tm = tm;
+            if cfg!(feature = "rijin") {
+                let prev = match self.best_previous_score {
+                    VALUE_INFINITE => 0,
+                    s => s,
+                };
+                tm.apply_opening_scale(
+                    attic_search::OpeningTimeScale {
+                        ratio: self.options.spin("OpeningTimeRatio") as i32,
+                        plies: self.options.spin("OpeningTimePly") as i32,
+                        eval: self.options.spin("OpeningTimeEval") as i32,
+                    },
+                    use_time_management,
+                    self.pos.ply() as i32,
+                    prev,
+                );
+            }
             Some(TimeControl {
                 tm,
                 use_time_management,
@@ -1318,11 +1337,37 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
         // `drawValueTable[REPETITION_DRAW][us]` for the root side to move; the
         // search negates it for the opponent, the reference's symmetric
         // `±draw_value`.
-        let draw_option = match self.pos.side_to_move() {
+        //
+        // Rijin: a Stochastic_Ponder search that really rewound a move has the opponent to
+        // move at the root, so the draw value is that of the side the engine plays, and the
+        // root side gets its negation.
+        let rewound = cfg!(feature = "rijin") && self.stochastic_ponder_rewound;
+        let me = if rewound {
+            self.pos.side_to_move().flip()
+        } else {
+            self.pos.side_to_move()
+        };
+        let draw_option = match me {
             attic_state::Color::Black => self.options.spin("DrawValueBlack"),
             attic_state::Color::White => self.options.spin("DrawValueWhite"),
         };
         let draw_contempt: Value = (draw_option as Value) * PAWN_VALUE / 100;
+        let draw_contempt = if rewound {
+            -draw_contempt
+        } else {
+            draw_contempt
+        };
+
+        // Rijin's QuietDecay settings, read by every search this `go` starts.
+        if cfg!(feature = "rijin") {
+            attic_search::QuietDecay {
+                on: self.options.check("QuietDecay"),
+                start: self.options.spin("QuietDecayStart") as i32,
+                end: self.options.spin("QuietDecayEnd") as i32,
+                bucket: self.options.spin("QuietDecayBucket") as i32,
+            }
+            .install();
+        }
 
         // The post-search resign threshold in centipawns, consumed at emit
         // time.
