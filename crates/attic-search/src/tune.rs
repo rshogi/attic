@@ -923,12 +923,17 @@ pub(crate) const RIJIN: Tune = Tune {
 compile_error!("p2nnue and rijin are different engines; select one");
 
 /// The table this build searches with.
+///
+/// Exposed as a reference (`&'static Tune`) rather than by value so unoptimized
+/// debug builds do not materialize a ~600-byte copy of `Tune` on the stack at
+/// every `T.<field>` access inside deep recursive search frames. Release builds
+/// constant-fold through the reference identically.
 #[cfg(feature = "p2nnue")]
-pub(crate) const T: Tune = P2V9;
+pub(crate) const T: &Tune = &P2V9;
 #[cfg(feature = "rijin")]
-pub(crate) const T: Tune = RIJIN;
+pub(crate) const T: &Tune = &RIJIN;
 #[cfg(not(any(feature = "p2nnue", feature = "rijin")))]
-pub(crate) const T: Tune = YO996;
+pub(crate) const T: &Tune = &YO996;
 
 /// Whether this build is p2shogi's.
 pub(crate) const P2: bool = cfg!(feature = "p2nnue");
