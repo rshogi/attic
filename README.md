@@ -29,8 +29,10 @@ Cargo feature は、表の種類を小文字にして名前の前に付けます
 | SFNN | `halfkahm2_1024_15_64_progress8ek`    |
 | SFNN | `halfkahm2_2304_15_64_progress8ek`    |
 | SFNN | `halfkahm2_threat_1024_15_64_8gp`     |
+| SFNN | `halfkahm2txd_768_15_32_k3k3`         |
 | SFNN | `ka2_2048_8_64_progress8x`             |
 | SFNN | `ka2_4096_8_64_progress8x`             |
+| P2NNUE | `halfkahm_1024_15_32_opn_kh`        |
 | NNUE | `kp_256x2_32_32`                      |
 | NNUE | `kp_128x2_32_32`                      |
 | NNUE | `halfkp_256x2_32_32`                  |
