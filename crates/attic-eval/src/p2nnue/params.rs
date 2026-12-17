@@ -69,8 +69,14 @@ pub static BUCKET_OFFSET_SENTE_B: [AtomicI32; BUCKETS] = {
 /// previous search of the same game ended at least this many (displayed)
 /// centipawns up. `0` disables it.
 pub static SENTE_TABLE_SWITCH_CP: AtomicI32 = AtomicI32::new(500);
-/// Which offset table is live: the Black one (`true`) or the White one.
-pub static OFFSET_USE_SENTE: AtomicBool = AtomicBool::new(true);
+std::thread_local! {
+    /// Which offset table is live on this thread: the Black one (`true`) or the
+    /// White one. Per thread, so that searches of different roots running at once
+    /// in one process (gensfen, rescore) each keep their own.
+    pub(super) static OFFSET_USE_SENTE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// [`ROOT_EFF_FV`] as this thread's search fixed it, which its evaluations read.
+    pub(super) static ROOT_EFF_FV_LOCAL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
 
 knob!(OPN_LAMBDA_MAX, 256);
 knob!(OPN_PROG_HI, -1946);
@@ -80,7 +86,9 @@ knob!(OPN_SCALE1, 1204);
 knob!(OPN_OFFSET, 0);
 
 /// The scale the search divides by for the whole of one `go`, fixed at its root;
-/// `0` outside a search, when each evaluation uses its own position's.
+/// `0` outside a search, when each evaluation uses its own position's. The last
+/// search's, for the USI layer to display scores at; evaluations read their
+/// own thread's copy.
 pub static ROOT_EFF_FV: AtomicI32 = AtomicI32::new(0);
 
 #[inline(always)]
@@ -139,7 +147,7 @@ pub fn set_option(name: &str, value: i64) -> bool {
 /// The offset to add (in centipawns) for `bucket` under the live table.
 #[inline]
 pub(super) fn bucket_offset(bucket: usize) -> i32 {
-    if OFFSET_USE_SENTE.load(Ordering::Relaxed) {
+    if OFFSET_USE_SENTE.with(std::cell::Cell::get) {
         let s = get(&BUCKET_OFFSET_SENTE_B[bucket]);
         if s != BUCKET_OFF_UNSET {
             return s;

@@ -291,7 +291,7 @@ fn eff_fv(prog: f32, bucket: usize) -> i32 {
     if params::FV_SCALE_PER_NODE.load(std::sync::atomic::Ordering::Relaxed) {
         return per_node_fv(bucket);
     }
-    let root = get(&params::ROOT_EFF_FV);
+    let root = params::ROOT_EFF_FV_LOCAL.with(std::cell::Cell::get);
     if root > 0 {
         root
     } else {
@@ -359,7 +359,7 @@ pub fn search_begin(net: &P2Network, root: &Position) -> RootSettings {
     if (0..BUCKETS).any(|k| get(&params::FV_SCALE_B[k]) > 0) && b > 0 {
         fv = b;
     }
-    params::ROOT_EFF_FV.store(fv, std::sync::atomic::Ordering::Relaxed);
+    params::ROOT_EFF_FV_LOCAL.with(|c| c.set(fv));
     let endgame = get(&params::FV_SCALE_ENDGAME);
     let endgame_eval = get(&params::FV_SCALE_ENDGAME_EVAL);
     if endgame > 0 && endgame_eval < 32000 && evaluate(net, root) >= endgame_eval {
@@ -368,6 +368,7 @@ pub fn search_begin(net: &P2Network, root: &Position) -> RootSettings {
     if params::FV_SCALE_PER_NODE.load(std::sync::atomic::Ordering::Relaxed) {
         fv = per_node_fv(bucket);
     }
+    params::ROOT_EFF_FV_LOCAL.with(|c| c.set(fv));
     params::ROOT_EFF_FV.store(fv, std::sync::atomic::Ordering::Relaxed);
     let lmr_coeff = if LMR_COEFF_OPENING == LMR_COEFF {
         LMR_COEFF
@@ -384,11 +385,12 @@ pub fn search_begin(net: &P2Network, root: &Position) -> RootSettings {
 /// chooses by its root (see [`search_begin`]); the `eval` command by the position's
 /// side to move.
 pub fn select_offset_table(sente: bool) {
-    params::OFFSET_USE_SENTE.store(sente, std::sync::atomic::Ordering::Relaxed);
+    params::OFFSET_USE_SENTE.with(|c| c.set(sente));
 }
 
 /// Forget the root's scale, so that an evaluation outside a search uses its own.
 pub fn search_end() {
+    params::ROOT_EFF_FV_LOCAL.with(|c| c.set(0));
     params::ROOT_EFF_FV.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
