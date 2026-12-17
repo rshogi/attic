@@ -42,7 +42,10 @@ pub mod p2 {
     pub fn set_option(name: &str, value: i64) -> bool {
         attic_eval::p2nnue::params::set_option(name, value)
             || crate::tune::optimism::set_option(name, value)
+            || crate::tune::time::set_option(name, value)
     }
+
+    pub use crate::tune::time::book_exit_time_fix;
 
     /// Register the game the next searches start from: `setup` and the moves
     /// played from it (p2shogi's progress sum depends on the order YaneuraOu

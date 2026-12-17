@@ -158,6 +158,7 @@ fn lmr_divisor(depth: i32) -> i32 {
 
 /// The line through `(x0, y0)` and `(x1, y1)` evaluated at `x`, unclamped, in
 /// the reference's operation order so that the time formulas round alike.
+#[cfg_attr(feature = "p2nnue", allow(dead_code))]
 fn interpolate(x: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
     debug_assert!(x0 != x1);
     y0 + (y1 - y0) * (x - x0) / (x1 - x0)
@@ -1785,6 +1786,12 @@ impl QSearch<'_> {
 
             // `uciPvSent = false` at the start of each iteration.
             uci_pv_sent = false;
+            // 9.40 ages the best-move changes here, once per iteration, rather
+            // than in the time check.
+            #[cfg(feature = "p2nnue")]
+            {
+                tot_best_move_changes /= 2.0;
+            }
 
             // The iteration's last search value, read by the early-mate break
             // below — the reference's function-level `bestValue`.
@@ -1998,6 +2005,10 @@ impl QSearch<'_> {
             if root_moves[0].pv.len() > 1 {
                 ponder_candidate = root_moves[0].pv[1];
             }
+            // 9.40 folds every worker's best-move changes in at every iteration,
+            // whether or not the time check runs.
+            #[cfg(feature = "p2nnue")]
+            self.fold_best_move_changes(&mut tot_best_move_changes);
 
             // Whether there is time for the next iteration. Main worker only,
             // under active time management, and only until the end time is
@@ -2031,52 +2042,92 @@ impl QSearch<'_> {
                 // The best root move's share of the nodes, scaled to 100000.
                 let nodes_effort = effort * 100_000 / own_nodes;
 
-                // Above 1 when the score is dropping against previous iterations,
-                // below when rising.
-                let falling_eval = ((11.48
-                    + 2.30 * (best_previous_average_score - iter_best_value) as f64
-                    + 1.1 * (iter_value[iter_idx] - iter_best_value) as f64)
-                    / 100.0)
-                    .clamp(0.576, 1.728);
+                // p2shogi: 9.40's rule, with its `SPSA_TM_*` constants.
+                #[cfg(feature = "p2nnue")]
+                let total_time = {
+                    use crate::tune::time as tm940;
+                    let falling_eval = ((tm940::FE_BASE
+                        + tm940::FE_PREV * (best_previous_average_score - iter_best_value) as f64
+                        + tm940::FE_ITER * (iter_value[iter_idx] - iter_best_value) as f64)
+                        / 100.0)
+                        .clamp(tm940::FE_CLAMP.0, tm940::FE_CLAMP.1);
+                    let k = 0.5189;
+                    let center = f64::from(last_best_move_depth) + tm940::STABLE_CENTER;
+                    time_reduction =
+                        0.723 + 0.79 / (1.104 + (-k * (f64::from(completed_depth) - center)).exp());
+                    let reduction = (1.455 + previous_time_reduction) / (2.2375 * time_reduction);
+                    let best_move_instability =
+                        1.04 + tm940::INSTAB * tot_best_move_changes / n_threads as f64;
+                    let high_best_move_effort = if completed_depth >= 10 && nodes_effort >= 92425 {
+                        tm940::EFFORT
+                    } else {
+                        1.0
+                    };
+                    let mut total_time = optimum
+                        * falling_eval
+                        * reduction
+                        * best_move_instability
+                        * high_best_move_effort;
+                    if single_root_move {
+                        total_time = total_time.min(502.0);
+                    }
+                    total_time
+                };
+                #[cfg(feature = "p2nnue")]
+                let increase_depth_share = crate::tune::time::INCDEPTH;
 
-                // Shorter when the best move is stable across iterations.
-                time_reduction = interpolate(
-                    f64::from(root_depth - last_best_move_depth),
-                    4.96,
-                    18.79,
-                    0.639,
-                    1.712,
-                )
-                .clamp(0.629, 1.544);
-                let reduction = (1.468 + previous_time_reduction) / (2.284 * time_reduction);
+                #[cfg(not(feature = "p2nnue"))]
+                let increase_depth_share = 0.50;
+                #[cfg(not(feature = "p2nnue"))]
+                let total_time = {
+                    // Above 1 when the score is dropping against previous iterations,
+                    // below when rising.
+                    let falling_eval = ((11.48
+                        + 2.30 * (best_previous_average_score - iter_best_value) as f64
+                        + 1.1 * (iter_value[iter_idx] - iter_best_value) as f64)
+                        / 100.0)
+                        .clamp(0.576, 1.728);
 
-                // Age out the PV-variability metric and fold in every worker's
-                // best-move changes.
-                tot_best_move_changes /= 2.0;
-                self.fold_best_move_changes(&mut tot_best_move_changes);
-                let best_move_instability =
-                    1.077 + 2.229 * tot_best_move_changes / n_threads as f64;
+                    // Shorter when the best move is stable across iterations.
+                    time_reduction = interpolate(
+                        f64::from(root_depth - last_best_move_depth),
+                        4.96,
+                        18.79,
+                        0.639,
+                        1.712,
+                    )
+                    .clamp(0.629, 1.544);
+                    let reduction = (1.468 + previous_time_reduction) / (2.284 * time_reduction);
 
-                // Less time as the effort concentrates on the best move.
-                let high_best_move_effort = interpolate(
-                    nodes_effort as f64,
-                    75800.0,
-                    104510.0,
-                    0.969,
-                    731.0 / 1024.0,
-                )
-                .clamp(0.693, 0.838);
+                    // Age out the PV-variability metric and fold in every worker's
+                    // best-move changes.
+                    tot_best_move_changes /= 2.0;
+                    self.fold_best_move_changes(&mut tot_best_move_changes);
+                    let best_move_instability =
+                        1.077 + 2.229 * tot_best_move_changes / n_threads as f64;
 
-                let mut total_time = optimum
-                    * falling_eval
-                    * reduction
-                    * best_move_instability
-                    * high_best_move_effort;
+                    // Less time as the effort concentrates on the best move.
+                    let high_best_move_effort = interpolate(
+                        nodes_effort as f64,
+                        75800.0,
+                        104510.0,
+                        0.969,
+                        731.0 / 1024.0,
+                    )
+                    .clamp(0.693, 0.838);
 
-                // Cap the used time for a single legal root move.
-                if single_root_move {
-                    total_time = total_time.min(500.0);
-                }
+                    let mut total_time = optimum
+                        * falling_eval
+                        * reduction
+                        * best_move_instability
+                        * high_best_move_effort;
+
+                    // Cap the used time for a single legal root move.
+                    if single_root_move {
+                        total_time = total_time.min(500.0);
+                    }
+                    total_time
+                };
 
                 // Over budget, a pondering search arms `stopOnPonderhit` so that
                 // the first `check_time` after the ponderhit stops; otherwise the
@@ -2094,7 +2145,8 @@ impl QSearch<'_> {
                             .set_search_end(elapsed);
                     }
                 } else {
-                    increase_depth = pondering || elapsed as f64 <= total_time * 0.50;
+                    increase_depth =
+                        pondering || elapsed as f64 <= total_time * increase_depth_share;
                 }
             }
 

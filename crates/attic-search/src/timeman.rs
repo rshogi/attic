@@ -186,8 +186,26 @@ impl TimeManagement {
         });
         tm.minimum_time = minimum_time;
 
+        // p2shogi: under Fischer the plan (not the hard limit) keeps back
+        // `inc * SPSA_TM_RESERVE_INC_X10 / 10`.
+        #[cfg(feature = "p2nnue")]
+        let p2_fischer = inc_us > 0 && byoyomi_us == 0;
+        #[cfg(feature = "p2nnue")]
+        let plan_time = {
+            use crate::tune::time;
+            let rx = time::get(&time::RESERVE_INC_X10);
+            let reserve = if p2_fischer && rx != 0 {
+                inc_us * rx / 10
+            } else {
+                0
+            };
+            (time_us - reserve).max(0)
+        };
+        #[cfg(not(feature = "p2nnue"))]
+        let plan_time = time_us;
+
         // Time estimated still available across the remaining moves.
-        let mut remain_estimate = time_us + inc_us * mtg as i64 + byoyomi_us * mtg as i64;
+        let mut remain_estimate = plan_time + inc_us * mtg as i64 + byoyomi_us * mtg as i64;
         if round_up_to_fullsecond {
             remain_estimate -= (mtg as i64 + 1) * 1000;
         }
@@ -202,12 +220,30 @@ impl TimeManagement {
         if time_forfeit {
             max_ratio = max_ratio.min((time_us as f32 / (60.0 * 1000.0)).max(1.0));
         }
+        // p2shogi: `MaxRatioX100` under Fischer.
+        #[cfg(feature = "p2nnue")]
+        if !time_forfeit && p2_fischer {
+            use crate::tune::time;
+            max_ratio = time::get(&time::MAX_RATIO_X100) as i32 as f32 / 100.0;
+        }
         let mut t2 = minimum_time + (remain_estimate as f32 * max_ratio / mtg as f32) as i64;
         t2 = t2.min((remain_estimate as f64 * 0.3) as i64);
 
         // Fold in SlowMover and clamp to the remaining time.
         tm.optimum_time = t1.min(remain_time) * slow_mover / 100;
         tm.maximum_time = t2.min(remain_time);
+
+        // p2shogi: under Fischer one move spends at most the increment plus
+        // `SPSA_TM_MAX_BANK_PCT` percent of the clock (100 turns it off).
+        #[cfg(feature = "p2nnue")]
+        if p2_fischer {
+            use crate::tune::time;
+            let bank_pct = time::get(&time::MAX_BANK_PCT);
+            if bank_pct < 100 {
+                let bank = (plan_time - network_delay2).max(0);
+                tm.maximum_time = tm.maximum_time.min(inc_us + bank * bank_pct / 100);
+            }
+        }
 
         // Ponder bonus.
         if usi_ponder && !stochastic_ponder {
@@ -228,6 +264,20 @@ impl TimeManagement {
         tm.minimum_time = tm.round_up(tm.minimum_time).min(remain_time);
         tm.optimum_time = tm.optimum_time.min(remain_time);
         tm.maximum_time = tm.round_up(tm.maximum_time).min(remain_time);
+
+        // p2shogi: under Fischer with less than `SPSA_TM_LOW_BANK_MS` on the clock
+        // (0 turns it off), a move stays a second inside the increment. After the
+        // rounding, and the minimum is left alone.
+        #[cfg(feature = "p2nnue")]
+        {
+            use crate::tune::time;
+            let low_bank = time::get(&time::LOW_BANK_MS);
+            if low_bank != 0 && p2_fischer && time_us < low_bank {
+                let cap = (inc_us - network_delay - 1000).max(1);
+                tm.optimum_time = tm.optimum_time.min(cap);
+                tm.maximum_time = tm.maximum_time.min(cap);
+            }
+        }
 
         tm
     }
@@ -395,9 +445,39 @@ mod tests {
         // maximum = min(round_up(40567), 298880):
         //   round_up: ((40567+999)/1000)*1000=41000; -120 = 40880; 40880<40567? no.
         // minimum = min(round_up(1880), 298880) = 1880.
+        //
+        // p2shogi plans with 300000 - 5000 * 20 / 10 = 290000: remain_estimate =
+        // 609000, t1 = 1880 + 7612 = 9492, t2 = 1880 + 38062 = 39942, which
+        // rounds up to 40880; the bank cap 5000 + 288880 * 45 / 100 does not bind.
+        let optimum = if cfg!(feature = "p2nnue") { 9492 } else { 9617 };
         assert_eq!(tm.minimum(), 1880);
-        assert_eq!(tm.optimum(), 9617);
+        assert_eq!(tm.optimum(), optimum);
         assert_eq!(tm.maximum(), 40880);
+    }
+
+    /// p2shogi's Fischer bank cap: with 20 s left and a 10 s increment the plan
+    /// keeps all 20 s back, so one move may spend only the increment.
+    #[cfg(feature = "p2nnue")]
+    #[test]
+    fn p2_fischer_bank_cap_binds_the_maximum() {
+        let input = TimeInput {
+            time_us: 20_000,
+            inc_us: 10_000,
+            ply: 100,
+            ..base()
+        };
+        let tm = init(&input);
+
+        // remain_time = 20000 - 1120 = 18880. move_horizon = 160 + 20 - 80 = 100,
+        // MTG = 50. plan = max(20000 - 10000 * 20 / 10, 0) = 0.
+        // remain_estimate = 0 + 10000 * 50 - 51000 = 449000.
+        // t1 = 1880 + 8980 = 10860; t2 = 1880 + 44900 = 46780 (cap 134700).
+        // optimum = min(10860, 18880) = 10860; maximum = min(46780, 18880) = 18880,
+        // then the bank cap min(18880, 10000 + 0 * 45 / 100) = 10000.
+        // round_up(10000): 10000 - 120 = 9880 < 10000, so 10880.
+        assert_eq!(tm.minimum(), 1880);
+        assert_eq!(tm.optimum(), 10860);
+        assert_eq!(tm.maximum(), 10880);
     }
 
     #[test]
@@ -563,9 +643,16 @@ mod tests {
         // maximum = round_up(45630) with round off:
         //   max(45630, 2000)=45630; -120 = 45510; min(45510, 298880)=45510.
         // minimum = round_up(1880) off: max(1880,2000)=2000; -120=1880.
+        // p2shogi plans with 290000: remain_estimate = 690000, t1 = 1880 + 8625,
+        // t2 = 1880 + 43125 = 45005, rounded off to 44885.
+        let (optimum, maximum) = if cfg!(feature = "p2nnue") {
+            (10505, 44885)
+        } else {
+            (10630, 45510)
+        };
         assert_eq!(tm.minimum(), 1880);
-        assert_eq!(tm.optimum(), 10630);
-        assert_eq!(tm.maximum(), 45510);
+        assert_eq!(tm.optimum(), optimum);
+        assert_eq!(tm.maximum(), maximum);
     }
 
     #[test]

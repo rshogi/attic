@@ -2536,6 +2536,13 @@ struct CoordinatedOutcome {
 /// book probe never writes `rootMoves`. Only `previousTimeReduction` is left
 /// untouched, since its sole writer `iterative_deepening` did not run.
 fn skip_search_carry() -> Option<(Value, Value, Option<f64>)> {
+    // p2shogi's `BookExitTimeFix`: carry "no previous score" (`VALUE_INFINITE`,
+    // as at the start of a game) instead, so the first searched move after the
+    // book does not read the skip as a fall from -infinity.
+    #[cfg(feature = "p2nnue")]
+    if attic_search::p2::book_exit_time_fix() {
+        return Some((VALUE_INFINITE, VALUE_INFINITE, None));
+    }
     Some((-VALUE_INFINITE, -VALUE_INFINITE, None))
 }
 
@@ -3697,10 +3704,16 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn skip_search_carry_updates_scores_and_ply_but_not_time_reduction() {
+        // p2shogi's `BookExitTimeFix` (on by default) carries `+VALUE_INFINITE`.
+        let sentinel = if cfg!(feature = "p2nnue") {
+            VALUE_INFINITE
+        } else {
+            -VALUE_INFINITE
+        };
         assert_eq!(
             skip_search_carry(),
-            Some((-VALUE_INFINITE, -VALUE_INFINITE, None)),
-            "the short-circuit carry is the -VALUE_INFINITE sentinel with no tr"
+            Some((sentinel, sentinel, None)),
+            "the short-circuit carry is the sentinel with no tr"
         );
 
         let output = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -3724,8 +3737,8 @@ mod tests {
         });
         driver.finish_search_join();
 
-        assert_eq!(driver.best_previous_score, -VALUE_INFINITE);
-        assert_eq!(driver.best_previous_average_score, -VALUE_INFINITE);
+        assert_eq!(driver.best_previous_score, sentinel);
+        assert_eq!(driver.best_previous_average_score, sentinel);
         assert_eq!(
             driver.last_game_ply, 20,
             "ply advances to the short-circuit's"

@@ -691,6 +691,71 @@ pub(crate) const T: Tune = P2V9;
 /// Whether this build is p2shogi's.
 pub(crate) const P2: bool = cfg!(feature = "p2nnue");
 
+/// p2shogi's time management: the 9.40 iterative-deepening stop rule with its
+/// `SPSA_TM_*` constants (`spsa_params.h`), and the Fischer additions to
+/// `TimeManagement::init` (`timeman.cpp`) with their option defaults.
+#[cfg(feature = "p2nnue")]
+pub mod time {
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+
+    /// `fallingEval = (11.325 + FE_PREV * (prevAvg - best) + FE_ITER * (iterValue - best)) / 100`,
+    /// clamped to `FE_CLAMP`.
+    pub(crate) const FE_BASE: f64 = 11.325;
+    pub(crate) const FE_PREV: f64 = 2115.0 / 1000.0;
+    pub(crate) const FE_ITER: f64 = 987.0 / 1000.0;
+    pub(crate) const FE_CLAMP: (f64, f64) = (0.5688, 1.5698);
+    /// `timeReduction = 0.723 + 0.79 / (1.104 + exp(-0.5189 * (completedDepth - center)))`,
+    /// `center = lastBestMoveDepth + STABLE_CENTER`.
+    pub(crate) const STABLE_CENTER: f64 = 1157.0 / 100.0;
+    /// `bestMoveInstability = 1.04 + INSTAB * totBestMoveChanges / threads`.
+    pub(crate) const INSTAB: f64 = 18956.0 / 10000.0;
+    /// `highBestMoveEffort`: this factor from depth 10 once the best move took at
+    /// least 92425 / 100000 of the nodes.
+    pub(crate) const EFFORT: f64 = 666.0 / 1000.0;
+    /// `increaseDepth = elapsed <= totalTime * INCDEPTH`.
+    pub(crate) const INCDEPTH: f64 = 503.0 / 1000.0;
+
+    /// `MaxRatioX100`: the maximum time's ratio, in percent, under Fischer.
+    pub static MAX_RATIO_X100: AtomicI64 = AtomicI64::new(500);
+    /// `SPSA_TM_MAX_BANK_PCT`: under Fischer one move spends at most the
+    /// increment plus this share of the clock; 100 turns it off.
+    pub static MAX_BANK_PCT: AtomicI64 = AtomicI64::new(45);
+    /// `SPSA_TM_RESERVE_INC_X10`: under Fischer the plan keeps `inc * X / 10` back.
+    pub static RESERVE_INC_X10: AtomicI64 = AtomicI64::new(20);
+    /// `SPSA_TM_LOW_BANK_MS`: under Fischer, below this clock a move stays inside
+    /// the increment; 0 turns it off.
+    pub static LOW_BANK_MS: AtomicI64 = AtomicI64::new(0);
+    /// `BookExitTimeFix`: after a move found without searching (book, declaration,
+    /// no legal move), the next search starts with no previous score instead of
+    /// `-VALUE_INFINITE`, which would pin `fallingEval` to its floor.
+    pub static BOOK_EXIT_TIME_FIX: AtomicBool = AtomicBool::new(true);
+
+    pub(crate) fn get(k: &AtomicI64) -> i64 {
+        k.load(Ordering::Relaxed)
+    }
+
+    pub fn book_exit_time_fix() -> bool {
+        BOOK_EXIT_TIME_FIX.load(Ordering::Relaxed)
+    }
+
+    /// Set a knob by its USI name. `false` when the name is not one of them.
+    pub fn set_option(name: &str, value: i64) -> bool {
+        let k = match name {
+            "MaxRatioX100" => &MAX_RATIO_X100,
+            "SPSA_TM_MAX_BANK_PCT" => &MAX_BANK_PCT,
+            "SPSA_TM_RESERVE_INC_X10" => &RESERVE_INC_X10,
+            "SPSA_TM_LOW_BANK_MS" => &LOW_BANK_MS,
+            "BookExitTimeFix" => {
+                BOOK_EXIT_TIME_FIX.store(value != 0, Ordering::Relaxed);
+                return true;
+            }
+            _ => return false,
+        };
+        k.store(value, Ordering::Relaxed);
+        true
+    }
+}
+
 /// p2shogi's optimism (`P2_OPTIMISM`): a constant the static evaluation of each
 /// node gets before its correction, by the side to move: `US` when it is the
 /// root's side, `THEM` otherwise, optionally moved by `DYN_SCALE * avg /

@@ -514,6 +514,35 @@ fn p2_declarations_uncached() -> Vec<OptionDecl> {
             min: 1,
             max: 10000,
         },
+        // Time management (`attic_search::tune::time`).
+        OptionDecl::Spin {
+            name: "MaxRatioX100",
+            default: 500,
+            min: 10,
+            max: 2000,
+        },
+        OptionDecl::Spin {
+            name: "SPSA_TM_MAX_BANK_PCT",
+            default: 45,
+            min: 10,
+            max: 100,
+        },
+        OptionDecl::Spin {
+            name: "SPSA_TM_RESERVE_INC_X10",
+            default: 20,
+            min: 0,
+            max: 80,
+        },
+        OptionDecl::Spin {
+            name: "SPSA_TM_LOW_BANK_MS",
+            default: 0,
+            min: 0,
+            max: 600000,
+        },
+        OptionDecl::Check {
+            name: "BookExitTimeFix",
+            default: true,
+        },
     ]);
     decls
 }
