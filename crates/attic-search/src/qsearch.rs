@@ -1725,6 +1725,8 @@ impl QSearch<'_> {
         // exact loss, or a mate a later iteration loses, rolls back to.
         let mut last_best_score: Value = -VALUE_INFINITE;
         let mut last_best_pv: Vec<Move> = Vec::new();
+        // 9.40's `lastIterationPV`: the best line of the last completed iteration.
+        let mut completed_pv: Vec<Move> = Vec::new();
         // Plies a fail high at the root keeps off the following iterations'
         // first line, given back two per iteration.
         let mut fail_high_recovery: i32 = 0;
@@ -1801,9 +1803,15 @@ impl QSearch<'_> {
             let mut pv_idx = 0;
             while pv_idx < multi_pv {
                 self.pv_idx = pv_idx;
-                // followPV tracks this line's own previous PV.
-                self.last_iteration_pv
-                    .clone_from(&root_moves[pv_idx].previous_pv);
+                // followPV tracks this line's own previous PV. 9.40 tracks the
+                // best line of the last completed iteration for every line,
+                // none in the first.
+                if T.v996_root {
+                    self.last_iteration_pv
+                        .clone_from(&root_moves[pv_idx].previous_pv);
+                } else {
+                    self.last_iteration_pv.clone_from(&completed_pv);
+                }
                 let previous_score = root_moves[pv_idx].previous_score;
                 self.seek_mate = T.v996_root
                     && previous_score != -VALUE_INFINITE
@@ -1935,41 +1943,78 @@ impl QSearch<'_> {
             // Restore the neutral `pvIdx` for any later interior use.
             self.pv_idx = 0;
 
-            // A mate the previous iteration proved, which this one lost or
-            // lengthened.
-            let forgotten_mate = last_best_score != -VALUE_INFINITE
-                && is_decisive(last_best_score)
-                && (root_moves[0].score.abs() < last_best_score.abs()
-                    || root_moves[0].is_inexact());
+            if T.v996_root {
+                // A mate the previous iteration proved, which this one lost or
+                // lengthened.
+                let forgotten_mate = last_best_score != -VALUE_INFINITE
+                    && is_decisive(last_best_score)
+                    && (root_moves[0].score.abs() < last_best_score.abs()
+                        || root_moves[0].is_inexact());
 
-            if !self.stopped {
-                completed_depth = root_depth;
-                if last_best_pv.is_empty() || root_moves[0].pv[0] != last_best_pv[0] {
-                    last_best_move_depth = root_depth;
+                if !self.stopped {
+                    completed_depth = root_depth;
+                    if last_best_pv.is_empty() || root_moves[0].pv[0] != last_best_pv[0] {
+                        last_best_move_depth = root_depth;
+                    }
+                    if !forgotten_mate {
+                        last_best_pv.clone_from(&root_moves[0].pv);
+                        last_best_score = root_moves[0].score;
+                    }
                 }
-                if !forgotten_mate {
+
+                // An exact loss from an aborted first line cannot be trusted: the
+                // root moves not yet searched could delay or refute it. It, and a
+                // forgotten mate, roll back to the last completed iteration's line.
+                let aborted_loss_search =
+                    self.stopped && pv_idx == 0 && root_moves[0].is_exact_loss();
+                if aborted_loss_search || (root_moves[0].score != -VALUE_INFINITE && forgotten_mate)
+                {
+                    if let Some(&last_best) = last_best_pv.first() {
+                        if let Some(i) = root_moves.iter().position(|rm| rm.mv == last_best) {
+                            root_moves[..=i].rotate_right(1);
+                        }
+                        root_moves[0].pv.clone_from(&last_best_pv);
+                        root_moves[0].score = last_best_score;
+                        root_moves[0].uci_score = last_best_score;
+                        root_moves[0].unset_inexact();
+                        // The restored line may never have been printed.
+                        uci_pv_sent = false;
+                    } else if aborted_loss_search {
+                        root_moves[0].inexact_lower = true;
+                    }
+                }
+            } else {
+                // 9.40: the line of a completed iteration becomes `lastIterationPV`;
+                // `lastBestPV` follows the best move only when it changes; and only
+                // an aborted iteration's loss rolls back to it.
+                if !self.stopped {
+                    completed_depth = root_depth;
+                    if completed_pv.is_empty() || root_moves[0].pv[0] != completed_pv[0] {
+                        last_best_move_depth = root_depth;
+                    }
+                    completed_pv.clone_from(&root_moves[0].pv);
+                }
+                if self.stopped
+                    && root_moves[0].score != -VALUE_INFINITE
+                    && is_loss(root_moves[0].score)
+                {
+                    // Before any best line exists the reference would play
+                    // `Move::none()`; keep the aborted line instead.
+                    if let Some(&last_best) = last_best_pv.first() {
+                        if let Some(i) = root_moves.iter().position(|rm| rm.mv == last_best) {
+                            root_moves[..=i].rotate_right(1);
+                        }
+                        root_moves[0].pv.clone_from(&last_best_pv);
+                        root_moves[0].score = last_best_score;
+                        root_moves[0].uci_score = last_best_score;
+                        uci_pv_sent = false;
+                    }
+                } else if !self.stopped
+                    && (last_best_pv.is_empty() || root_moves[0].pv[0] != last_best_pv[0])
+                {
                     last_best_pv.clone_from(&root_moves[0].pv);
                     last_best_score = root_moves[0].score;
-                }
-            }
-
-            // An exact loss from an aborted first line cannot be trusted: the
-            // root moves not yet searched could delay or refute it. It, and a
-            // forgotten mate, roll back to the last completed iteration's line.
-            let aborted_loss_search = self.stopped && pv_idx == 0 && root_moves[0].is_exact_loss();
-            if aborted_loss_search || (root_moves[0].score != -VALUE_INFINITE && forgotten_mate) {
-                if let Some(&last_best) = last_best_pv.first() {
-                    if let Some(i) = root_moves.iter().position(|rm| rm.mv == last_best) {
-                        root_moves[..=i].rotate_right(1);
-                    }
-                    root_moves[0].pv.clone_from(&last_best_pv);
-                    root_moves[0].score = last_best_score;
-                    root_moves[0].uci_score = last_best_score;
-                    root_moves[0].unset_inexact();
-                    // The restored line may never have been printed.
-                    uci_pv_sent = false;
-                } else if aborted_loss_search {
-                    root_moves[0].inexact_lower = true;
+                    last_best_move_depth = root_depth;
                 }
             }
 
@@ -2046,20 +2091,24 @@ impl QSearch<'_> {
                 #[cfg(feature = "p2nnue")]
                 let total_time = {
                     use crate::tune::time as tm940;
-                    let falling_eval = ((tm940::FE_BASE
-                        + tm940::FE_PREV * (best_previous_average_score - iter_best_value) as f64
-                        + tm940::FE_ITER * (iter_value[iter_idx] - iter_best_value) as f64)
+                    let falling_eval = ((11.325
+                        + f64::from(tm940::FE_PREV_MULT) / 1000.0
+                            * f64::from(best_previous_average_score - iter_best_value)
+                        + f64::from(tm940::FE_ITER_MULT) / 1000.0
+                            * f64::from(iter_value[iter_idx] - iter_best_value))
                         / 100.0)
-                        .clamp(tm940::FE_CLAMP.0, tm940::FE_CLAMP.1);
+                        .clamp(0.5688, 1.5698);
                     let k = 0.5189;
-                    let center = f64::from(last_best_move_depth) + tm940::STABLE_CENTER;
+                    let center =
+                        f64::from(last_best_move_depth) + f64::from(tm940::STABLE_CENTER) / 100.0;
                     time_reduction =
                         0.723 + 0.79 / (1.104 + (-k * (f64::from(completed_depth) - center)).exp());
                     let reduction = (1.455 + previous_time_reduction) / (2.2375 * time_reduction);
-                    let best_move_instability =
-                        1.04 + tm940::INSTAB * tot_best_move_changes / n_threads as f64;
+                    let best_move_instability = 1.04
+                        + (f64::from(tm940::INSTAB_MULT) / 10000.0) * tot_best_move_changes
+                            / n_threads as f64;
                     let high_best_move_effort = if completed_depth >= 10 && nodes_effort >= 92425 {
-                        tm940::EFFORT
+                        f64::from(tm940::EFFORT_MULT) / 1000.0
                     } else {
                         1.0
                     };
@@ -2068,14 +2117,14 @@ impl QSearch<'_> {
                         * reduction
                         * best_move_instability
                         * high_best_move_effort;
+                    // Cap the used time for a single legal root move.
                     if single_root_move {
                         total_time = total_time.min(502.0);
                     }
                     total_time
                 };
                 #[cfg(feature = "p2nnue")]
-                let increase_depth_share = crate::tune::time::INCDEPTH;
-
+                let increase_depth_share = f64::from(crate::tune::time::INCDEPTH_PCT) / 1000.0;
                 #[cfg(not(feature = "p2nnue"))]
                 let increase_depth_share = 0.50;
                 #[cfg(not(feature = "p2nnue"))]
@@ -3563,10 +3612,15 @@ impl QSearch<'_> {
                 }
             }
 
-            // Make the move. The root effort counts the move's own node.
-            let node_count = self.nodes;
+            // Make the move. The root effort counts the move's own node; 9.40
+            // reads the count after the move, so it does not.
             let acc_delta = MoveDelta::from_move(pos, mv);
             self.nodes += 1;
+            let node_count = if T.v996_root {
+                self.nodes - 1
+            } else {
+                self.nodes
+            };
             let undo = pos.do_move_with_check(mv, gives_check);
             self.stack[s].current_move = mv;
             self.stack[s].cont_hist =

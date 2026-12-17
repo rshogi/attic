@@ -698,22 +698,25 @@ pub(crate) const P2: bool = cfg!(feature = "p2nnue");
 pub mod time {
     use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-    /// `fallingEval = (11.325 + FE_PREV * (prevAvg - best) + FE_ITER * (iterValue - best)) / 100`,
-    /// clamped to `FE_CLAMP`.
-    pub(crate) const FE_BASE: f64 = 11.325;
-    pub(crate) const FE_PREV: f64 = 2115.0 / 1000.0;
-    pub(crate) const FE_ITER: f64 = 987.0 / 1000.0;
-    pub(crate) const FE_CLAMP: (f64, f64) = (0.5688, 1.5698);
-    /// `timeReduction = 0.723 + 0.79 / (1.104 + exp(-0.5189 * (completedDepth - center)))`,
-    /// `center = lastBestMoveDepth + STABLE_CENTER`.
-    pub(crate) const STABLE_CENTER: f64 = 1157.0 / 100.0;
-    /// `bestMoveInstability = 1.04 + INSTAB * totBestMoveChanges / threads`.
-    pub(crate) const INSTAB: f64 = 18956.0 / 10000.0;
-    /// `highBestMoveEffort`: this factor from depth 10 once the best move took at
-    /// least 92425 / 100000 of the nodes.
-    pub(crate) const EFFORT: f64 = 666.0 / 1000.0;
-    /// `increaseDepth = elapsed <= totalTime * INCDEPTH`.
-    pub(crate) const INCDEPTH: f64 = 503.0 / 1000.0;
+    // Written in the reference's source order. The reference's own builds round
+    // the last bit of these products differently (`-ffast-math` reassociates,
+    // and the released binary contracts to FMA); `totalTime` is compared with
+    // whole milliseconds.
+
+    /// `fallingEval`: `(11.325 + FE_PREV / 1000 * (prevAvg - best) + FE_ITER /
+    /// 1000 * (iterValue - best)) / 100`, clamped to `0.5688..=1.5698`.
+    pub(crate) const FE_PREV_MULT: i32 = 2115;
+    pub(crate) const FE_ITER_MULT: i32 = 987;
+    /// `timeReduction = 0.723 + 0.79 / (1.104 + exp(-0.5189 * (completedDepth -
+    /// lastBestMoveDepth - STABLE_CENTER / 100)))`.
+    pub(crate) const STABLE_CENTER: i32 = 1157;
+    /// `bestMoveInstability = 1.04 + INSTAB / 10000 * totBestMoveChanges / threads`.
+    pub(crate) const INSTAB_MULT: i32 = 18956;
+    /// `highBestMoveEffort`: `EFFORT / 1000` from depth 10 once the best move took
+    /// at least 92425 / 100000 of the nodes.
+    pub(crate) const EFFORT_MULT: i32 = 666;
+    /// `increaseDepth = elapsed <= totalTime * INCDEPTH / 1000`.
+    pub(crate) const INCDEPTH_PCT: i32 = 503;
 
     /// `MaxRatioX100`: the maximum time's ratio, in percent, under Fischer.
     pub static MAX_RATIO_X100: AtomicI64 = AtomicI64::new(500);
