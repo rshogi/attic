@@ -14,6 +14,9 @@ publish = false
 [features]
 default = ["quick-draw"]
 quick-draw = []
+# p2shogi's repetition rule (`RepetitionRule::PrecomputedAcrossRoot`), which
+# overrides `quick-draw`. Turned on by the p2shogi shape upstream.
+p2-repetition = []
 # Rijin 1.0's search: each state also counts the plies since the last pawn move, capture or
 # drop (`StateInfo::quietPly`, which its QuietDecay reads). Off in every other build.
 rijin = []

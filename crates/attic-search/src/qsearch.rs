@@ -52,6 +52,7 @@ use crate::root::{
     EnteringKingConfig, RootKind, RootMove, RootOutcome, declaration_win, generate_root_moves,
 };
 use crate::timeman::TimeManagement;
+use crate::tune::T;
 use crate::update::{
     SEARCHED_LIST_CAPACITY, SearchStackCell, SearchedList, WorkerHistories, update_all_stats,
     update_continuation_histories, update_correction_history, update_quiet_histories,
@@ -79,10 +80,6 @@ const VALUE_DRAW: Value = 0;
 const DEPTH_QS: i32 = 0;
 /// `DEPTH_UNSEARCHED`.
 const DEPTH_UNSEARCHED: i32 = -2;
-/// Futility margin added to `ss->staticEval`.
-const FUTILITY_MARGIN: Value = tune!(306, 298);
-/// SEE cutoff for a capture with no futility exemption.
-const SEE_CAPTURE_MARGIN: i32 = tune!(-74, -75);
 /// The default-remapped `MaxMovesToDraw`: the `0` option default is rewritten
 /// to `100000`.
 const MAX_MOVES_TO_DRAW: i32 = 100_000;
@@ -158,11 +155,12 @@ fn root_move_order(a: &RootMove, b: &RootMove) -> std::cmp::Ordering {
 /// The LMR history divisor, smallest at depth 8 and flat from depth 16.
 fn lmr_divisor(depth: i32) -> i32 {
     let d = depth.min(16);
-    tune!(3000, 3207) + 7 * (d - 8) * (d - 8)
+    T.lmr_divisor_base + 7 * (d - 8) * (d - 8)
 }
 
 /// The line through `(x0, y0)` and `(x1, y1)` evaluated at `x`, unclamped, in
 /// the reference's operation order so that the time formulas round alike.
+#[cfg_attr(feature = "p2nnue", allow(dead_code))]
 fn interpolate(x: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
     debug_assert!(x0 != x1);
     y0 + (y1 - y0) * (x - x0) / (x1 - x0)
@@ -527,6 +525,12 @@ pub struct QSearch<'a> {
     /// `reductions[i] = int(2872/128.0 * ln(i))` for `i in 1..600`, `[0] == 0`.
     /// Read by [`Self::reduction`].
     reductions: Vec<i32>,
+    /// `rootDelta = beta - alpha` of the current root search, read by the
+    /// reduction's `delta / rootDelta` term (p2shogi only; 9.96 has none).
+    root_delta: i32,
+    /// p2shogi's optimism, by colour (see [`crate::tune::optimism`]); zero in
+    /// every other build.
+    optimism: [Value; 2],
     /// Rijin's `QuietDecay` settings; read only in its build.
     quiet_decay: crate::rijin::QuietDecay,
     /// `rootDepth` — the current iterative-deepening depth, read by the
@@ -704,7 +708,7 @@ impl<'a> QSearch<'a> {
     pub fn new(net: &'a NnueNetwork, tt: &'a TranspositionTable) -> Self {
         let histories = {
             let mut h = WorkerHistories::new();
-            h.low_ply.fill(102);
+            h.low_ply.fill(T.lowply_fill);
             h
         };
         Self::with_histories(net, tt, histories)
@@ -765,10 +769,12 @@ impl<'a> QSearch<'a> {
             reductions: {
                 let mut r = vec![0i32; 600];
                 for (i, slot) in r.iter_mut().enumerate().skip(1) {
-                    *slot = (tune!(2872.0, 2938.0) / 128.0 * (i as f64).ln()) as i32;
+                    *slot = (f64::from(T.lmr_table_coeff) / 128.0 * (i as f64).ln()) as i32;
                 }
                 r
             },
+            root_delta: 1,
+            optimism: [0; 2],
             quiet_decay: crate::rijin::QuietDecay::current(),
             root_depth: 1,
             last_iteration_pv: Vec::new(),
@@ -1161,9 +1167,14 @@ impl<'a> QSearch<'a> {
             evaluate_with(self.net, self.acc(), pos)
         };
         if self.verify_accumulator {
+            // p2shogi's progress sum is carried along the path by design, so the
+            // reference for its accumulator is a rebuild at the same sum.
+            #[cfg(feature = "p2nnue")]
+            let expected = attic_eval::p2nnue::evaluate_refreshed(self.net, self.acc(), pos);
+            #[cfg(not(feature = "p2nnue"))]
+            let expected = attic_eval::evaluate(self.net, pos);
             assert_eq!(
-                value,
-                attic_eval::evaluate(self.net, pos),
+                value, expected,
                 "differential NNUE accumulator diverged from a full refresh",
             );
         }
@@ -1289,7 +1300,7 @@ impl<'a> QSearch<'a> {
     /// It generates and matches, which reconstructs the full move and proves
     /// legality in one step. Both forms are repetition-blind, so the two agree
     /// even on a move that continues a perpetual check.
-    #[cfg(all(test, not(any(feature = "sym", feature = "hce"))))]
+    #[cfg(all(test, not(any(feature = "sym", feature = "hce", feature = "p2nnue"))))]
     fn widen_tt_move(pos: &Position, move16: u16) -> Option<Move> {
         if move16 == 0 {
             return None;
@@ -1303,7 +1314,7 @@ impl<'a> QSearch<'a> {
     /// `Move16` equals `move16`. A total comparison: no bit of the fragment is
     /// decoded into a `Move`. Split out from [`widen_tt_move`] so that the
     /// torn-entry test can drive all 65536 fragments against one generated list.
-    #[cfg(all(test, not(any(feature = "sym", feature = "hce"))))]
+    #[cfg(all(test, not(any(feature = "sym", feature = "hce", feature = "p2nnue"))))]
     fn select_tt_move(legal: &[Move], move16: u16) -> Option<Move> {
         legal.iter().copied().find(|&m| move16_of(m) == move16)
     }
@@ -1440,7 +1451,10 @@ impl<'a> QSearch<'a> {
                     // reference build.
                     unadjusted_static_eval = self.static_eval(pos);
                 }
-                best_value = to_corrected_static_eval(unadjusted_static_eval, correction_value);
+                best_value = to_corrected_static_eval(
+                    unadjusted_static_eval + self.optimism(pos.side_to_move()),
+                    correction_value,
+                );
 
                 if is_valid(tt_value)
                     && !is_decisive(tt_value)
@@ -1456,7 +1470,11 @@ impl<'a> QSearch<'a> {
                     self.tt_store(
                         tt_slot,
                         pos_key,
-                        value_to_tt(best_value, ply),
+                        if T.mate1_tt_raw {
+                            best_value
+                        } else {
+                            value_to_tt(best_value, ply)
+                        },
                         tt_pv,
                         Bound::Exact,
                         DEPTH_QS,
@@ -1467,22 +1485,35 @@ impl<'a> QSearch<'a> {
                 }
 
                 unadjusted_static_eval = self.static_eval(pos);
-                best_value = to_corrected_static_eval(unadjusted_static_eval, correction_value);
+                best_value = to_corrected_static_eval(
+                    unadjusted_static_eval + self.optimism(pos.side_to_move()),
+                    correction_value,
+                );
             }
 
             // Stand pat.
             if best_value >= beta {
-                debug_assert!(!is_decisive(best_value));
-                const STAND_PAT_WEIGHT: Value = tune!(441, 471);
-                best_value =
-                    (STAND_PAT_WEIGHT * best_value + (1024 - STAND_PAT_WEIGHT) * beta) / 1024;
+                if T.qs_halves {
+                    // 9.40: halfway to beta, and the stand-pat value is stored.
+                    if !is_decisive(best_value) {
+                        best_value = (best_value + beta) / 2;
+                    }
+                } else {
+                    debug_assert!(!is_decisive(best_value));
+                    let w = T.qs_stand_pat_weight;
+                    best_value = (w * best_value + (1024 - w) * beta) / 1024;
+                }
                 // The stand pat is no searched value, so only the raw static
                 // eval is stored.
                 if !tt_hit {
                     self.tt_store(
                         tt_slot,
                         pos_key,
-                        VALUE_NONE,
+                        if T.qs_halves {
+                            value_to_tt(best_value, ply)
+                        } else {
+                            VALUE_NONE
+                        },
                         false,
                         Bound::Lower,
                         DEPTH_UNSEARCHED,
@@ -1500,8 +1531,10 @@ impl<'a> QSearch<'a> {
             // `best_value` still equals the corrected static eval here: the only
             // mutation above was the `ttValue` refinement, which the reference
             // applies to `best_value` rather than to `ss->staticEval`.
-            futility_base = to_corrected_static_eval(unadjusted_static_eval, correction_value)
-                + FUTILITY_MARGIN;
+            futility_base = to_corrected_static_eval(
+                unadjusted_static_eval + self.optimism(pos.side_to_move()),
+                correction_value,
+            ) + T.qs_futility;
         }
 
         // -----------------------------------------------------------------
@@ -1560,7 +1593,7 @@ impl<'a> QSearch<'a> {
                 }
 
                 // Skip captures with bad SEE.
-                if !pos.see_ge(mv, SEE_CAPTURE_MARGIN) {
+                if !pos.see_ge(mv, T.qs_see) {
                     continue;
                 }
             }
@@ -1624,7 +1657,11 @@ impl<'a> QSearch<'a> {
         }
 
         if !is_decisive(best_value) && best_value > beta {
-            best_value = (462 * best_value + 562 * beta) / 1024;
+            best_value = if T.qs_halves {
+                (best_value + beta) / 2
+            } else {
+                (462 * best_value + 562 * beta) / 1024
+            };
         }
 
         // Final TT write.
@@ -1745,6 +1782,24 @@ impl QSearch<'_> {
         limit_depth: i32,
     ) -> WorkerResult {
         self.root_us = root_pos.side_to_move();
+        // p2shogi's `p2_search_begin`: the bucket-offset table and the scale are
+        // fixed for the search by its root, and the LMR table is rebuilt from the
+        // root's progress.
+        #[cfg(feature = "p2nnue")]
+        struct P2SearchEndGuard;
+        #[cfg(feature = "p2nnue")]
+        impl Drop for P2SearchEndGuard {
+            fn drop(&mut self) {
+                attic_eval::p2nnue::search_end();
+            }
+        }
+        #[cfg(feature = "p2nnue")]
+        let _p2_guard = {
+            let settings = attic_eval::p2nnue::search_begin(self.net, root_pos);
+            self.set_lmr_coeff(settings.lmr_coeff);
+            P2SearchEndGuard
+        };
+        self.optimism = [0; 2];
         self.read_tt = true;
         self.nodes = 0;
         self.sel_depth = 0;
@@ -1759,8 +1814,10 @@ impl QSearch<'_> {
         self.seek_mate = false;
         // lowPlyHistory is refilled to 102 per `go`, and the main history decays
         // toward zero for the new root position.
-        self.histories.low_ply.fill(tune!(102, 101));
-        self.histories.main.scale(tune!(729, 689), 1024);
+        self.histories.low_ply.fill(T.lowply_fill);
+        if T.v996_root {
+            self.histories.main.scale(T.root_main_decay, 1024);
+        }
 
         // Full search-stack reset: every cell returns to the sentinel state the
         // interior search's improving / hindsight / continuation logic assumes.
@@ -1799,6 +1856,8 @@ impl QSearch<'_> {
         // exact loss, or a mate a later iteration loses, rolls back to.
         let mut last_best_score: Value = -VALUE_INFINITE;
         let mut last_best_pv: Vec<Move> = Vec::new();
+        // 9.40's `lastIterationPV`: the best line of the last completed iteration.
+        let mut completed_pv: Vec<Move> = Vec::new();
         // Plies a fail high at the root keeps off the following iterations'
         // first line, given back two per iteration.
         let mut fail_high_recovery: i32 = 0;
@@ -1860,6 +1919,12 @@ impl QSearch<'_> {
 
             // `uciPvSent = false` at the start of each iteration.
             uci_pv_sent = false;
+            // 9.40 ages the best-move changes here, once per iteration, rather
+            // than in the time check.
+            #[cfg(feature = "p2nnue")]
+            {
+                tot_best_move_changes /= 2.0;
+            }
 
             // The iteration's last search value, read by the early-mate break
             // below — the reference's function-level `bestValue`.
@@ -1869,11 +1934,18 @@ impl QSearch<'_> {
             let mut pv_idx = 0;
             while pv_idx < multi_pv {
                 self.pv_idx = pv_idx;
-                // followPV tracks this line's own previous PV.
-                self.last_iteration_pv
-                    .clone_from(&root_moves[pv_idx].previous_pv);
+                // followPV tracks this line's own previous PV. 9.40 tracks the
+                // best line of the last completed iteration for every line,
+                // none in the first.
+                if T.v996_root {
+                    self.last_iteration_pv
+                        .clone_from(&root_moves[pv_idx].previous_pv);
+                } else {
+                    self.last_iteration_pv.clone_from(&completed_pv);
+                }
                 let previous_score = root_moves[pv_idx].previous_score;
-                self.seek_mate = previous_score != -VALUE_INFINITE
+                self.seek_mate = T.v996_root
+                    && previous_score != -VALUE_INFINITE
                     && previous_score.abs() >= seek_mate_threshold;
                 // Shogi uses no tbRank banding, so the finished head is
                 // `[0..pv_idx]` and the active tail `[pv_idx..]`.
@@ -1881,11 +1953,12 @@ impl QSearch<'_> {
 
                 // Aspiration window. On iteration 1 the sentinels make `delta`
                 // huge, so alpha and beta clamp to the full window naturally.
-                let mut delta: Value = tune!(5, 7)
-                    + (self.thread_idx() % 8) as Value
-                    + (root_moves[pv_idx].mean_squared_score.unsigned_abs() / tune!(10193, 9734))
+                let mut delta: Value = T.asp_delta_base
+                    + T.asp_thread_step * (self.thread_idx() % 8) as Value
+                    + (root_moves[pv_idx].mean_squared_score.unsigned_abs() / T.asp_mss_div as u64)
                         as Value;
                 let avg = root_moves[pv_idx].average_score;
+                self.update_optimism(avg);
                 let mut alpha = (avg - delta).max(-VALUE_INFINITE);
                 let mut beta = (avg + delta).min(VALUE_INFINITE);
 
@@ -1907,6 +1980,7 @@ impl QSearch<'_> {
                             - 3 * (search_again_counter + 1) / 4,
                     );
                     self.root_depth = root_depth;
+                    self.root_delta = (beta - alpha).max(1);
                     // Slot 0 still holds the root refresh seeded above.
                     self.acc_depth = 0;
                     self.acc_computed_depth = 0;
@@ -1955,12 +2029,16 @@ impl QSearch<'_> {
                     } else {
                         break;
                     }
-                    delta += tune!(47, 48) * delta / 128;
+                    delta += if T.asp_widen_v940 {
+                        delta / 3
+                    } else {
+                        T.asp_widen_num * delta / 128
+                    };
                 }
 
                 // The depth a fail high took off this iteration's first line is
                 // given back gradually over the next ones.
-                if failed_high_cnt > 0 && pv_idx == 0 {
+                if T.v996_root && failed_high_cnt > 0 && pv_idx == 0 {
                     fail_high_recovery = (failed_high_cnt + 1) / 2 + 2;
                 }
 
@@ -1997,41 +2075,78 @@ impl QSearch<'_> {
             // Restore the neutral `pvIdx` for any later interior use.
             self.pv_idx = 0;
 
-            // A mate the previous iteration proved, which this one lost or
-            // lengthened.
-            let forgotten_mate = last_best_score != -VALUE_INFINITE
-                && is_decisive(last_best_score)
-                && (root_moves[0].score.abs() < last_best_score.abs()
-                    || root_moves[0].is_inexact());
+            if T.v996_root {
+                // A mate the previous iteration proved, which this one lost or
+                // lengthened.
+                let forgotten_mate = last_best_score != -VALUE_INFINITE
+                    && is_decisive(last_best_score)
+                    && (root_moves[0].score.abs() < last_best_score.abs()
+                        || root_moves[0].is_inexact());
 
-            if !self.stopped {
-                completed_depth = root_depth;
-                if last_best_pv.is_empty() || root_moves[0].pv[0] != last_best_pv[0] {
-                    last_best_move_depth = root_depth;
+                if !self.stopped {
+                    completed_depth = root_depth;
+                    if last_best_pv.is_empty() || root_moves[0].pv[0] != last_best_pv[0] {
+                        last_best_move_depth = root_depth;
+                    }
+                    if !forgotten_mate {
+                        last_best_pv.clone_from(&root_moves[0].pv);
+                        last_best_score = root_moves[0].score;
+                    }
                 }
-                if !forgotten_mate {
+
+                // An exact loss from an aborted first line cannot be trusted: the
+                // root moves not yet searched could delay or refute it. It, and a
+                // forgotten mate, roll back to the last completed iteration's line.
+                let aborted_loss_search =
+                    self.stopped && pv_idx == 0 && root_moves[0].is_exact_loss();
+                if aborted_loss_search || (root_moves[0].score != -VALUE_INFINITE && forgotten_mate)
+                {
+                    if let Some(&last_best) = last_best_pv.first() {
+                        if let Some(i) = root_moves.iter().position(|rm| rm.mv == last_best) {
+                            root_moves[..=i].rotate_right(1);
+                        }
+                        root_moves[0].pv.clone_from(&last_best_pv);
+                        root_moves[0].score = last_best_score;
+                        root_moves[0].uci_score = last_best_score;
+                        root_moves[0].unset_inexact();
+                        // The restored line may never have been printed.
+                        uci_pv_sent = false;
+                    } else if aborted_loss_search {
+                        root_moves[0].inexact_lower = true;
+                    }
+                }
+            } else {
+                // 9.40: the line of a completed iteration becomes `lastIterationPV`;
+                // `lastBestPV` follows the best move only when it changes; and only
+                // an aborted iteration's loss rolls back to it.
+                if !self.stopped {
+                    completed_depth = root_depth;
+                    if completed_pv.is_empty() || root_moves[0].pv[0] != completed_pv[0] {
+                        last_best_move_depth = root_depth;
+                    }
+                    completed_pv.clone_from(&root_moves[0].pv);
+                }
+                if self.stopped
+                    && root_moves[0].score != -VALUE_INFINITE
+                    && is_loss(root_moves[0].score)
+                {
+                    // Before any best line exists the reference would play
+                    // `Move::none()`; keep the aborted line instead.
+                    if let Some(&last_best) = last_best_pv.first() {
+                        if let Some(i) = root_moves.iter().position(|rm| rm.mv == last_best) {
+                            root_moves[..=i].rotate_right(1);
+                        }
+                        root_moves[0].pv.clone_from(&last_best_pv);
+                        root_moves[0].score = last_best_score;
+                        root_moves[0].uci_score = last_best_score;
+                        uci_pv_sent = false;
+                    }
+                } else if !self.stopped
+                    && (last_best_pv.is_empty() || root_moves[0].pv[0] != last_best_pv[0])
+                {
                     last_best_pv.clone_from(&root_moves[0].pv);
                     last_best_score = root_moves[0].score;
-                }
-            }
-
-            // An exact loss from an aborted first line cannot be trusted: the
-            // root moves not yet searched could delay or refute it. It, and a
-            // forgotten mate, roll back to the last completed iteration's line.
-            let aborted_loss_search = self.stopped && pv_idx == 0 && root_moves[0].is_exact_loss();
-            if aborted_loss_search || (root_moves[0].score != -VALUE_INFINITE && forgotten_mate) {
-                if let Some(&last_best) = last_best_pv.first() {
-                    if let Some(i) = root_moves.iter().position(|rm| rm.mv == last_best) {
-                        root_moves[..=i].rotate_right(1);
-                    }
-                    root_moves[0].pv.clone_from(&last_best_pv);
-                    root_moves[0].score = last_best_score;
-                    root_moves[0].uci_score = last_best_score;
-                    root_moves[0].unset_inexact();
-                    // The restored line may never have been printed.
-                    uci_pv_sent = false;
-                } else if aborted_loss_search {
-                    root_moves[0].inexact_lower = true;
+                    last_best_move_depth = root_depth;
                 }
             }
 
@@ -2067,6 +2182,10 @@ impl QSearch<'_> {
             if root_moves[0].pv.len() > 1 {
                 ponder_candidate = root_moves[0].pv[1];
             }
+            // 9.40 folds every worker's best-move changes in at every iteration,
+            // whether or not the time check runs.
+            #[cfg(feature = "p2nnue")]
+            self.fold_best_move_changes(&mut tot_best_move_changes);
 
             // Whether there is time for the next iteration. Main worker only,
             // under active time management, and only until the end time is
@@ -2100,52 +2219,96 @@ impl QSearch<'_> {
                 // The best root move's share of the nodes, scaled to 100000.
                 let nodes_effort = effort * 100_000 / own_nodes;
 
-                // Above 1 when the score is dropping against previous iterations,
-                // below when rising.
-                let falling_eval = ((11.48
-                    + 2.30 * (best_previous_average_score - iter_best_value) as f64
-                    + 1.1 * (iter_value[iter_idx] - iter_best_value) as f64)
-                    / 100.0)
-                    .clamp(0.576, 1.728);
+                // p2shogi: 9.40's rule, with its `SPSA_TM_*` constants.
+                #[cfg(feature = "p2nnue")]
+                let total_time = {
+                    use crate::tune::time as tm940;
+                    let falling_eval = ((11.325
+                        + f64::from(tm940::FE_PREV_MULT) / 1000.0
+                            * f64::from(best_previous_average_score - iter_best_value)
+                        + f64::from(tm940::FE_ITER_MULT) / 1000.0
+                            * f64::from(iter_value[iter_idx] - iter_best_value))
+                        / 100.0)
+                        .clamp(0.5688, 1.5698);
+                    let k = 0.5189;
+                    let center =
+                        f64::from(last_best_move_depth) + f64::from(tm940::STABLE_CENTER) / 100.0;
+                    time_reduction =
+                        0.723 + 0.79 / (1.104 + (-k * (f64::from(completed_depth) - center)).exp());
+                    let reduction = (1.455 + previous_time_reduction) / (2.2375 * time_reduction);
+                    let best_move_instability = 1.04
+                        + (f64::from(tm940::INSTAB_MULT) / 10000.0) * tot_best_move_changes
+                            / n_threads as f64;
+                    let high_best_move_effort = if completed_depth >= 10 && nodes_effort >= 92425 {
+                        f64::from(tm940::EFFORT_MULT) / 1000.0
+                    } else {
+                        1.0
+                    };
+                    let mut total_time = optimum
+                        * falling_eval
+                        * reduction
+                        * best_move_instability
+                        * high_best_move_effort;
+                    // Cap the used time for a single legal root move.
+                    if single_root_move {
+                        total_time = total_time.min(502.0);
+                    }
+                    total_time
+                };
+                #[cfg(feature = "p2nnue")]
+                let increase_depth_share = f64::from(crate::tune::time::INCDEPTH_PCT) / 1000.0;
+                #[cfg(not(feature = "p2nnue"))]
+                let increase_depth_share = 0.50;
+                #[cfg(not(feature = "p2nnue"))]
+                let total_time = {
+                    // Above 1 when the score is dropping against previous iterations,
+                    // below when rising.
+                    let falling_eval = ((11.48
+                        + 2.30 * (best_previous_average_score - iter_best_value) as f64
+                        + 1.1 * (iter_value[iter_idx] - iter_best_value) as f64)
+                        / 100.0)
+                        .clamp(0.576, 1.728);
 
-                // Shorter when the best move is stable across iterations.
-                time_reduction = interpolate(
-                    f64::from(root_depth - last_best_move_depth),
-                    4.96,
-                    18.79,
-                    0.639,
-                    1.712,
-                )
-                .clamp(0.629, 1.544);
-                let reduction = (1.468 + previous_time_reduction) / (2.284 * time_reduction);
+                    // Shorter when the best move is stable across iterations.
+                    time_reduction = interpolate(
+                        f64::from(root_depth - last_best_move_depth),
+                        4.96,
+                        18.79,
+                        0.639,
+                        1.712,
+                    )
+                    .clamp(0.629, 1.544);
+                    let reduction = (1.468 + previous_time_reduction) / (2.284 * time_reduction);
 
-                // Age out the PV-variability metric and fold in every worker's
-                // best-move changes.
-                tot_best_move_changes /= 2.0;
-                self.fold_best_move_changes(&mut tot_best_move_changes);
-                let best_move_instability =
-                    1.077 + 2.229 * tot_best_move_changes / n_threads as f64;
+                    // Age out the PV-variability metric and fold in every worker's
+                    // best-move changes.
+                    tot_best_move_changes /= 2.0;
+                    self.fold_best_move_changes(&mut tot_best_move_changes);
+                    let best_move_instability =
+                        1.077 + 2.229 * tot_best_move_changes / n_threads as f64;
 
-                // Less time as the effort concentrates on the best move.
-                let high_best_move_effort = interpolate(
-                    nodes_effort as f64,
-                    75800.0,
-                    104510.0,
-                    0.969,
-                    731.0 / 1024.0,
-                )
-                .clamp(0.693, 0.838);
+                    // Less time as the effort concentrates on the best move.
+                    let high_best_move_effort = interpolate(
+                        nodes_effort as f64,
+                        75800.0,
+                        104510.0,
+                        0.969,
+                        731.0 / 1024.0,
+                    )
+                    .clamp(0.693, 0.838);
 
-                let mut total_time = optimum
-                    * falling_eval
-                    * reduction
-                    * best_move_instability
-                    * high_best_move_effort;
+                    let mut total_time = optimum
+                        * falling_eval
+                        * reduction
+                        * best_move_instability
+                        * high_best_move_effort;
 
-                // Cap the used time for a single legal root move.
-                if single_root_move {
-                    total_time = total_time.min(500.0);
-                }
+                    // Cap the used time for a single legal root move.
+                    if single_root_move {
+                        total_time = total_time.min(500.0);
+                    }
+                    total_time
+                };
 
                 // Over budget, a pondering search arms `stopOnPonderhit` so that
                 // the first `check_time` after the ponderhit stops; otherwise the
@@ -2163,7 +2326,8 @@ impl QSearch<'_> {
                             .set_search_end(elapsed);
                     }
                 } else {
-                    increase_depth = pondering || elapsed as f64 <= total_time * 0.50;
+                    increase_depth =
+                        pondering || elapsed as f64 <= total_time * increase_depth_share;
                 }
             }
 
@@ -2274,6 +2438,40 @@ impl QSearch<'_> {
         multi_pv: usize,
         nodes: u64,
     ) -> Vec<PvInfo> {
+        self.build_pv_infos_ext(root_pos, root_moves, depth, multi_pv, nodes, false)
+    }
+
+    /// [`Self::build_pv_infos`] for the lines printed after the search has
+    /// finished. p2shogi prints each line's last completed score there
+    /// (`FINAL_PV_COMPLETED`, with the current PV); every other build is the same
+    /// as during the search.
+    pub fn build_final_pv_infos(
+        &self,
+        root_pos: &Position,
+        root_moves: &[RootMove],
+        depth: i32,
+        multi_pv: usize,
+        nodes: u64,
+    ) -> Vec<PvInfo> {
+        self.build_pv_infos_ext(
+            root_pos,
+            root_moves,
+            depth,
+            multi_pv,
+            nodes,
+            T.final_pv_completed,
+        )
+    }
+
+    fn build_pv_infos_ext(
+        &self,
+        root_pos: &Position,
+        root_moves: &[RootMove],
+        depth: i32,
+        multi_pv: usize,
+        nodes: u64,
+        use_completed: bool,
+    ) -> Vec<PvInfo> {
         let consideration = self
             .pv_config
             .as_ref()
@@ -2307,11 +2505,12 @@ impl QSearch<'_> {
             } else {
                 depth
             };
-            let mut v = if use_previous_score {
-                rm.previous_score
-            } else {
-                rm.uci_score
-            };
+            let mut v =
+                if use_previous_score || (use_completed && rm.previous_score != -VALUE_INFINITE) {
+                    rm.previous_score
+                } else {
+                    rm.uci_score
+                };
             if v == -VALUE_INFINITE {
                 v = VALUE_DRAW;
             }
@@ -2486,7 +2685,12 @@ impl QSearch<'_> {
         if capture || mv.is_drop() {
             return false;
         }
-        if pos.plies_from_null() < 6 || ply < 20 {
+        let too_short = if T.shuffling_v940 {
+            pos.plies_from_null() <= 6 || ply < 18
+        } else {
+            pos.plies_from_null() < 6 || ply < 20
+        };
+        if too_short {
             return false;
         }
         let s = Self::si(ply);
@@ -2507,43 +2711,90 @@ impl QSearch<'_> {
         s: usize,
         capture: bool,
         captured: Option<Piece>,
-    ) -> i32 {
+    ) -> (i32, bool) {
         if let (true, Some(cap_piece)) = (capture, captured) {
-            tune!(873, 879) * piece_value(cap_piece) / 128
-                + self.histories.capture.get_at(
-                    moved_piece,
-                    mv.to_sq(),
-                    self.stack[s].capture_to_attacked,
-                    cap_piece,
-                )
+            (
+                T.stat_capture_pv * piece_value(cap_piece) / 128
+                    + self.histories.capture.get_at(
+                        moved_piece,
+                        mv.to_sq(),
+                        self.stack[s].capture_to_attacked,
+                        cap_piece,
+                    ),
+                false,
+            )
         } else if capture {
             // A capture always carries a victim, so this arm is unreachable;
             // returning `0` keeps it total.
-            0
+            (0, false)
         } else {
-            (tune!(2252, 2223) * self.histories.main.get(us, mv)
-                + tune!(1126, 1107)
-                    * self.histories.continuation().get_at(
-                        self.stack[s - 1].cont_hist,
-                        moved_piece,
-                        mv.to_sq(),
-                    )
-                + tune!(1093, 1048)
-                    * self.histories.continuation().get_at(
-                        self.stack[s - 2].cont_hist,
-                        moved_piece,
-                        mv.to_sq(),
-                    ))
-                / 1024
+            let a = T.stat_main * self.histories.main.get(us, mv);
+            let b = T.stat_c0
+                * self.histories.continuation().get_at(
+                    self.stack[s - 1].cont_hist,
+                    moved_piece,
+                    mv.to_sq(),
+                );
+            let c = T.stat_c1
+                * self.histories.continuation().get_at(
+                    self.stack[s - 2].cont_hist,
+                    moved_piece,
+                    mv.to_sq(),
+                );
+            ((a + b + c) / 1024, (a > 0) == (b > 0) && (b > 0) == (c > 0))
         }
     }
 
-    /// `reduction(i, d, mn)`. Returns the reduction scaled by 1024.
-    fn reduction(&self, improving: bool, d: i32, mn: i32) -> i32 {
+    /// The optimism the static evaluation of a node with `stm` to move gets.
+    #[inline(always)]
+    fn optimism(&self, stm: Color) -> Value {
+        if T.reduction_delta_mult == 0 && !crate::tune::P2 {
+            return 0;
+        }
+        self.optimism[stm.index()]
+    }
+
+    /// Set the optimism for this aspiration window from the root move's running
+    /// average `avg` (p2shogi; does nothing elsewhere).
+    #[allow(unused_variables)]
+    fn update_optimism(&mut self, avg: Value) {
+        #[cfg(feature = "p2nnue")]
+        {
+            use crate::tune::optimism::{DYN_DIV, DYN_SCALE, THEM_CP, US_CP, get};
+            let (us, them) = (get(&US_CP), get(&THEM_CP));
+            let scale = get(&DYN_SCALE);
+            let dyn_ = if scale == 0 || avg == -VALUE_INFINITE {
+                0
+            } else {
+                scale * avg / (avg.abs() + get(&DYN_DIV))
+            };
+            let r = self.root_us.index();
+            self.optimism[r] = us + dyn_;
+            self.optimism[1 - r] = them - dyn_;
+        }
+    }
+
+    /// `reduction(i, d, mn, delta)`. Returns the reduction scaled by 1024.
+    /// p2shogi subtracts `delta * MULT / rootDelta` (at a non-PV node `delta` is 1).
+    fn reduction(&self, improving: bool, d: i32, mn: i32, delta: i32) -> i32 {
         let reduction_scale = self.reductions[d as usize] * self.reductions[mn as usize];
-        reduction_scale
-            + (!improving as i32) * reduction_scale * tune!(197, 213) / 512
-            + tune!(948, 927)
+        let delta_term = if T.reduction_delta_mult != 0 {
+            delta * T.reduction_delta_mult / self.root_delta
+        } else {
+            0
+        };
+        reduction_scale - delta_term
+            + (!improving as i32) * reduction_scale * T.reduction_noimproving / 512
+            + T.reduction_base
+    }
+
+    /// Rebuild the reduction table for this search's root, from the coefficient
+    /// p2shogi interpolates by the root's progress (`p2_root_lmr_coeff`).
+    #[cfg(feature = "p2nnue")]
+    pub fn set_lmr_coeff(&mut self, coeff: i32) {
+        for (i, slot) in self.reductions.iter_mut().enumerate().skip(1) {
+            *slot = (f64::from(coeff) / 128.0 * (i as f64).ln()) as i32;
+        }
     }
 
     /// `correction_value(*this, pos, ss)`: a weighted sum of the side-to-move
@@ -2582,21 +2833,23 @@ impl QSearch<'_> {
             match pos.board().get(to) {
                 Some(pc) => {
                     let cc = &self.histories.continuation_correction;
-                    tune!(7885, 8152)
+                    let c6 = if T.corr_cnt6 != 0 {
+                        T.corr_cnt6 * cc.get_at(self.stack[s - 6].cont_corr, pc, to)
+                    } else {
+                        0
+                    };
+                    T.corr_cnt24
                         * (cc.get_at(self.stack[s - 2].cont_corr, pc, to)
                             + cc.get_at(self.stack[s - 4].cont_corr, pc, to))
-                        + tune!(6307, 6437) * cc.get_at(self.stack[s - 6].cont_corr, pc, to)
+                        + c6
                 }
-                None => tune!(80695, 86221),
+                None => T.corr_cnt_none,
             }
         } else {
-            tune!(80695, 86221)
+            T.corr_cnt_none
         };
 
-        tune!(13806, 13815) * pcv
-            + tune!(9512, 9794) * micv
-            + tune!(11615, 11595) * (wnpcv + bnpcv)
-            + cntcv
+        T.corr_pcv * pcv + T.corr_micv * micv + T.corr_nonpawn * (wnpcv + bnpcv) + cntcv
     }
 
     /// Run `search` at ply 0 as a *non-root* node, for tests and smoke checks;
@@ -2791,10 +3044,54 @@ impl QSearch<'_> {
         let mut ttpv = self.stack[s].tt_pv;
         let tt_capture = tt_move.is_some_and(|m| Self::is_capture(pos, m));
 
+        // p2shogi (9.40): the non-PV TT cutoff comes first, at the depth the node
+        // was called with, and is taken outright.
+        if !T.tt_cut_verify
+            && !pv_node
+            && !excluded_move.is_ok()
+            && is_valid(tt_value)
+            && tt_data.depth > depth - (tt_value <= beta) as i32
+            && bound_matches(tt_data.bound, tt_value >= beta)
+            && (cut_node == (tt_value >= beta) || depth > T.tt_cut_depth)
+        {
+            if let Some(ttm) = tt_move
+                && tt_value >= beta
+            {
+                if !tt_capture {
+                    let (m, o, x) = T.tt_quiet_bonus;
+                    update_quiet_histories(
+                        &mut self.histories,
+                        pos,
+                        &self.stack[..],
+                        s,
+                        ttm,
+                        (m * depth - o).min(x),
+                    );
+                }
+                if let Some(psq) = prev_sq
+                    && self.stack[s - 1].move_count <= 4
+                    && !prior_capture
+                    && let Some(pc) = pos.board().get(psq)
+                {
+                    update_continuation_histories(
+                        &mut self.histories,
+                        &self.stack[..],
+                        s - 1,
+                        pc,
+                        psq,
+                        T.tt_prev_conthist_malus,
+                    );
+                }
+            }
+            return tt_value;
+        }
+
         // -----------------------------------------------------------------
         // Mate-in-1 and declaration win.
         // -----------------------------------------------------------------
         let mut unadjusted_static_eval = VALUE_NONE;
+        // p2shogi probes only PV nodes, at depth 6 or more, from game ply 30.
+        let mate1_gate = !T.mate1_pv_only || (pv_node && depth >= 6 && pos.ply() >= 30);
         // The node's attack set, filled the first time Rijin's search asks for it.
         let mut threats_cache: Option<attic_state::Bitboard> = None;
         // Rijin (`ENG_YP4`) checks the declaration first, and stores a point-law win as the
@@ -2819,6 +3116,7 @@ impl QSearch<'_> {
             return best_value;
         }
         if !root_node
+            && mate1_gate
             && !tt_hit
             && !excluded_move.is_ok()
             && !in_check
@@ -2828,7 +3126,11 @@ impl QSearch<'_> {
             self.tt_store(
                 tt_slot,
                 pos_key,
-                value_to_tt(best_value, ply),
+                if T.mate1_tt_raw {
+                    best_value
+                } else {
+                    value_to_tt(best_value, ply)
+                },
                 ttpv,
                 Bound::Exact,
                 (MAX_PLY - 1).min(depth + 6),
@@ -2871,12 +3173,15 @@ impl QSearch<'_> {
             } else if tt_hit {
                 // The stored eval is trusted even though, under a tag
                 // collision, it can belong to another position.
-                unadjusted_static_eval = if is_valid(tt_data.eval) {
+                unadjusted_static_eval = if is_valid(tt_data.eval) && !(T.pv_reeval && pv_node) {
                     tt_data.eval
                 } else {
                     self.static_eval(pos)
                 };
-                let corrected = to_corrected_static_eval(unadjusted_static_eval, correction_value);
+                let corrected = to_corrected_static_eval(
+                    unadjusted_static_eval + self.optimism(us),
+                    correction_value,
+                );
                 static_eval = corrected;
                 eval = if is_valid(tt_value) && bound_matches(tt_data.bound, tt_value > corrected) {
                     tt_value
@@ -2885,7 +3190,10 @@ impl QSearch<'_> {
                 };
             } else {
                 unadjusted_static_eval = self.static_eval(pos);
-                static_eval = to_corrected_static_eval(unadjusted_static_eval, correction_value);
+                static_eval = to_corrected_static_eval(
+                    unadjusted_static_eval + self.optimism(us),
+                    correction_value,
+                );
                 eval = static_eval;
                 self.tt_store(
                     tt_slot,
@@ -2903,14 +3211,21 @@ impl QSearch<'_> {
 
         improving = static_eval > self.stack[s - 2].static_eval;
         let opponent_worsening = static_eval > -self.stack[s - 1].static_eval;
+        // 9.40 (p2shogi): an in-check node goes straight to the move loop, not
+        // improving and with no hindsight adjustment.
+        let v940_in_check = !T.tt_cut_verify && in_check;
+        if v940_in_check {
+            improving = false;
+        }
 
         // Hindsight depth adjustment.
-        if prior_reduction >= 3 && !opponent_worsening {
+        if !v940_in_check && prior_reduction >= 3 && !opponent_worsening {
             depth += 1;
         }
-        if prior_reduction >= 2
+        if !v940_in_check
+            && prior_reduction >= 2
             && depth >= 2
-            && static_eval + self.stack[s - 1].static_eval > tune!(166, 171)
+            && static_eval + self.stack[s - 1].static_eval > T.hindsight_sum
         {
             depth -= 1;
         }
@@ -2919,13 +3234,14 @@ impl QSearch<'_> {
         // Non-PV early TT cutoff, in check too. It runs after the hindsight
         // depth adjustment, so it judges the adjusted depth.
         // -----------------------------------------------------------------
-        if !pv_node
+        if T.tt_cut_verify
+            && !pv_node
             && !excluded_move.is_ok()
             && is_valid(tt_value)
             && tt_data.depth > depth - (tt_value <= beta) as i32
         {
             if bound_matches(tt_data.bound, tt_value >= beta)
-                && (cut_node == (tt_value >= beta) || depth > 4)
+                && (cut_node == (tt_value >= beta) || depth > T.tt_cut_depth)
             {
                 if let Some(ttm) = tt_move
                     && tt_value >= beta
@@ -2937,7 +3253,8 @@ impl QSearch<'_> {
                             &self.stack[..],
                             s,
                             ttm,
-                            tune!(131, 124) * depth,
+                            (T.tt_quiet_bonus.0 * depth - T.tt_quiet_bonus.1)
+                                .min(T.tt_quiet_bonus.2),
                         );
                     }
                     if let Some(psq) = prev_sq
@@ -2951,7 +3268,7 @@ impl QSearch<'_> {
                             s - 1,
                             pc,
                             psq,
-                            tune!(-2210, -2059),
+                            T.tt_prev_conthist_malus,
                         );
                     }
                 }
@@ -2997,12 +3314,12 @@ impl QSearch<'_> {
                 && !prior_capture
             {
                 let eval_diff_q8 = (-(self.stack[s - 1].static_eval + static_eval) * 256)
-                    .clamp(tune!(-48384, -48660), tune!(49664, 41796))
-                    + tune!(15360, 15063);
+                    .clamp(T.evaldiff_lo, T.evaldiff_hi)
+                    + T.evaldiff_offset;
                 self.histories.main.update(
                     us.flip(),
                     self.stack[s - 1].current_move,
-                    eval_diff_q8 * tune!(2816, 3008) / 65536,
+                    (i64::from(eval_diff_q8) * i64::from(T.evaldiff_main) / 65536) as i32,
                 );
                 if !tt_hit
                     && let Some(psq) = prev_sq
@@ -3014,14 +3331,21 @@ impl QSearch<'_> {
                             pos.pawn_key(),
                             pc,
                             psq,
-                            eval_diff_q8 * tune!(3328, 3501) / 65536,
+                            (i64::from(eval_diff_q8) * i64::from(T.evaldiff_pawn) / 65536) as i32,
                         );
                     }
                 }
             }
 
             // Razoring.
-            if all_node && eval < alpha - tune!(342, 324) * depth && !self.seek_mate {
+            let razor = if T.razor_v940 {
+                !pv_node
+                    && eval < alpha - T.razor_base - T.razor_depth2 * depth * depth
+                    && (T.razv_vmin == 0 || crate::tune::king_zone_pressure(pos) < T.razv_vmin)
+            } else {
+                all_node && eval < alpha - T.razor_depth * depth && !self.seek_mate
+            };
+            if razor {
                 self.pv_node = false;
                 self.read_tt = true;
                 return self.qsearch(pos, ply, alpha, beta);
@@ -3029,47 +3353,72 @@ impl QSearch<'_> {
 
             // Futility pruning. The depth limit matters for finding mates, so
             // it is lower in mate-seeking mode.
-            let futility_mult = (tune!(45, 51) + depth * tune!(4, 5)).min(tune!(85, 83))
-                - tune!(20, 21) * (!tt_hit) as i32;
+            let futility_mult = if T.futility_v940 {
+                T.futility_base - T.futility_tt_bonus * (!tt_hit) as i32
+            } else {
+                let (base, slope, max) = T.futility_v996_mult;
+                (base + depth * slope).min(max) - T.futility_tt_bonus * (!tt_hit) as i32
+            };
             let margin = futility_mult * depth
-                - (tune!(2789, 2463) * improving as i32
-                    + tune!(335, 312) * opponent_worsening as i32)
+                - (T.futility_improving * improving as i32
+                    + T.futility_opp_worsening * opponent_worsening as i32)
                     * futility_mult
                     / 1024
-                + correction_value.abs() / tune!(198435, 183437);
+                + correction_value.abs() / T.futility_corr_div;
             if !ttpv
-                && depth < if self.seek_mate { 6 } else { 19 }
+                && depth
+                    < if self.seek_mate {
+                        6
+                    } else {
+                        T.futility_depth_lt
+                    }
                 && eval >= beta
                 && eval - margin >= beta
                 && (tt_move.is_none() || tt_capture)
                 && !is_loss(beta)
                 && !is_win(eval)
             {
-                const BETA_WEIGHT: Value = tune!(661, 685);
-                return (BETA_WEIGHT * beta + (1024 - BETA_WEIGHT) * eval) / 1024;
+                return if T.futility_v940 {
+                    (2 * beta + eval) / 3
+                } else {
+                    let w = T.futility_beta_weight;
+                    (w * beta + (1024 - w) * eval) / 1024
+                };
             }
 
             // Null-move search with verification search. The reference's
             // `pos.non_pawn_material(us)` term is inside `#if STOCKFISH`, so it
             // is absent here; `ss->ply >= nmpMinPly` is what disables the pass
             // while a verification search is in flight.
+            let nmp_fail_high_bonus = if T.nmp_v996_extras {
+                50 * self.stack[s].prior_nmp_fail_high
+            } else {
+                0
+            };
             if cut_node
-                && static_eval + 50 * self.stack[s].prior_nmp_fail_high
-                    >= beta - tune!(13, 14) * depth - tune!(47, 49) * improving as i32
-                        + tune!(365, 339)
+                && static_eval + nmp_fail_high_bonus
+                    >= beta - T.nmp_depth_mult * depth - T.nmp_improving * improving as i32
+                        + T.nmp_offset
                 && !excluded_move.is_ok()
                 && ply >= self.nmp_min_ply
-                && beta >= tune!(-2000, -3386)
+                && if T.nmp_v996_extras {
+                    beta >= T.nmp_min_beta
+                } else {
+                    !is_loss(beta)
+                }
             {
                 // Odd threads reduce one ply less; a large margin over beta
                 // reduces more; mate-seeking mode halves the reduction.
                 // Rijin (`ENG_YP1`, YaneuraOu 10) caps the eval-margin term at half the ply.
-                let margin_term = if cfg!(feature = "rijin") {
-                    ((static_eval - beta) / 241).clamp(0, ply / 2)
-                } else {
-                    ((static_eval - beta) / 256).max(0)
-                };
-                let mut r = 7 + depth / 3 + margin_term - (self.thread_idx() & 1) as i32;
+                let mut r = T.nmp_r_base + depth / T.nmp_r_div;
+                if T.nmp_v996_extras {
+                    let margin_term = if cfg!(feature = "rijin") {
+                        ((static_eval - beta) / 241).clamp(0, ply / 2)
+                    } else {
+                        ((static_eval - beta) / 256).max(0)
+                    };
+                    r += margin_term - (self.thread_idx() & 1) as i32;
+                }
                 r -= self.seek_mate as i32 * r / 2;
                 self.stack[s].current_move = Move::null();
                 self.stack[s].capture_to_attacked = false;
@@ -3147,15 +3496,24 @@ impl QSearch<'_> {
             improving |= static_eval >= beta;
 
             // Internal iterative reduction.
-            if !self.stack[s].follow_pv && !all_node && depth >= 6 && tt_move.is_none() {
+            if !self.stack[s].follow_pv
+                && !all_node
+                && depth >= T.iir_min_depth
+                && tt_move.is_none()
+                && T.iir_prior_reduction_max
+                    .is_none_or(|max| prior_reduction <= max)
+            {
                 depth -= 1;
             }
 
             // ProbCut.
-            let prob_cut_beta = beta + tune!(241, 245) - tune!(64, 63) * improving as i32;
+            let prob_cut_beta = beta + T.probcut_margin - T.probcut_improving * improving as i32;
             if depth >= 3 && !is_decisive(beta) && !(is_valid(tt_value) && tt_value < prob_cut_beta)
             {
-                let prob_cut_depth = depth - if improving { 5 } else { 3 };
+                let prob_cut_depth = match T.probcut_depth_sub {
+                    Some(sub) => depth - sub,
+                    None => depth - if improving { 5 } else { 3 },
+                };
                 let mut mp = MovePicker::new_probcut(
                     pos,
                     tt_move,
@@ -3222,7 +3580,7 @@ impl QSearch<'_> {
         // ---- moves_loop: (in-check nodes resume here) ----
 
         // Small ProbCut.
-        let prob_cut_beta = beta + tune!(428, 399);
+        let prob_cut_beta = beta + T.small_probcut_margin;
         if bound_matches(tt_data.bound, true)
             && tt_data.depth >= depth - 4
             && tt_value >= prob_cut_beta
@@ -3282,15 +3640,20 @@ impl QSearch<'_> {
             let moved_piece = mv.moved_piece_after();
             let gives_check = pos.gives_check(mv);
             let mut new_depth = depth - 1;
-            let mut r = self.reduction(improving, depth, move_count);
+            let mut r = self.reduction(
+                improving,
+                depth,
+                move_count,
+                if pv_node { beta - alpha } else { 1 },
+            );
             if pv_node {
-                r -= tune!(512, 503);
+                r -= T.lmr_pv_sub;
             }
             // Read **live** here and at every in-loop site below: an earlier
             // move's singular re-entry can flip it, and the flip persists for the
             // rest of this node's move loop.
             if self.stack[s].tt_pv {
-                r += tune!(929, 1020);
+                r += T.lmr_ttpv_add;
             }
 
             // Step 14. Pruning at shallow depths, skipped at the root, where
@@ -3317,18 +3680,21 @@ impl QSearch<'_> {
                                 .get_empty_at(moved_piece, mv.to_sq(), attacked)
                         }
                     };
-                    if !gives_check && lmr_depth < 8 {
+                    if !gives_check && lmr_depth < T.capfut_lmrdepth_lt {
                         let futility_value = static_eval
-                            + tune!(234, 256)
-                            + tune!(247, 251) * lmr_depth
+                            + T.capfut_base
+                            + T.capfut_lmrdepth * lmr_depth
                             + victim.map_or(0, piece_value)
-                            + tune!(134, 137) * capt_hist / 1024;
+                            + T.capfut_capthist * capt_hist / 1024;
                         if futility_value <= alpha {
                             continue;
                         }
                     }
                     // A poor capture history can demand a positive SEE.
-                    let margin = tune!(177, 175) * depth + capt_hist * tune!(34, 35) / 1024;
+                    let mut margin = T.capsee_depth * depth + capt_hist * T.capsee_hist / 1024;
+                    if T.capsee_clamp {
+                        margin = margin.max(0);
+                    }
                     if alpha >= VALUE_DRAW && !pos.see_ge(mv, -margin) {
                         continue;
                     }
@@ -3346,16 +3712,17 @@ impl QSearch<'_> {
                         moved_piece,
                         mv.to_sq(),
                     );
-                    if history < tune!(-4136, -4245) * depth {
+                    if history < T.conthist_prune * depth {
                         continue;
                     }
-                    history += tune!(69, 71) * self.histories.main.get(us, mv) / 32;
-                    lmr_depth += history / lmr_divisor(depth);
+                    history += T.conthist_main * self.histories.main.get(us, mv) / 32;
+                    lmr_depth += history / T.lmrdepth_div.unwrap_or_else(|| lmr_divisor(depth));
                     let futility_value = static_eval
-                        + 119 * lmr_depth
-                        + tune!(90, 89) * (static_eval > alpha) as i32
-                        + tune!(164, 158);
-                    if !in_check && lmr_depth < 12 && futility_value <= alpha {
+                        + T.quietfut_base
+                        + T.quietfut_nobest * (!best_move.is_ok()) as i32
+                        + T.quietfut_lmr * lmr_depth
+                        + T.quietfut_alpha * (static_eval > alpha) as i32;
+                    if !in_check && lmr_depth < T.quietfut_lmrdepth_lt && futility_value <= alpha {
                         // Rijin (`ENG_YP1`) drops the `is_decisive(best_value)` test, which the
                         // surrounding conditions already rule out.
                         if best_value <= futility_value
@@ -3367,7 +3734,7 @@ impl QSearch<'_> {
                         continue;
                     }
                     lmr_depth = lmr_depth.max(0);
-                    if !pos.see_ge(mv, -23 * lmr_depth * lmr_depth) {
+                    if !pos.see_ge(mv, T.see_quiet * lmr_depth * lmr_depth) {
                         continue;
                     }
                 }
@@ -3392,9 +3759,9 @@ impl QSearch<'_> {
                 && !self.seek_mate
             {
                 let singular_beta = tt_value
-                    - (tune!(59, 64) + tune!(66, 70) * (self.stack[s].tt_pv && !pv_node) as i32)
+                    - (T.se_beta_base + T.se_beta_ttpv * (self.stack[s].tt_pv && !pv_node) as i32)
                         * depth
-                        / 63;
+                        / T.se_beta_div;
                 let singular_depth = new_depth / 2;
 
                 // Re-enter on the **same** node — no `do_move`, same ply, same
@@ -3417,21 +3784,21 @@ impl QSearch<'_> {
                 self.stack[s].excluded_move = Move::none();
 
                 if s_value < singular_beta {
-                    let corr_val_adj = correction_value.abs() / tune!(198368, 227918);
-                    let double_margin = -2 + tune!(204, 199) * pv_node as i32
-                        - 152 * (!tt_capture) as i32
+                    let corr_val_adj = correction_value.abs() / T.se_corr_div;
+                    let double_margin = T.se_double_base + T.se_double_pv * pv_node as i32
+                        - T.se_double_nottc * (!tt_capture) as i32
                         - corr_val_adj
-                        - tune!(1175, 1102) * self.histories.tt_move.get() / 114178
-                        - (ply > self.root_depth) as i32 * tune!(38, 41);
+                        - T.se_double_ttmh * self.histories.tt_move.get() / T.se_double_ttmh_div
+                        - (ply > self.root_depth) as i32 * T.se_double_ply;
                     // This reads `ss->ttPv` **live**, after the re-entry: the
                     // inner search failed low here, so it applied
                     // `ss->ttPv |= (ss-1)->ttPv`. The guard and `singular_beta`
                     // above ran before the re-entry and saw the original value.
-                    let triple_margin = tune!(70, 64) + tune!(279, 280) * pv_node as i32
-                        - tune!(188, 199) * (!tt_capture) as i32
-                        + tune!(81, 87) * self.stack[s].tt_pv as i32
+                    let triple_margin = T.se_triple_base + T.se_triple_pv * pv_node as i32
+                        - T.se_triple_nottc * (!tt_capture) as i32
+                        + T.se_triple_ttpv * self.stack[s].tt_pv as i32
                         - corr_val_adj
-                        - (ply > self.root_depth) as i32 * tune!(43, 40);
+                        - (ply > self.root_depth) as i32 * T.se_triple_ply;
 
                     extension = 1
                         + (s_value < singular_beta - double_margin) as i32
@@ -3444,14 +3811,14 @@ impl QSearch<'_> {
                 // Multi-cut pruning: if excluding the assumed fail-high ttMove
                 // still fails high over beta, this is not a singular node.
                 else if s_value >= beta && !is_decisive(s_value) {
-                    self.histories
-                        .tt_move
-                        .update(tune!(-421, -448) - tune!(110, 113) * depth);
+                    let (a, b, lo) = T.se_multicut_ttmh;
+                    self.histories.tt_move.update((a - b * depth).max(lo));
                     // The value the reduced search proved also corrects the
                     // static eval.
                     let se = self.stack[s].static_eval;
-                    if !in_check && s_value > se {
-                        let bonus = ((s_value - se) * tune!(664, 691) / 1024).clamp(-256, 256);
+                    if T.se_multicut_corr && !in_check && s_value > se {
+                        let bonus =
+                            ((s_value - se) * T.se_multicut_corr_scale / 1024).clamp(-256, 256);
                         update_correction_history(
                             &mut self.histories,
                             pos,
@@ -3463,15 +3830,22 @@ impl QSearch<'_> {
                     return s_value;
                 }
                 // Negative extension.
-                else if tt_value >= beta || cut_node {
+                else if tt_value >= beta {
                     extension = -3;
+                } else if cut_node {
+                    extension = if T.se_cutnode_minus2 { -2 } else { -3 };
                 }
             }
 
-            // Make the move. The root effort counts the move's own node.
-            let node_count = self.nodes;
+            // Make the move. The root effort counts the move's own node; 9.40
+            // reads the count after the move, so it does not.
             let acc_delta = MoveDelta::from_move(pos, mv);
             self.nodes += 1;
+            let node_count = if T.v996_root {
+                self.nodes - 1
+            } else {
+                self.nodes
+            };
             if cfg!(feature = "rijin") {
                 // `ss->captureToAttacked` (`ENG_YP2`): taken before the move is made.
                 self.stack[s].capture_to_attacked =
@@ -3497,38 +3871,48 @@ impl QSearch<'_> {
                 } else {
                     tt_value > alpha
                 };
-                r -= tune!(3023, 2701)
-                    + pv_node as i32 * tune!(1004, 993)
-                    + tt_above_alpha as i32 * tune!(885, 879)
+                r -= T.lmr_ttpv_base
+                    + pv_node as i32 * T.lmr_ttpv_pv
+                    + tt_above_alpha as i32 * T.lmr_ttpv_gt_alpha
                     + (tt_data.depth >= depth) as i32
-                        * (tune!(816, 820) + cut_node as i32 * tune!(940, 866));
+                        * (T.lmr_ttpv_ttdepth + cut_node as i32 * T.lmr_ttpv_ttdepth_cut);
             }
-            r += tune!(697, 724);
-            r -= move_count * tune!(65, 58);
-            r -= correction_value.abs() / tune!(26310, 27300);
+            r += T.lmr_base_offset;
+            r -= move_count * T.lmr_movecount;
+            r -= correction_value.abs() / T.lmr_corr_div;
             if cut_node {
-                r += tune!(4026, 3893) + tune!(933, 930) * tt_move.is_none() as i32;
+                r += T.lmr_cutnode + T.lmr_cutnode_nottmove * tt_move.is_none() as i32;
             }
             if tt_capture {
-                r += tune!(1079, 1157);
+                r += T.lmr_ttcapture;
             }
             if self.stack[s + 1].cutoff_cnt > 1 {
-                r += tune!(264, 280)
-                    + tune!(1095, 1165) * (self.stack[s + 1].cutoff_cnt > 2) as i32
-                    + tune!(1138, 1188) * all_node as i32;
+                r += T.lmr_cutoff_base
+                    + T.lmr_cutoff_gt2 * (self.stack[s + 1].cutoff_cnt > 2) as i32
+                    + T.lmr_cutoff_allnode * all_node as i32;
+                if T.lmr_ttmove_always && Some(mv) == tt_move {
+                    r -= T.lmr_ttmove;
+                }
             } else if Some(mv) == tt_move {
-                r -= tune!(2179, 2143);
+                r -= T.lmr_ttmove;
             }
-            let stat_score = self.move_stat_score(us, moved_piece, mv, s, capture, undo.captured());
+            let (stat_score, agree) =
+                self.move_stat_score(us, moved_piece, mv, s, capture, undo.captured());
             self.stack[s].stat_score = stat_score;
-            r -= stat_score * tune!(439, 451) / 4096;
+            r -= stat_score * T.stat_mult / 4096;
+            // p2shogi: a quiet move whose three history terms agree in sign is
+            // reduced by that score once more.
+            if T.hist_confidence != 0 && agree {
+                r -= stat_score * T.hist_confidence / 4096;
+            }
             // A quiet move that has a deficit against alpha to recover is
             // reduced less.
-            if !capture && !is_decisive(alpha) {
-                r += tune!(3, 4) * (alpha - eval).clamp(tune!(-64, -65), tune!(96, 97));
+            if T.lmr_alpha_mult != 0 && !capture && !is_decisive(alpha) {
+                let (lo, hi) = T.lmr_alpha_clamp;
+                r += T.lmr_alpha_mult * (alpha - eval).clamp(lo, hi);
             }
-            if all_node {
-                r += r * tune!(276, 281) / (256 * depth + 268);
+            if all_node && T.lmr_allnode_num != 0 {
+                r += r * T.lmr_allnode_num / (256 * depth + T.lmr_allnode_add);
             }
             // Mate-seeking mode reduces non-checking moves more and checking
             // moves less.
@@ -3541,7 +3925,11 @@ impl QSearch<'_> {
             // the root depth.
             let mut value: Value = best_value;
             if depth >= 2 && move_count > 1 {
-                let max_extension = if ply < 2 * self.root_depth { 2 } else { 0 };
+                let max_extension = if T.lmr_ext_v940 || ply < 2 * self.root_depth {
+                    2
+                } else {
+                    0
+                };
                 let d = (new_depth + (-r / 1024).min(max_extension)).max(1) + pv_node as i32;
                 self.stack[s].reduction = new_depth - d;
                 self.pv_node = false;
@@ -3559,8 +3947,8 @@ impl QSearch<'_> {
                 );
                 self.stack[s].reduction = 0;
                 if value > alpha {
-                    let do_deeper = d < new_depth && value > best_value + tune!(53, 55);
-                    let do_shallower = value < best_value + tune!(8, 9);
+                    let do_deeper = d < new_depth && value > best_value + T.lmr_deeper;
+                    let do_shallower = value < best_value + T.lmr_shallower;
                     new_depth += do_deeper as i32 - do_shallower as i32;
                     if new_depth > d {
                         value = -self.search(
@@ -3581,18 +3969,18 @@ impl QSearch<'_> {
                         s,
                         moved_piece,
                         mv.to_sq(),
-                        tune!(1334, 1394),
+                        T.post_lmr_conthist,
                     );
                 }
             }
             // Step 18. Full-depth search when LMR is skipped.
             else if !pv_node || move_count > 1 {
                 if tt_move.is_none() {
-                    r += tune!(1127, 1031);
+                    r += T.step18_nottmove;
                 }
                 let nd = new_depth
-                    - (r > tune!(5234, 5160)) as i32
-                    - (r > tune!(5487, 5439) && new_depth > 2) as i32;
+                    - (r > T.step18_th1) as i32
+                    - (r > T.step18_th2 && new_depth > 2) as i32;
                 self.pv_node = false;
                 self.read_tt = true;
                 value = -self.search(
@@ -3653,17 +4041,26 @@ impl QSearch<'_> {
                 let ms_init: i64 = -(VALUE_INFINITE as i64 * VALUE_INFINITE as i64);
                 let n = self.nodes - node_count;
                 rm.effort += n;
-                let (w, w_mss) = root_score_weights(n, rm.effort);
+                let (w, w_mss) = if T.v996_root {
+                    root_score_weights(n, rm.effort)
+                } else {
+                    // 9.40: plain halving.
+                    (16, 16)
+                };
                 rm.average_score = if rm.average_score == -VALUE_INFINITE {
                     value
-                } else {
+                } else if T.v996_root {
                     root_score_ema(value as i64, rm.average_score as i64, w)
+                } else {
+                    (value + rm.average_score) / 2
                 };
                 let value_sq = value as i64 * (value as i64).abs();
                 rm.mean_squared_score = if rm.mean_squared_score == ms_init {
                     value_sq
-                } else {
+                } else if T.v996_root {
                     root_score_ema(value_sq, rm.mean_squared_score, w_mss) as i64
+                } else {
+                    (value_sq + rm.mean_squared_score) / 2
                 };
 
                 if move_count == 1 || value > alpha {
@@ -3718,8 +4115,8 @@ impl QSearch<'_> {
                         self.stack[s].cutoff_cnt += ((extension < 2) || pv_node) as i32;
                         break;
                     }
-                    if depth > 3 && depth < 12 && !is_decisive(value) {
-                        depth -= 3;
+                    if depth > T.alpha_depth_lo && depth < T.alpha_depth_hi && !is_decisive(value) {
+                        depth -= T.alpha_depth_sub;
                     }
                     alpha = value;
                 }
@@ -3771,31 +4168,33 @@ impl QSearch<'_> {
                 stats_depth,
                 tt_move.unwrap_or(Move::none()),
                 prior_capture,
+                pv_node,
                 threats,
             );
             if !pv_node {
                 self.histories
                     .tt_move
                     .update(if Some(best_move) == tt_move {
-                        tune!(918, 889)
+                        T.ttmh_bonus
                     } else {
-                        tune!(-747, -809)
+                        T.ttmh_malus
                     });
             }
         } else if !prior_capture && let Some(psq) = prev_sq {
-            let mut bonus_scale = tune!(-241, -247);
-            bonus_scale -= self.stack[s - 1].stat_score / tune!(98, 102);
-            bonus_scale += (tune!(59, 62) * depth).min(tune!(420, 399));
-            bonus_scale += tune!(186, 184) * (self.stack[s - 1].move_count > 9) as i32;
+            let mut bonus_scale = T.fl_base;
+            bonus_scale -= self.stack[s - 1].stat_score / T.fl_stat_div;
+            bonus_scale += (T.fl_depth * depth).min(T.fl_depth_max);
             bonus_scale +=
-                tune!(142, 137) * (!in_check && best_value <= static_eval - tune!(106, 105)) as i32;
-            bonus_scale += tune!(159, 157)
+                T.fl_movecount * (self.stack[s - 1].move_count > T.fl_movecount_th) as i32;
+            bonus_scale +=
+                T.fl_eval * (!in_check && best_value <= static_eval - T.fl_eval_margin) as i32;
+            bonus_scale += T.fl_preveval
                 * (!self.stack[s - 1].in_check
-                    && best_value <= -self.stack[s - 1].static_eval - tune!(68, 83))
+                    && best_value <= -self.stack[s - 1].static_eval - T.fl_preveval_margin)
                     as i32;
             bonus_scale = bonus_scale.max(0);
-            let scaled_bonus =
-                (tune!(150, 142) * depth - tune!(85, 84)).min(tune!(1337, 1249)) * bonus_scale;
+            let (fm, fo, fx) = T.fl_scaled;
+            let scaled_bonus = (fm * depth - fo).min(fx) * bonus_scale;
             if let Some(pc) = pos.board().get(psq) {
                 update_continuation_histories(
                     &mut self.histories,
@@ -3803,12 +4202,12 @@ impl QSearch<'_> {
                     s - 1,
                     pc,
                     psq,
-                    scaled_bonus * tune!(263, 262) / 16384,
+                    scaled_bonus * T.fl_cont / 16384,
                 );
                 self.histories.main.update(
                     us.flip(),
                     self.stack[s - 1].current_move,
-                    scaled_bonus * tune!(215, 225) / 32768,
+                    scaled_bonus * T.fl_main / 32768,
                 );
                 let not_pawn = pc.kind != PieceKind::Pawn || pc.promoted;
                 if not_pawn && !self.stack[s - 1].current_move.is_promote() {
@@ -3816,7 +4215,7 @@ impl QSearch<'_> {
                         pos.pawn_key(),
                         pc,
                         psq,
-                        scaled_bonus * tune!(324, 326) / 8192,
+                        scaled_bonus * T.fl_pawn / 8192,
                     );
                 }
             }
@@ -3828,7 +4227,7 @@ impl QSearch<'_> {
             let attacked = self.stack[s - 1].capture_to_attacked;
             self.histories
                 .capture
-                .update_at(pc, psq, attacked, cap, tune!(892, 860));
+                .update_at(pc, psq, attacked, cap, T.fl_capture);
         }
 
         if best_value <= alpha {
@@ -3867,14 +4266,18 @@ impl QSearch<'_> {
         if !(in_check || (best_move.is_ok() && Self::is_capture(pos, best_move)))
             && (best_value > static_eval) == best_move.is_ok()
         {
-            let sign = if best_move.is_ok() { tune!(12, 11) } else { 18 };
+            let sign = if best_move.is_ok() {
+                T.corr_end_best
+            } else {
+                T.corr_end_nobest
+            };
             let bonus = ((best_value - static_eval) * depth * sign / 128).clamp(-256, 256);
             update_correction_history(
                 &mut self.histories,
                 pos,
                 &self.stack[..],
                 s,
-                tune!(1061, 1110) * bonus / 1024,
+                T.corr_end_scale * bonus / 1024,
             );
         }
 
@@ -3886,7 +4289,7 @@ impl QSearch<'_> {
 // as trained `nn.bin` files, so there is nothing for these tests to evaluate with.
 // The hand-crafted shapes have no network to build at all, and the evaluation
 // they would give these tests is not zero.
-#[cfg(all(test, not(any(feature = "sym", feature = "hce"))))]
+#[cfg(all(test, not(any(feature = "sym", feature = "hce", feature = "p2nnue"))))]
 mod tests {
     use super::*;
     use attic_eval::{NetHeader, NnueNetwork, NnueNetworkBuilder};
@@ -4935,10 +5338,10 @@ mod tests {
         // reduction(i, d, mn) = rs + (!i)*rs*197/512 + 948, rs = red[d]*red[mn];
         // the window width plays no part.
         let rs = q.reductions[8] * q.reductions[4];
-        assert_eq!(q.reduction(true, 8, 4), rs + 948);
-        assert_eq!(q.reduction(false, 8, 4), rs + rs * 197 / 512 + 948);
+        assert_eq!(q.reduction(true, 8, 4, 1), rs + 948);
+        assert_eq!(q.reduction(false, 8, 4, 1), rs + rs * 197 / 512 + 948);
         let rs2 = q.reductions[10] * q.reductions[2];
-        assert_eq!(q.reduction(false, 10, 2), rs2 + rs2 * 197 / 512 + 948);
+        assert_eq!(q.reduction(false, 10, 2, 1), rs2 + rs2 * 197 / 512 + 948);
     }
 
     #[cfg_attr(
@@ -5016,7 +5419,7 @@ mod tests {
         let bp = Piece::new(PieceKind::Pawn, Color::Black);
         let quiet = Move::make(Square::new(4, 4).unwrap(), Square::new(4, 3).unwrap(), bp);
         assert_eq!(
-            q.move_stat_score(Color::Black, bp, quiet, s, false, None),
+            q.move_stat_score(Color::Black, bp, quiet, s, false, None).0,
             (2252 * -5 + 1126 * -586 + 1093 * -586) / 1024,
         );
 
@@ -5025,7 +5428,8 @@ mod tests {
         let rook = Piece::new(PieceKind::Rook, Color::Black);
         let cap = Move::make(Square::new(4, 4).unwrap(), Square::new(4, 3).unwrap(), rook);
         assert_eq!(
-            q.move_stat_score(Color::Black, rook, cap, s, true, Some(wp)),
+            q.move_stat_score(Color::Black, rook, cap, s, true, Some(wp))
+                .0,
             873 * 90 / 128 - 742,
         );
     }

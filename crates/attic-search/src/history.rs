@@ -436,9 +436,9 @@ impl CorrChannel {
 
 /// Reference `clear()` init values of the shared tables: correction entries
 /// `-5`, pawn entries `-1338`, continuation entries `-586`.
-const CORRECTION_INIT: i16 = tune!(-5, -6);
-const PAWN_INIT: i16 = tune!(-1338, -1281);
-const CONTINUATION_INIT: i16 = tune!(-586, -570);
+const CORRECTION_INIT: i16 = crate::tune::T.init_corr;
+const PAWN_INIT: i16 = crate::tune::T.init_pawn;
+const CONTINUATION_INIT: i16 = crate::tune::T.init_cont;
 
 /// [`apply_gravity`] on an atomic entry: a plain relaxed load-modify-store
 /// rather than a CAS loop, because the reference leaves its read-modify-write
@@ -913,6 +913,7 @@ mod shared_tests {
     fn to() -> Square {
         Square::new(4, 3).unwrap()
     }
+    #[cfg_attr(feature = "p2nnue", allow(dead_code))]
     const CHANNELS: [CorrChannel; 4] = [
         CorrChannel::Pawn,
         CorrChannel::Minor,
@@ -953,6 +954,7 @@ mod shared_tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn init_values() {
         let sh = SharedHistories::new(1);
         assert_eq!(sh.pawn_get(0, bp(), to()), -1338);

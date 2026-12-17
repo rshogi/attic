@@ -16,17 +16,19 @@ use crate::history::{
     ButterflyHistory, CapturePieceToHistory, ContinuationCorrectionHistory, ContinuationHistory,
     CorrChannel, LOW_PLY_HISTORY_SIZE, LowPlyHistory, SharedHistories, TtMoveHistory,
 };
+use crate::tune::T;
 
 /// Reference `clear()` init constants.
-const MAIN_HISTORY_INIT: i16 = tune!(-5, 3);
-const CAPTURE_HISTORY_INIT: i16 = tune!(-742, -789);
-const CONTINUATION_CORRECTION_INIT: i16 = tune!(5, 4);
+const MAIN_HISTORY_INIT: i16 = T.init_main;
+const CAPTURE_HISTORY_INIT: i16 = T.init_capture;
+const CONTINUATION_CORRECTION_INIT: i16 = T.init_contcorr;
 /// The pawn-history and continuation-history inits are applied by
 /// [`SharedHistories::new`] instead.
 #[cfg(test)]
-const PAWN_HISTORY_INIT: i16 = tune!(-1338, -1281);
+#[cfg_attr(feature = "p2nnue", allow(dead_code))]
+const PAWN_HISTORY_INIT: i16 = T.init_pawn;
 #[cfg(test)]
-const CONTINUATION_INIT: i16 = tune!(-586, -570);
+const CONTINUATION_INIT: i16 = T.init_cont;
 
 /// Capacity of a searched-move list (`SEARCHEDLIST_CAPACITY`).
 pub const SEARCHED_LIST_CAPACITY: usize = 32;
@@ -225,11 +227,8 @@ impl Default for SearchStackCell {
 }
 
 /// Plies-and-weights for [`update_continuation_histories`]:
-/// `{1:520, 2:390, 3:145, 4:251, 6:209}`. Ply 5 is not updated.
-const CONTHIST_BONUSES: [(usize, i32); 5] = tune!(
-    [(1, 520), (2, 390), (3, 145), (4, 251), (6, 209)],
-    [(1, 519), (2, 394), (3, 149), (4, 255), (6, 211)],
-);
+/// `{1:520, 2:390, 3:145, 4:251, 6:209}` in YaneuraOu 9.96 (tuned in Rijin). Ply 5 is not updated.
+const CONTHIST_BONUSES: [(usize, i32); 5] = T.conthist_v996;
 
 /// Continuation-history consistency multipliers (`CMHCMultipliers`), indexed by
 /// how many of the planes updated so far, the current one included, held a
@@ -263,6 +262,21 @@ pub fn update_continuation_histories(
     bonus: i32,
 ) {
     let in_check = stack[ss].in_check;
+    // p2shogi (9.40): one linear weight per ply, six plies.
+    if let Some(weights) = T.conthist_v940 {
+        for (k, weight) in weights.into_iter().enumerate() {
+            let i = k + 1;
+            if in_check && i > 2 {
+                break;
+            }
+            let prev = &stack[ss - i];
+            if prev.current_move.is_ok() {
+                let value = bonus * weight / 1024 + T.conthist_near * (i < 2) as i32;
+                hist.continuation().update_at(prev.cont_hist, pc, to, value);
+            }
+        }
+        return;
+    }
     let mut positive_count = 0;
     for (i, weight) in CONTHIST_BONUSES {
         // Only update the first 2 continuation histories if we are in check.
@@ -275,7 +289,7 @@ pub fn update_continuation_histories(
                 positive_count += 1;
             }
             let multiplier = CMHC_MULTIPLIERS[positive_count];
-            let value = bonus * weight * multiplier / 65536 + tune!(73, 75) * (i < 2) as i32;
+            let value = bonus * weight * multiplier / 65536 + T.conthist_near * (i < 2) as i32;
             hist.continuation().update_at(prev.cont_hist, pc, to, value);
         }
     }
@@ -297,7 +311,7 @@ pub fn update_quiet_histories(
     let ply = stack[ss].ply;
     if (ply as usize) < LOW_PLY_HISTORY_SIZE {
         hist.low_ply
-            .update(ply as usize, m, bonus * tune!(712, 702) / 1024);
+            .update(ply as usize, m, bonus * T.quiet_lowply / 1024);
     }
 
     // `pos.moved_piece(move)` is `moved_piece_after` in this engine.
@@ -308,18 +322,13 @@ pub fn update_quiet_histories(
         ss,
         moved,
         m.to_sq(),
-        bonus * tune!(750, 737) / 1024,
+        bonus * T.quiet_cont / 1024,
     );
 
     // Asymmetric pawn-history bump: 1104/1024 of a bonus above -4, 459/1024 of
     // anything lower.
-    let pawn_bonus = bonus
-        * (if bonus > -4 {
-            tune!(1104, 1052)
-        } else {
-            tune!(459, 502)
-        })
-        / 1024;
+    let (th, pos_mult, neg_mult) = T.quiet_pawn;
+    let pawn_bonus = bonus * (if bonus > th { pos_mult } else { neg_mult }) / 1024;
     hist.shared
         .pawn_update(pos.pawn_key(), moved, m.to_sq(), pawn_bonus);
 }
@@ -350,28 +359,47 @@ pub fn update_all_stats(
     depth: i32,
     tt_move: Move,
     prior_capture: bool,
+    pv_node: bool,
     threats: attic_state::Bitboard,
 ) {
     let moved_piece = best_move.moved_piece_after();
 
-    let mut bonus = (tune!(133, 140) * depth - tune!(81, 86)).min(tune!(1487, 1479))
-        + tune!(364, 376) * (best_move == tt_move) as i32
-        + stack[ss - 1].stat_score / 28;
-    let malus = (tune!(968, 994) * depth - tune!(235, 241)).min(tune!(2244, 2166));
+    let (bm, bo, bx) = T.stat_bonus;
+    let (mm, mo, mx) = T.stat_malus;
+    let mut bonus = (bm * depth + bo).min(bx)
+        + T.stat_bonus_tt * (best_move == tt_move) as i32
+        + stack[ss - 1].stat_score / T.stat_bonus_prev_div;
+    let malus = (mm * depth + mo).min(mx);
 
-    // The reference multiplies in `u64`: a negative bonus wraps, so the
-    // quotient rounds toward minus infinity, and the cast back keeps the low
-    // 32 bits.
     let searched = (quiets_searched.len() + captures_searched.len()) as u64;
-    bonus += ((bonus as u64).wrapping_mul(searched) / 256) as i32;
+    match T.searched_bonus_num {
+        // The reference multiplies in `u64`: a negative bonus wraps, so the
+        // quotient rounds toward minus infinity, and the cast back keeps the low
+        // 32 bits.
+        None => bonus += ((bonus as u64).wrapping_mul(searched) / 256) as i32,
+        // p2shogi: in `i64`, at non-PV nodes only.
+        Some(num) => {
+            if !pv_node {
+                bonus +=
+                    (i64::from(bonus) * searched as i64 * i64::from(num) / (256 * 1024)) as i32;
+            }
+        }
+    }
 
     if !is_capture(pos, best_move) {
-        update_quiet_histories(hist, pos, stack, ss, best_move, bonus * 899 / 1024);
+        update_quiet_histories(
+            hist,
+            pos,
+            stack,
+            ss,
+            best_move,
+            bonus * T.best_quiet_scale / 1024,
+        );
 
         // Decrease stats for all non-best quiet moves.
-        let mut actual_malus = malus * 1159 / 1024;
+        let mut actual_malus = malus * T.quiet_malus_init / 1024;
         for &mv in quiets_searched {
-            actual_malus = actual_malus * 921 / 1024;
+            actual_malus = actual_malus * T.quiet_malus_decay / 1024;
             update_quiet_histories(hist, pos, stack, ss, mv, -actual_malus);
         }
     } else if let Some(captured) = pos.board().get(best_move.to_sq()) {
@@ -383,7 +411,7 @@ pub fn update_all_stats(
             best_move.to_sq(),
             threats.test(best_move.to_sq()),
             captured,
-            bonus * 1427 / 1024,
+            bonus * T.best_capture_scale / 1024,
         );
     }
 
@@ -400,7 +428,7 @@ pub fn update_all_stats(
             ss - 1,
             prev_piece,
             prev_sq,
-            -malus * 713 / 1024,
+            -malus * T.prev_conthist_malus / 1024,
         );
     }
 
@@ -413,7 +441,7 @@ pub fn update_all_stats(
                 mv.to_sq(),
                 threats.test(mv.to_sq()),
                 captured,
-                -malus * 1489 / 1024,
+                -malus * T.capture_malus / 1024,
             );
         }
     }
@@ -436,19 +464,19 @@ pub fn update_correction_history(
         pos.minor_piece_key(),
         us,
         CorrChannel::Minor,
-        bonus * 150 / 128,
+        bonus * T.corr_upd_minor / 128,
     );
     hist.shared.correction_update(
         pos.non_pawn_key(Color::White),
         us,
         CorrChannel::NonPawnWhite,
-        bonus * tune!(186, 175) / 128,
+        bonus * T.corr_upd_nonpawn / 128,
     );
     hist.shared.correction_update(
         pos.non_pawn_key(Color::Black),
         us,
         CorrChannel::NonPawnBlack,
-        bonus * tune!(186, 175) / 128,
+        bonus * T.corr_upd_nonpawn / 128,
     );
 
     let m = stack[ss - 1].current_move;
@@ -459,20 +487,22 @@ pub fn update_correction_history(
                 stack[ss - 2].cont_corr,
                 pc,
                 to,
-                bonus * tune!(130, 139) / 128,
+                bonus * T.corr_upd_c2 / 128,
             );
             hist.continuation_correction.update_at(
                 stack[ss - 4].cont_corr,
                 pc,
                 to,
-                bonus * tune!(70, 76) / 128,
+                bonus * T.corr_upd_c4 / 128,
             );
-            hist.continuation_correction.update_at(
-                stack[ss - 6].cont_corr,
-                pc,
-                to,
-                bonus * 35 / 128,
-            );
+            if T.corr_upd_c6 != 0 {
+                hist.continuation_correction.update_at(
+                    stack[ss - 6].cont_corr,
+                    pc,
+                    to,
+                    bonus * T.corr_upd_c6 / 128,
+                );
+            }
         }
     }
 }
@@ -575,6 +605,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn worker_histories_new_applies_reference_init_values() {
         // The tables live on the shared huge-page allocator; this pins that the
         // `clear()`-init values a fresh bundle exposes are byte-for-byte the
@@ -759,6 +790,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn continuation_histories_writes_expected_cells() {
         // A stack where (ss-1)..(ss-6) all have distinct ok currentMoves and
         // distinct continuation planes, current cell NOT in check. Verify each
@@ -811,6 +843,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn continuation_histories_multiplier_counts_positive_entries() {
         // Planes 1 and 3 start positive. The multiplier index counts the
         // positive entries met so far, the current one included: 1 at planes 1
@@ -920,6 +953,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn quiet_histories_hand_computed() {
         let mut hist = WorkerHistories::new();
         let pos = simple_pos();
@@ -975,6 +1009,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn quiet_histories_negative_bonus_uses_459_pawn_scale() {
         let mut hist = WorkerHistories::new();
         let pos = simple_pos();
@@ -996,6 +1031,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn quiet_histories_small_malus_keeps_the_1104_pawn_scale() {
         // The 459 scale starts at -4; -3 still takes 1104.
         let pos = simple_pos();
@@ -1026,6 +1062,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn all_stats_capture_best_updates_capture_history() {
         // Black rook on 5e captures a white pawn on 5d. bestMove is a capture,
         // so the capture branch runs: captureHistory[rook][5d][pawn] gets the
@@ -1059,6 +1096,7 @@ mod tests {
             depth,
             Move::none(),
             false,
+            false,
             attic_state::Bitboard::EMPTY,
         );
 
@@ -1074,6 +1112,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn all_stats_quiet_best_bumps_best_and_decays_others() {
         // bestMove is a quiet pawn push; one other quiet was searched. The best
         // gets +bonus*899/1024; the other gets the decayed negated malus. The
@@ -1116,6 +1155,7 @@ mod tests {
                 depth,
                 tt_move,
                 false,
+                false,
                 attic_state::Bitboard::EMPTY,
             );
 
@@ -1141,6 +1181,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn all_stats_non_best_capture_gets_malus() {
         // A non-best capture in capturesSearched gets captureHistory
         // -malus*1489/1024. Best is a quiet so the quiet branch runs for it.
@@ -1177,6 +1218,7 @@ mod tests {
             depth,
             Move::none(),
             false,
+            false,
             attic_state::Bitboard::EMPTY,
         );
 
@@ -1192,6 +1234,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn all_stats_refutation_penalty_hits_prev_ply_continuation() {
         // prevSq real, (ss-1).moveCount == 1 + ttHit, !priorCapture ⇒ the
         // previous ply's continuation plane is penalised at [piece_on(prevSq)]
@@ -1237,6 +1280,7 @@ mod tests {
             depth,
             Move::none(),
             false,
+            false,
             attic_state::Bitboard::EMPTY,
         );
 
@@ -1255,6 +1299,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn correction_history_hand_computed() {
         // A position with a black pawn already on 5d, so that (ss-1)'s move
         // landing there has `piece_on(to) == Some` (the continuation-correction

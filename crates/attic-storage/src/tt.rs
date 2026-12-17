@@ -86,8 +86,13 @@ const PV_MASK: u8 = 1 << PV_SHIFT;
 /// Number of entries per cluster.
 const CLUSTER_SIZE: usize = 3;
 
-/// Width of an in-cluster tag: the low bits of the position key.
+/// Width of an in-cluster tag: the low bits of the position key. The `tt-v940`
+/// layout (YaneuraOu 9.40, which p2shogi v9 is built on) keeps a 16-bit tag in
+/// each entry; the clusters, the index and the replacement are otherwise the same.
+#[cfg(not(feature = "tt-v940"))]
 const KEY_BITS: u32 = 21;
+#[cfg(feature = "tt-v940")]
+const KEY_BITS: u32 = 16;
 const KEY_MASK: u64 = (1 << KEY_BITS) - 1;
 
 /// Bound type of a stored value. The discriminants matter:
@@ -296,7 +301,8 @@ impl Cluster {
             );
             entry.value16.store(v as i16, REL);
             entry.eval16.store(ev as i16, REL);
-        } else if old_depth8 as Depth + DEPTH_NONE >= 5
+        } else if !cfg!(feature = "tt-v940")
+            && old_depth8 as Depth + DEPTH_NONE >= 5
             && Bound::from_u8((old_gen_bound8 & BOUND_MASK) >> BOUND_SHIFT) != Bound::Exact
         {
             // Secondary aging: a kept, deep, non-exact entry holding a decisive

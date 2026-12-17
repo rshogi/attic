@@ -65,6 +65,11 @@ usiok\n";
             attic_search::FV_SCALE_DEFAULT
         ),
     );
+    // p2shogi v9 declares its own book off and adds its own options (see
+    // `p2_declarations`); the golden is the YaneuraOu list.
+    if cfg!(feature = "p2nnue") {
+        return;
+    }
     // Rijin's build ships its release defaults: every logical core, resign at 3000, and its
     // own options last.
     let expected = if cfg!(feature = "rijin") {

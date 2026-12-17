@@ -14,7 +14,7 @@ mod aligned;
 // this module to hand them. Manaka's own token space is numbered in a space
 // that is not BonaPiece's either, and takes `tokens` in its place: the two
 // modules offer the search the same names.
-#[cfg(not(any(feature = "hce", feature = "sym_token")))]
+#[cfg(not(any(feature = "hce", feature = "sym_token", feature = "p2nnue")))]
 mod features;
 mod scale;
 #[cfg(feature = "sym_token")]
@@ -32,17 +32,17 @@ pub mod threat;
 #[cfg(feature = "sfnn_txd")]
 pub mod threat_txd;
 
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 mod finny;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 mod loader;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 mod network;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 pub mod progress;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 mod simd;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 mod transformer;
 
 #[cfg(feature = "sym")]
@@ -50,6 +50,9 @@ pub mod manaka;
 
 #[cfg(feature = "hce")]
 pub mod hce;
+
+#[cfg(feature = "p2nnue")]
+pub mod p2nnue;
 
 // Under a Manaka shape these are what the search binds to. The names are
 // NNUE's because the search is written against them and the two evaluators
@@ -70,13 +73,20 @@ pub use hce::{
     evaluate_with, load_network, load_network_with_warnings,
 };
 
+// p2shogi v9's evaluation, behind the same names again.
+#[cfg(feature = "p2nnue")]
+pub use p2nnue::{
+    Accumulator, FinnyCache, MoveDelta, P2Network as NnueNetwork, PerspectiveDelta, evaluate,
+    evaluate_with, load_network, load_network_with_warnings,
+};
+
 #[cfg(all(feature = "clip_stats", not(feature = "sym")))]
 compile_error!(
     "`clip_stats` counts the head of a SYNN shape (`synn_*`); this shape has no counters"
 );
 
 pub use aligned::Aligned64;
-#[cfg(not(any(feature = "hce", feature = "sym_token")))]
+#[cfg(not(any(feature = "hce", feature = "sym_token", feature = "p2nnue")))]
 pub use features::{
     FeatureIndex, MAX_ACTIVE_FEATURES, active_features, active_features_both, requires_full_refresh,
 };
@@ -96,25 +106,25 @@ pub use types::{NUM_FEATURES, NnueError};
 #[cfg(feature = "sfnn")]
 pub use features::FEATURE_DIMENSION;
 
-#[cfg(not(any(feature = "hce", feature = "sym_token")))]
+#[cfg(not(any(feature = "hce", feature = "sym_token", feature = "p2nnue")))]
 pub use features::{MoveDelta, PerspectiveDelta};
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 pub use finny::FinnyCache;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 pub use loader::{load_network, load_network_with_dims, load_network_with_warnings};
 #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
 pub use network::SCORE_LIMIT;
 #[cfg(feature = "sfnn_txd")]
 pub use network::evaluate_with_txd_rows;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 pub use network::{evaluate, evaluate_with, layer_stack_index};
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 pub use simd::{Backend, active_backend};
 #[cfg(feature = "sym_token")]
 pub use tokens::{MoveDelta, PerspectiveDelta};
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 pub use transformer::{Accumulator, FT_OUTPUT_DIMS};
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
 pub use types::{
     FC_0_INPUT_DIMS, FC_0_OUTPUT_DIMS, FC_0_PADDED_INPUT_DIMS, FC_1_INPUT_DIMS, FC_1_OUTPUT_DIMS,
     FC_1_PADDED_INPUT_DIMS, FC_2_INPUT_DIMS, FC_2_OUTPUT_DIMS, FC_2_PADDED_INPUT_DIMS, HIDDEN_SIZE,

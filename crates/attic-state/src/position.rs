@@ -65,12 +65,21 @@ pub enum RepetitionRule {
     /// The build without it: `do_move` precomputes the repetition and stores it
     /// in the state, and a repetition is reported only when the gate allows it.
     Precomputed,
+    /// [`Self::Precomputed`], except that a repetition with unequal hands is
+    /// reported even when its earlier occurrence lies at or before the search
+    /// root: [`RepetitionState::Superior`] always, [`RepetitionState::Inferior`]
+    /// from ply 2. p2shogi's `P2InferiorRepHistory`, on in the build it ships.
+    PrecomputedAcrossRoot,
 }
 
 impl RepetitionRule {
     /// What a new [`Position`] uses: [`Self::QuickDraw`] when this crate is
     /// built with its `quick-draw` feature, [`Self::Precomputed`] when not.
-    pub const DEFAULT: RepetitionRule = if cfg!(feature = "quick-draw") {
+    /// The p2shogi build overrides both with [`Self::PrecomputedAcrossRoot`]: it
+    /// is built without quick draw and plays with `P2InferiorRepHistory` on.
+    pub const DEFAULT: RepetitionRule = if cfg!(feature = "p2-repetition") {
+        RepetitionRule::PrecomputedAcrossRoot
+    } else if cfg!(feature = "quick-draw") {
         RepetitionRule::QuickDraw
     } else {
         RepetitionRule::Precomputed
@@ -622,7 +631,7 @@ impl Position {
 
         // The quick-draw rule skips this precompute and walks the chain at
         // query time instead.
-        if self.repetition_rule == RepetitionRule::Precomputed {
+        if self.repetition_rule != RepetitionRule::QuickDraw {
             self.store_current_repetition();
         }
 
@@ -1004,6 +1013,17 @@ impl Position {
         match self.repetition_rule {
             RepetitionRule::QuickDraw => self.is_repetition_quick_draw(),
             RepetitionRule::Precomputed => self.is_repetition_precomputed(ply),
+            RepetitionRule::PrecomputedAcrossRoot => match self.history.last() {
+                Some(s)
+                    if s.repetition != 0
+                        && (s.repetition < ply as i32
+                            || s.repetition_type == RepetitionState::Superior
+                            || (s.repetition_type == RepetitionState::Inferior && ply >= 2)) =>
+                {
+                    s.repetition_type
+                }
+                _ => RepetitionState::None,
+            },
         }
     }
 
@@ -1870,6 +1890,7 @@ mod tests {
     /// A `StateInfo` whose `board_key` is computed the way the incremental path
     /// would, so hand-assembled histories agree with `Position::board_key`.
     /// `assemble` fills in the repetition fields this leaves zeroed.
+    #[cfg_attr(feature = "p2-repetition", allow(dead_code))]
     fn make_state(
         board: Board,
         hands: [Hand; Color::COUNT],
@@ -2112,6 +2133,7 @@ mod tests {
     /// hands" case `is_repetition` must classify.
     /// The board every superior/inferior fixture state shares, so that they
     /// differ only in their hands.
+    #[cfg_attr(feature = "p2-repetition", allow(dead_code))]
     fn superiority_board() -> Board {
         let mut board = Board::empty();
         board.set(
@@ -2126,6 +2148,7 @@ mod tests {
     }
 
     /// A [`superiority_board`] state plus the given hand-pawn counts.
+    #[cfg_attr(feature = "p2-repetition", allow(dead_code))]
     fn superiority_state(black_pawns: u8, white_pawns: u8) -> StateInfo {
         let board = superiority_board();
         let mut hands = [Hand::empty(), Hand::empty()];
@@ -2144,6 +2167,7 @@ mod tests {
     ///
     /// Each state's `plies_from_null` is its timeline distance from the root, so
     /// the look-back reaches the whole assembled chain.
+    #[cfg_attr(feature = "p2-repetition", allow(dead_code))]
     fn assemble(board: Board, states: &[StateInfo], root: StateInfo) -> Position {
         let last = states.last().expect("non-empty history").clone();
         let mut p = Position::empty();
@@ -2162,6 +2186,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "p2-repetition"))]
     fn is_repetition_superior_when_side_to_move_gained_a_hand_pawn() {
         // Black holds one more hand pawn than at the earlier occurrence, four
         // plies back at the root.
@@ -2177,6 +2202,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "p2-repetition"))]
     fn is_repetition_inferior_when_side_to_move_lost_a_hand_pawn() {
         // The mirror: Black now holds fewer.
         let root = superiority_state(1, 0);
@@ -2192,6 +2218,7 @@ mod tests {
 
     /// Both kings walk a triangle, returning to the root only after six plies,
     /// so the nearest prior occurrence is the root itself.
+    #[cfg_attr(feature = "p2-repetition", allow(dead_code))]
     fn six_ply_triangle_cycle() -> Position {
         let mut p = Position::empty();
         let bk = Piece::new(PieceKind::King, Color::Black);
@@ -2234,6 +2261,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "p2-repetition"))]
     fn a_new_position_uses_the_rule_the_build_defaults_to() {
         assert_eq!(
             RepetitionRule::DEFAULT,
@@ -2360,6 +2388,7 @@ mod tests {
 
     #[cfg(feature = "quick-draw")]
     #[test]
+    #[cfg(not(feature = "p2-repetition"))]
     fn is_repetition_ignores_search_ply_under_quick_draw() {
         // With no ply gate at all, the recurrence is a draw at every search
         // ply, ply 0 included, where the whole cycle lies before the root.
@@ -2435,6 +2464,7 @@ mod tests {
 
     #[cfg(feature = "quick-draw")]
     #[test]
+    #[cfg(not(feature = "p2-repetition"))]
     fn is_repetition_two_fold_adjudicates_immediately_under_quick_draw() {
         // The second occurrence already adjudicates here, including at the plies
         // the non-QUICK_DRAW gate suppresses.
@@ -2454,6 +2484,7 @@ mod tests {
 
     #[cfg(feature = "quick-draw")]
     #[test]
+    #[cfg(not(feature = "p2-repetition"))]
     fn is_repetition_inferior_reaches_back_to_the_root_under_quick_draw() {
         // A four-ply line ending on the root board with the side to move's hand
         // strictly poorer: suppressed by the non-QUICK_DRAW gate at ply 4,

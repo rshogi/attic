@@ -66,16 +66,17 @@ use attic_state::board::{PATTERN_COUNT, pat};
 use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Position, piece_value};
 
 use crate::history::{LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_TO_LEN, move16_index, piece_to_index};
+use crate::tune::T;
 use crate::update::WorkerHistories;
 
 /// `goodQuietThreshold`: quiets scoring above this go to `GOOD_QUIET`, the rest
 /// to `BAD_QUIET`.
-const GOOD_QUIET_THRESHOLD: i32 = tune!(-14000, -14545);
+const GOOD_QUIET_THRESHOLD: i32 = T.mp_good_quiet;
 
 /// The quiet sort's limit per unit of depth, and the divisor of a capture's score that gives
 /// its good-capture SEE threshold.
-const QUIET_SORT_LIMIT: i32 = tune!(-3560, -3574);
-const GOOD_CAPTURE_SEE_DIV: i32 = tune!(18, 19);
+const QUIET_SORT_LIMIT: i32 = T.mp_partial_sort;
+const GOOD_CAPTURE_SEE_DIV: i32 = T.mp_good_capture_see_div;
 
 /// The reference `MovePicker`'s fixed buffer capacity. The maximum number of
 /// legal moves in a shogi position is 593.
@@ -309,15 +310,11 @@ fn score_capture(pos: &Position, m: Move, hist: &WorkerHistories, threats: Bitbo
     let Some(victim) = pos.board().get(to) else {
         return 0;
     };
-    if cfg!(feature = "rijin") {
-        // In Q8, summed and then truncated once, as the reference does; the history is split
-        // by whether the other side attacks `to` (`ENG_YP2`).
-        (256 * hist.capture.get_at(moved, to, threats.test(to), victim)
-            + 1837 * piece_value(victim))
-            / 256
-    } else {
-        hist.capture.get(moved, to, victim) + 7 * piece_value(victim)
-    }
+    // In Q8, summed and then truncated once, as the reference does; in Rijin's build
+    // the history is split by whether the other side attacks `to` (`ENG_YP2`).
+    (256 * hist.capture.get_at(moved, to, threats.test(to), victim)
+        + T.mp_capture_pv_q8 * piece_value(victim))
+        / 256
 }
 
 /// `score<EVASIONS>` for a single evasion. A capturing evasion is offset by
@@ -395,67 +392,46 @@ impl<'a> QuietScorer<'a> {
 
     #[inline(always)]
     fn score(&self, pos: &Position, m: Move, check_squares: &CheckSquares) -> i32 {
-        if cfg!(feature = "rijin") {
-            return self.score_rijin(pos, m, check_squares);
-        }
         let raw = move16_index(m);
         let pc_to = piece_to_index(m);
 
-        let mut value = 2 * self.main[raw] as i32;
-        value += 2 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
-        value += self.cont[0][pc_to].load(Ordering::Relaxed) as i32;
-        value += self.cont[1][pc_to].load(Ordering::Relaxed) as i32;
-        value += self.cont[2][pc_to].load(Ordering::Relaxed) as i32;
-        value += self.cont[3][pc_to].load(Ordering::Relaxed) as i32;
-        value += self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
+        // In 1/256ths, divided once at the end (p2shogi and Rijin tune the main
+        // and pawn weights in that resolution; YaneuraOu's 2 and 2 are 512 and 512).
+        let mut q8 = T.mp_quiet_main_q8 * self.main[raw] as i32;
+        q8 += T.mp_quiet_pawn_q8 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
+        q8 += 256 * self.cont[0][pc_to].load(Ordering::Relaxed) as i32;
+        q8 += 256 * self.cont[1][pc_to].load(Ordering::Relaxed) as i32;
+        q8 += 256 * self.cont[2][pc_to].load(Ordering::Relaxed) as i32;
+        q8 += 256 * self.cont[3][pc_to].load(Ordering::Relaxed) as i32;
+        q8 += 256 * self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
 
         // A bonus for a direct check that is not a losing sacrifice, read off the
         // `checkSquares` snapshot taken once at `QUIET_INIT` entry.
-        if check_squares.gives_direct_check(m) && pos.see_ge(m, -75) {
-            value += 16384;
+        if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
+            q8 += 256 * T.mp_quiet_check_bonus;
+        }
+        let mut value = q8 / 256;
+
+        // Rijin (`ENG_YP2`): move toward or away from an attack by a lesser piece.
+        if cfg!(feature = "rijin") {
+            let moved = m.moved_piece_after();
+            let from_threatened = !m.is_drop() && {
+                let from = m.from_sq();
+                let before = pos
+                    .board()
+                    .get(from)
+                    .expect("a board move has a piece on `from`");
+                self.lesser[pattern_of(before)].test(from)
+            };
+            let to_threatened = self.lesser[pattern_of(moved)].test(m.to_sq());
+            value += piece_value(moved) * 20 * (from_threatened as i32 - to_threatened as i32);
         }
 
         // `lowPlyHistory` near the root.
         if let Some(low_ply) = self.low_ply {
-            value += 8 * low_ply[raw] as i32 / (1 + self.ply);
+            value += T.mp_lowply_q8 * low_ply[raw] as i32 / (256 * (1 + self.ply));
         }
 
-        value
-    }
-
-    /// Rijin's quiet score: the terms in Q8 with its tuned weights, summed and truncated
-    /// once; the check bonus; the move toward or away from an attack by a lesser piece
-    /// (`ENG_YP2`); the low-ply history.
-    #[inline(always)]
-    fn score_rijin(&self, pos: &Position, m: Move, check_squares: &CheckSquares) -> i32 {
-        let raw = move16_index(m);
-        let pc_to = piece_to_index(m);
-
-        let mut q8 = 503 * self.main[raw] as i32;
-        q8 += 577 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
-        for plane in &self.cont {
-            q8 += 256 * plane[pc_to].load(Ordering::Relaxed) as i32;
-        }
-        if check_squares.gives_direct_check(m) && pos.see_ge(m, -73) {
-            q8 += 256 * 16152;
-        }
-        let mut value = q8 / 256;
-
-        let moved = m.moved_piece_after();
-        let from_threatened = !m.is_drop() && {
-            let from = m.from_sq();
-            let before = pos
-                .board()
-                .get(from)
-                .expect("a board move has a piece on `from`");
-            self.lesser[pattern_of(before)].test(from)
-        };
-        let to_threatened = self.lesser[pattern_of(moved)].test(m.to_sq());
-        value += piece_value(moved) * 20 * (from_threatened as i32 - to_threatened as i32);
-
-        if let Some(low_ply) = self.low_ply {
-            value += 1974 * low_ply[raw] as i32 / (256 * (1 + self.ply));
-        }
         value
     }
 }
@@ -498,43 +474,32 @@ fn score_quiet(
     let to = m.to_sq();
     let pc = m.moved_piece_after();
 
+    let mut q8 = T.mp_quiet_main_q8 * hist.main.get(us, m);
+    q8 += T.mp_quiet_pawn_q8 * hist.shared.pawn_get(pos.pawn_key(), pc, to);
+    q8 += 256 * hist.continuation().get_at(cont_planes[0], pc, to);
+    q8 += 256 * hist.continuation().get_at(cont_planes[1], pc, to);
+    q8 += 256 * hist.continuation().get_at(cont_planes[2], pc, to);
+    q8 += 256 * hist.continuation().get_at(cont_planes[3], pc, to);
+    q8 += 256 * hist.continuation().get_at(cont_planes[5], pc, to);
+
+    // A bonus for a direct check that is not a losing sacrifice, read off the
+    // `checkSquares` snapshot taken once at `QUIET_INIT` entry.
+    if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
+        q8 += 256 * T.mp_quiet_check_bonus;
+    }
+    let mut value = q8 / 256;
+
     if cfg!(feature = "rijin") {
-        let c = |i: usize| hist.continuation().get_at(cont_planes[i], pc, to);
-        let mut q8 =
-            503 * hist.main.get(us, m) + 577 * hist.shared.pawn_get(pos.pawn_key(), pc, to);
-        q8 += 256 * (c(0) + c(1) + c(2) + c(3) + c(5));
-        if check_squares.gives_direct_check(m) && pos.see_ge(m, -73) {
-            q8 += 256 * 16152;
-        }
-        let mut value = q8 / 256;
         let lesser = crate::rijin::threat_by_lesser(&crate::rijin::threats(pos));
         let from_t = !m.is_drop()
             && lesser[pattern_of(pos.board().get(m.from_sq()).unwrap())].test(m.from_sq());
         let to_t = lesser[pattern_of(pc)].test(to);
         value += piece_value(pc) * 20 * (from_t as i32 - to_t as i32);
-        if (ply as usize) < LOW_PLY_HISTORY_SIZE {
-            value += 1974 * hist.low_ply.get(ply as usize, m) / (256 * (1 + ply));
-        }
-        return value;
-    }
-
-    let mut value = 2 * hist.main.get(us, m);
-    value += 2 * hist.shared.pawn_get(pos.pawn_key(), pc, to);
-    value += hist.continuation().get_at(cont_planes[0], pc, to);
-    value += hist.continuation().get_at(cont_planes[1], pc, to);
-    value += hist.continuation().get_at(cont_planes[2], pc, to);
-    value += hist.continuation().get_at(cont_planes[3], pc, to);
-    value += hist.continuation().get_at(cont_planes[5], pc, to);
-
-    // A bonus for a direct check that is not a losing sacrifice, read off the
-    // `checkSquares` snapshot taken once at `QUIET_INIT` entry.
-    if check_squares.gives_direct_check(m) && pos.see_ge(m, -75) {
-        value += 16384;
     }
 
     // `lowPlyHistory` near the root.
     if (ply as usize) < LOW_PLY_HISTORY_SIZE {
-        value += 8 * hist.low_ply.get(ply as usize, m) / (1 + ply);
+        value += T.mp_lowply_q8 * hist.low_ply.get(ply as usize, m) / (256 * (1 + ply));
     }
 
     value

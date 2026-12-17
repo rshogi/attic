@@ -4,9 +4,8 @@
 //! Rijin is built with `-DENG_REP2 -DENG_YP1 -DENG_YP2 -DENG_YP3 -DENG_YP4 -DENG_HISTPF
 //! -DENG_QDECAY -DENG_QDECAY_DEFAULT=1 -DBULLETOU_RELEASE`. Of those:
 //!
-//! * the SPSA-tuned constants are spread through the search, each written as
-//!   [`tune!`]`(yaneuraou, rijin)` at its site, so that every other build keeps
-//!   YaneuraOu's value;
+//! * the SPSA-tuned constants live in `crate::tune::RIJIN`, selected as `T`
+//!   when this crate is built for Rijin's shape;
 //! * `ENG_YP1` (four YaneuraOu 10 search changes), `ENG_YP2` (the capture history split by
 //!   whether the target square is attacked, and the quiet ordering by "threatened by a lesser
 //!   piece"), `ENG_YP4` (the declaration-win marker in the transposition table) are
@@ -24,18 +23,6 @@ use attic_state::bitboard::{
 use attic_state::board::{PATTERN_COUNT, pat};
 use attic_state::{Bitboard, Position};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-
-/// `tune!(yaneuraou, rijin)`: YaneuraOu 9.96's value, or the one Rijin 1.0's SPSA settled on
-/// when this crate is built for Rijin's shape. A constant either way.
-macro_rules! tune {
-    ($yaneuraou:expr, $rijin:expr $(,)?) => {
-        if cfg!(feature = "rijin") {
-            $rijin
-        } else {
-            $yaneuraou
-        }
-    };
-}
 
 /// Rijin's `QuietDecay` (after an idea of tayayan's): once more than `start` plies have gone
 /// by without a pawn move, a capture or a drop (`Position::quiet_ply`), the static evaluation

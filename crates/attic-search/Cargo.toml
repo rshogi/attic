@@ -29,6 +29,9 @@ sfnn_ka2_4096_8_64_progress8x = ["attic-eval/sfnn_ka2_4096_8_64_progress8x", "sf
 sfnn_halfkahm2_threat_1024_15_64_8gp = ["attic-eval/sfnn_halfkahm2_threat_1024_15_64_8gp", "sfnn_threat"]
 # Rijin 1.0's network, and with it the search Rijin ships (`rijin`, below).
 sfnn_halfkahm2txd_768_15_32_k3k3 = ["attic-eval/sfnn_halfkahm2txd_768_15_32_k3k3", "sfnn_txd", "rijin"]
+# p2shogi v9. Its own evaluator (attic-eval `p2nnue`) and the search and option values v9 plays
+# with; `p2nnue` gates them in this crate. See `src/tune.rs`.
+p2nnue_halfkahm_1024_15_32_opn_kh = ["attic-eval/p2nnue_halfkahm_1024_15_32_opn_kh", "p2nnue"]
 nnue_kp_256x2_32_32 = ["attic-eval/nnue_kp_256x2_32_32"]
 nnue_kp_128x2_32_32 = ["attic-eval/nnue_kp_128x2_32_32"]
 nnue_halfkp_256x2_32_32 = ["attic-eval/nnue_halfkp_256x2_32_32"]
@@ -71,6 +74,8 @@ sfnn_txd = ["sfnn"]
 # null-move tweaks, QuietDecay and the opening time scale. Only the Rijin shape turns it on, so
 # no other build searches differently. `attic-state/rijin` counts the plies without progress.
 rijin = ["attic-state/rijin"]
+#   p2nnue          p2shogi v9: its evaluator, its search constants and its root hooks
+p2nnue = ["attic-storage/tt-v940"]
 sym = []
 hce = []
 # Make `go nodes N` stop where the reference does: leave the `check_time` poll out

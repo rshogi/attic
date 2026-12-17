@@ -12,16 +12,14 @@ use std::path::Path;
 use attic_eval::{Accumulator, NnueError, NnueNetwork, evaluate_with};
 use attic_state::{Move, Position};
 
-// First, so that its `tune!` macro is in scope in every module after it.
-#[macro_use]
-pub mod rijin;
-
 pub mod book;
 pub mod history;
 pub mod movepick;
 pub mod qsearch;
+pub mod rijin;
 pub mod root;
 pub mod timeman;
+pub mod tune;
 pub mod update;
 
 pub use book::{BookConfig, BookHit, BookInfoLine, BookProbeResult, Prng, probe_book};
@@ -33,6 +31,36 @@ pub use attic_eval::{FV_SCALE_DEFAULT, fv_scale, set_fv_scale};
 pub use attic_eval::manaka::clip_stats;
 pub use rijin::QuietDecay;
 pub use timeman::{OpeningTimeScale, TimeInput, TimeManagement};
+
+/// p2shogi v9's run-time knobs and root hooks, for the USI layer (which may not
+/// reach the evaluator directly).
+#[cfg(feature = "p2nnue")]
+pub mod p2 {
+    pub use attic_eval::p2nnue::params::declarations as eval_option_declarations;
+    pub use attic_eval::p2nnue::{PREV_MATE_CP, display_cp, note_root_result, root_result_reset};
+    use std::sync::atomic::Ordering;
+
+    /// Set one of p2shogi's options by its USI name; `false` when it is not one.
+    pub fn set_option(name: &str, value: i64) -> bool {
+        attic_eval::p2nnue::params::set_option(name, value)
+            || crate::tune::optimism::set_option(name, value)
+            || crate::tune::time::set_option(name, value)
+    }
+
+    pub use crate::tune::time::book_exit_time_fix;
+
+    /// Register the game the next searches start from: `setup` and the moves
+    /// played from it (p2shogi's progress sum depends on the order YaneuraOu
+    /// numbered the pieces in).
+    pub fn set_game(setup: &attic_state::Position, moves: &[attic_state::Move]) {
+        attic_eval::p2nnue::set_game(setup, moves);
+    }
+
+    /// The scale the last search's root fixed (what scores are displayed at).
+    pub fn root_eff_fv() -> i32 {
+        attic_eval::p2nnue::params::ROOT_EFF_FV.load(Ordering::Relaxed)
+    }
+}
 
 pub use history::{
     ButterflyHistory, CapturePieceToHistory, ContinuationCorrectionHistory, ContinuationHistory,

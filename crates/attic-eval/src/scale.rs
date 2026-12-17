@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 ///
 /// The SFNN shape NAGISA ships was trained at 28, so a caller loading that
 /// network must pass `FV_SCALE 28` rather than rely on this.
-#[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd")))]
+#[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd", feature = "p2nnue")))]
 pub const FV_SCALE_DEFAULT: i32 = 16;
 
 /// Rijin 1.0's default (`FV_SCALE` 24 under `BULLETOU_RELEASE`), which its network is
@@ -28,6 +28,11 @@ pub const FV_SCALE_DEFAULT: i32 = 24;
 /// captured under and what its network is divided by.
 #[cfg(feature = "sfnn_threat")]
 pub const FV_SCALE_DEFAULT: i32 = 26;
+
+/// p2shogi v9's (`FV_SCALE` 28; the opening scale is `FV_SCALE_OPENING`, see
+/// `crate::p2nnue`).
+#[cfg(feature = "p2nnue")]
+pub const FV_SCALE_DEFAULT: i32 = 28;
 
 static FV_SCALE: AtomicI32 = AtomicI32::new(FV_SCALE_DEFAULT);
 
