@@ -167,8 +167,8 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
             default: "eval",
         },
         // NNUE fixed-point output scale. Suisho-family nets recommend 24 or
-        // more. The default is the evaluator's own: 16 for every shape but
-        // Sirius's, whose network is divided by 26.
+        // more. The default is the evaluator's own: 16 for most shapes, 26 for
+        // Sirius, and 24 for Rijin 1.0.
         OptionDecl::Spin {
             name: "FV_SCALE",
             default: FV_SCALE_DEFAULT as i64,

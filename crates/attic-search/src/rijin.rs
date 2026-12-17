@@ -84,7 +84,7 @@ impl QuietDecay {
             return k;
         }
         let b = 1 + (q.min(self.end) - self.start - 1) / self.bucket.max(1);
-        k ^ (make_key(0x5144 + b as u64) & !1)
+        k ^ (make_key(0x5144u64.wrapping_add(b as u64)) & !1)
     }
 }
 
@@ -216,6 +216,20 @@ mod tests {
         assert_ne!(qd.key(21, k), k17);
         assert_eq!(qd.key(24, k), qd.key(30, k));
         assert_eq!(k17, k ^ (make_key(0x5145) & !1));
+    }
+
+    #[test]
+    fn quiet_decay_key_wraps_when_start_exceeds_end() {
+        let qd = QuietDecay {
+            on: true,
+            start: 24,
+            end: 16,
+            bucket: 4,
+        };
+        let k = 0x1234_5678_9abc_def0;
+        let out = qd.key(26, k);
+        assert_eq!(out & 1, k & 1);
+        assert_eq!(out, k ^ (make_key(0x5143) & !1));
     }
 
     #[test]
