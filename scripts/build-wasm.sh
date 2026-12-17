@@ -6,15 +6,22 @@ target=wasm32-unknown-emscripten
 variant="${1:?usage: scripts/build-wasm.sh <variant> [output directory]}"
 out="${2:-dist/wasm/$variant}"
 case "$variant" in
+  kp128) feature=nnue_kp_128x2_32_32 ;;
   kp256) feature=nnue_kp_256x2_32_32 ;;
+  halfkp128) feature=nnue_halfkp_128x2_32_32 ;;
   halfkp256) feature=nnue_halfkp_256x2_32_32 ;;
   halfkp768) feature=nnue_halfkp_768x2_16_64 ;;
+  sfnn1536) feature=sfnn_halfkahm2_1536_15_32_k3k3 ;;
   halfka1024) feature=sfnn_halfkahm2_1024_15_64_progress8kpabs ;;
+  halfka1024ek) feature=sfnn_halfkahm2_1024_15_64_progress8ek ;;
   halfka2304) feature=sfnn_halfkahm2_2304_15_64_progress8ek ;;
   ka2048) feature=sfnn_ka2_2048_8_64_progress8x ;;
   ka4096) feature=sfnn_ka2_4096_8_64_progress8x ;;
   sirius) feature=sfnn_halfkahm2_threat_1024_15_64_8gp ;;
+  rijin) feature=sfnn_halfkahm2txd_768_15_32_k3k3 ;;
+  p2shogi) feature=p2nnue_halfkahm_1024_15_32_opn_kh ;;
   hce) feature=hce_material_17 ;;
+  hce-mobility) feature=hce_mobility_107_57 ;;
   *) echo "Unknown WASM variant: $variant" >&2; exit 2 ;;
 esac
 
