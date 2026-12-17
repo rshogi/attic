@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ${{ fromJSON(github.event_name == 'pull_request' && '["hce"]' || '["hce","kp256","halfkp256","halfkp768","halfka1024","halfka2304","ka2048","ka4096","sirius"]') }}
+        variant: ${{ fromJSON(github.event_name == 'pull_request' && '["hce","halfkp128","rijin","p2shogi"]' || '["hce","kp256","halfkp128","halfkp256","halfkp768","sfnn1536","halfka1024","halfka2304","ka2048","ka4096","sirius","rijin","p2shogi"]') }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -73,7 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          test "$(find packages -maxdepth 1 -name '*.tgz' | wc -l)" -eq 8
+          test "$(find packages -maxdepth 1 -name '*.tgz' | wc -l)" -eq 12
           gh release create "$TAG" packages/*.tgz --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Attic WASM ${TAG#wasm-v}" \
             --notes "Browser and Node.js WebAssembly packages. Evaluation files are not included." \
