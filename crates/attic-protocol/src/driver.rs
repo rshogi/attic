@@ -23,11 +23,9 @@ use crate::option_profile::{ENGINE_OPTION_PROFILE_FILE, read_engine_option_profi
 use crate::options::{OptionError, OptionStore, OptionValue};
 use crate::parser::{Command, GoLimits, MATE_UNLIMITED_MS, PositionSfen, parse_line};
 
-/// The `id name` value. Its version tracks how far upstream YaneuraOu has been
-/// ported and nothing else — it moves only on an upstream catch-up, never for a
-/// divergence, fix, or addition. The `git` suffix marks a build past the last
-/// tagged release; a tagged release snapshot carries the plain `Attic 9.96`.
-pub const ENGINE_NAME: &str = "Attic 9.96git";
+/// The `id name` value. Major.minor (`9.96`) tracks upstream YaneuraOu
+/// compatibility; the patch digit versions Attic's own releases.
+pub const ENGINE_NAME: &str = "Attic 9.96.1";
 pub const ENGINE_AUTHOR: &str = "Kei Ishida <ishida.kei@gmail.com>";
 
 /// The largest iterative-deepening depth a `go` ever requests: one below

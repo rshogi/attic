@@ -274,7 +274,13 @@ fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) 
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
-    if !stack.fc_0_weights_col.is_empty() {
+    let use_sparse = !stack.fc_0_weights_col.is_empty()
+        && (!cfg!(target_arch = "wasm32") || FC_0_INPUT_DIMS >= 512);
+    #[cfg(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    if use_sparse {
         post_ft_kernel::affine_u7_sparse(
             &mut fc_0_out,
             &stack.fc_0_biases,
@@ -383,7 +389,13 @@ fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> 
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
-    if !stack.fc_0_weights_col.is_empty() {
+    let use_sparse = !stack.fc_0_weights_col.is_empty()
+        && (!cfg!(target_arch = "wasm32") || FC_0_INPUT_DIMS >= 512);
+    #[cfg(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    if use_sparse {
         post_ft_kernel::affine_u7_sparse(
             &mut fc_0_out,
             &stack.fc_0_biases,
