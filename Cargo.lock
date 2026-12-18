@@ -60,7 +60,7 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
 name = "attic"
-version = "9.96.0"
+version = "9.96.1"
 dependencies = [
  "attic-protocol",
  "attic-state",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "attic-eval"
-version = "9.96.0"
+version = "9.96.1"
 dependencies = [
  "attic-state",
  "attic-storage",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "attic-gensfen"
-version = "9.96.0"
+version = "9.96.1"
 dependencies = [
  "attic-eval",
  "attic-numa",
@@ -92,14 +92,14 @@ dependencies = [
 
 [[package]]
 name = "attic-numa"
-version = "9.96.0"
+version = "9.96.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "attic-protocol"
-version = "9.96.0"
+version = "9.96.1"
 dependencies = [
  "attic-numa",
  "attic-search",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "attic-rescore"
-version = "9.96.0"
+version = "9.96.1"
 dependencies = [
  "attic-eval",
  "attic-numa",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "attic-search"
-version = "9.96.0"
+version = "9.96.1"
 dependencies = [
  "attic-eval",
  "attic-state",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "attic-state"
-version = "9.96.0"
+version = "9.96.1"
 dependencies = [
  "proptest",
  "serde_json",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "attic-storage"
-version = "9.96.0"
+version = "9.96.1"
 dependencies = [
  "libc",
 ]
@@ -937,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "9.96.0"
+version = "9.96.1"
 dependencies = [
  "attic-state",
  "clap",

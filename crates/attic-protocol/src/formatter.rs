@@ -104,8 +104,8 @@ mod tests {
 
     #[test]
     fn id_name_emits_one_line() {
-        let s = captured(|f| f.id_name("Attic 9.96git").unwrap());
-        assert_eq!(s, "id name Attic 9.96git\n");
+        let s = captured(|f| f.id_name("Attic 9.96.1").unwrap());
+        assert_eq!(s, "id name Attic 9.96.1\n");
     }
 
     #[test]

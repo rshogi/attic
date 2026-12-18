@@ -935,7 +935,101 @@ pub unsafe fn affine_u7_sparse(
             return;
         }
 
-        // General path for 8, 24, 32, 48, 64 outputs (`out_regs <= 8`).
+        // Specialized fast path for `out_dims == 8` (KA2 2048 / 4096): 4 independent
+        // accumulators cover `vpdpbusd` / `madd` latency instead of chaining on one register.
+        if out_regs == 1 {
+            let mut acc0 = _mm256_loadu_si256(biases.as_ptr().cast::<__m256i>());
+            let mut acc1 = zero;
+            let mut acc2 = zero;
+            let mut acc3 = zero;
+            #[cfg(target_feature = "avxvnni")]
+            {
+                let mut j = 0usize;
+                while j + 3 < count {
+                    let i0 = *nnz_ptr.add(j) as usize;
+                    let i1 = *nnz_ptr.add(j + 1) as usize;
+                    let i2 = *nnz_ptr.add(j + 2) as usize;
+                    let i3 = *nnz_ptr.add(j + 3) as usize;
+                    acc0 = _mm256_dpbusd_avx_epi32(
+                        acc0,
+                        _mm256_set1_epi32(*in32.add(i0)),
+                        _mm256_loadu_si256(w.add(i0 * 32).cast::<__m256i>()),
+                    );
+                    acc1 = _mm256_dpbusd_avx_epi32(
+                        acc1,
+                        _mm256_set1_epi32(*in32.add(i1)),
+                        _mm256_loadu_si256(w.add(i1 * 32).cast::<__m256i>()),
+                    );
+                    acc2 = _mm256_dpbusd_avx_epi32(
+                        acc2,
+                        _mm256_set1_epi32(*in32.add(i2)),
+                        _mm256_loadu_si256(w.add(i2 * 32).cast::<__m256i>()),
+                    );
+                    acc3 = _mm256_dpbusd_avx_epi32(
+                        acc3,
+                        _mm256_set1_epi32(*in32.add(i3)),
+                        _mm256_loadu_si256(w.add(i3 * 32).cast::<__m256i>()),
+                    );
+                    j += 4;
+                }
+                acc0 = _mm256_add_epi32(_mm256_add_epi32(acc0, acc1), _mm256_add_epi32(acc2, acc3));
+                while j < count {
+                    let i0 = *nnz_ptr.add(j) as usize;
+                    acc0 = _mm256_dpbusd_avx_epi32(
+                        acc0,
+                        _mm256_set1_epi32(*in32.add(i0)),
+                        _mm256_loadu_si256(w.add(i0 * 32).cast::<__m256i>()),
+                    );
+                    j += 1;
+                }
+            }
+            #[cfg(not(target_feature = "avxvnni"))]
+            {
+                let ones = _mm256_set1_epi16(1);
+                let mut j = 0usize;
+                while j + 3 < count {
+                    let i0 = *nnz_ptr.add(j) as usize;
+                    let i1 = *nnz_ptr.add(j + 1) as usize;
+                    let i2 = *nnz_ptr.add(j + 2) as usize;
+                    let i3 = *nnz_ptr.add(j + 3) as usize;
+                    let p0 = _mm256_maddubs_epi16(
+                        _mm256_set1_epi32(*in32.add(i0)),
+                        _mm256_loadu_si256(w.add(i0 * 32).cast::<__m256i>()),
+                    );
+                    let p1 = _mm256_maddubs_epi16(
+                        _mm256_set1_epi32(*in32.add(i1)),
+                        _mm256_loadu_si256(w.add(i1 * 32).cast::<__m256i>()),
+                    );
+                    let p2 = _mm256_maddubs_epi16(
+                        _mm256_set1_epi32(*in32.add(i2)),
+                        _mm256_loadu_si256(w.add(i2 * 32).cast::<__m256i>()),
+                    );
+                    let p3 = _mm256_maddubs_epi16(
+                        _mm256_set1_epi32(*in32.add(i3)),
+                        _mm256_loadu_si256(w.add(i3 * 32).cast::<__m256i>()),
+                    );
+                    acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(p0, ones));
+                    acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(p1, ones));
+                    acc2 = _mm256_add_epi32(acc2, _mm256_madd_epi16(p2, ones));
+                    acc3 = _mm256_add_epi32(acc3, _mm256_madd_epi16(p3, ones));
+                    j += 4;
+                }
+                acc0 = _mm256_add_epi32(_mm256_add_epi32(acc0, acc1), _mm256_add_epi32(acc2, acc3));
+                while j < count {
+                    let i0 = *nnz_ptr.add(j) as usize;
+                    let p0 = _mm256_maddubs_epi16(
+                        _mm256_set1_epi32(*in32.add(i0)),
+                        _mm256_loadu_si256(w.add(i0 * 32).cast::<__m256i>()),
+                    );
+                    acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(p0, ones));
+                    j += 1;
+                }
+            }
+            _mm256_storeu_si256(output.as_mut_ptr().cast::<__m256i>(), acc0);
+            return;
+        }
+
+        // General path for 24, 32, 48, 64 outputs (`out_regs <= 8`).
         let mut acc = [zero; 8];
         for (r, slot) in acc.iter_mut().enumerate().take(out_regs) {
             *slot = _mm256_loadu_si256(biases.as_ptr().add(r * 8).cast::<__m256i>());
