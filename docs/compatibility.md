@@ -11,7 +11,7 @@ cargo build --release -p attic --no-default-features --features <shape>,ref_chec
 ```
 
 - 1スレッド、置換表16 MiB、`go nodes 10000`
-- 21,884局面（探索照合は相手玉に王手がかかっている不正局面 1,651 局面を除いた 20,233 局面）。評価設定は両エンジンで統一
+- [21,884局面](../tests/fixtures/yaneuraou-parity/)（探索照合は相手玉に王手がかかっている不正局面 1,651 局面を除いた 20,233 局面）。評価設定は両エンジンで統一
 - 探索結果は `time`、`nps`、`hashfull` を除く全 `info depth` 行と `bestmove` を比較
 
 ## AVX2
