@@ -241,20 +241,28 @@ impl EdgeList {
                 nonking.clear(k);
             }
         }
-        let mut n = 0usize;
+        self.len = 0;
         for from in nonking.squares() {
             let pc = board.get(from).expect("occupied square holds a piece");
-            let a_bits = (class_of(pc) << 6) | ((pc.color as u32) << 5);
-            let fk = u32::from(from.index()) * 81;
-            let atk = attacks_of(pc, from, occ) & nonking;
-            for to in atk.squares() {
-                let tp = board.get(to).expect("occupied square holds a piece");
-                self.edges[n] = ((fk + u32::from(to.index())) << 10)
-                    | a_bits
-                    | (class_of(tp) << 1)
-                    | tp.color as u32;
-                n += 1;
-            }
+            self.push_from(pos, pc, from, attacks_of(pc, from, occ) & nonking);
+        }
+    }
+
+    /// The non-king pieces of `pos` on `targets`: the edges from `pc` on `from`,
+    /// appended. Called in ascending order of `from`, it keeps the list ascending.
+    #[inline(always)]
+    pub(super) fn push_from(&mut self, pos: &Position, pc: Piece, from: Square, targets: Bitboard) {
+        let board = pos.board();
+        let a_bits = (class_of(pc) << 6) | ((pc.color as u32) << 5);
+        let fk = u32::from(from.index()) * 81;
+        let mut n = self.len;
+        for to in targets.squares() {
+            let tp = board.get(to).expect("occupied square holds a piece");
+            self.edges[n] = ((fk + u32::from(to.index())) << 10)
+                | a_bits
+                | (class_of(tp) << 1)
+                | tp.color as u32;
+            n += 1;
         }
         self.len = n;
     }

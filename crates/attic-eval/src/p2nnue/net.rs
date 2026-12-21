@@ -96,7 +96,7 @@ pub(super) struct OpnHead {
 
 /// Where the four large tables sit in the arena: the main transformer, PSQT, the
 /// threat rows and the opening transformer.
-type TableSections = (Section<i16>, Section<i32>, Section<i8>, Section<i16>);
+pub(super) type TableSections = (Section<i16>, Section<i32>, Section<i8>, Section<i16>);
 
 pub(super) struct Tables {
     arena: LargePageArena,
@@ -111,7 +111,7 @@ pub(super) struct Tables {
 }
 
 impl Tables {
-    fn layout(groups: usize) -> (ArenaLayout, TableSections) {
+    pub(super) fn layout(groups: usize) -> (ArenaLayout, TableSections) {
         let mut layout = ArenaLayout::new();
         let ft_w = layout.reserve::<i16>(HALFKA_ROWS * FT);
         let psqt_w = layout.reserve::<i32>(HALFKA_ROWS * BUCKETS);
@@ -120,7 +120,7 @@ impl Tables {
         (layout, (ft_w, psqt_w, threat_w, opn_w))
     }
 
-    fn from_arena(
+    pub(super) fn from_arena(
         arena: LargePageArena,
         ft_w: Section<i16>,
         psqt_w: Section<i32>,
@@ -177,7 +177,7 @@ fn read_file(path: &Path) -> Result<Vec<u8>, NnueError> {
 }
 
 /// Interleave a row-major `[out][inp]` `i8` matrix as `[inp / 2][out][2]` `i16`.
-fn pairs(w: &[i8], out: usize, inp: usize) -> Aligned64<i16> {
+pub(super) fn pairs(w: &[i8], out: usize, inp: usize) -> Aligned64<i16> {
     let mut v = Aligned64::<i16>::zeroed(out * inp);
     for o in 0..out {
         for i in 0..inp {

@@ -24,12 +24,12 @@ use std::path::Path;
 use attic_state::{Bitboard, Color, PieceKind, Position, Square};
 
 use super::features::orient;
-use super::threat::{THREAT_OUT, attacks_of};
+use super::threat::{EdgeList, THREAT_OUT, attacks_of};
 use crate::types::NnueError;
 
 const K1_DIMS: usize = 64;
 const H_DIMS: usize = 78;
-const DIMS: usize = K1_DIMS + H_DIMS;
+pub(super) const DIMS: usize = K1_DIMS + H_DIMS;
 const QA: f64 = 254.0;
 /// At most 2 kings x 8 neighbours plus 38 hanging pieces per perspective.
 pub(super) const MAX_FEATURES: usize = 64;
@@ -154,6 +154,17 @@ impl Kh {
         })
     }
 
+    /// KH rows given directly (`weights[feature][column]`), for synthetic networks.
+    pub(super) fn from_weights(weights: Box<[[i16; THREAT_OUT]; DIMS]>) -> Self {
+        let k_on = weights[..K1_DIMS].iter().flatten().any(|&w| w != 0);
+        let h_on = weights[K1_DIMS..].iter().flatten().any(|&w| w != 0);
+        Kh {
+            weights,
+            k_on,
+            h_on,
+        }
+    }
+
     pub(super) fn replicate(&self) -> Self {
         Kh {
             weights: self.weights.clone(),
@@ -180,11 +191,47 @@ impl Kh {
         n: &mut [usize; 2],
     ) {
         *n = [0, 0];
-        if !self.active() {
-            return;
+        if self.active() {
+            self.scan(pos, out, n, None);
         }
+    }
+
+    /// [`Self::features`], and `pos`'s threat edges built into `edges` from the
+    /// same attack sets.
+    pub(super) fn features_and_edges(
+        &self,
+        pos: &Position,
+        out: &mut [[u16; MAX_FEATURES]; 2],
+        n: &mut [usize; 2],
+        edges: &mut EdgeList,
+    ) {
+        *n = [0, 0];
+        if self.active() {
+            self.scan(pos, out, n, Some(edges));
+        } else {
+            edges.build(pos);
+        }
+    }
+
+    fn scan(
+        &self,
+        pos: &Position,
+        out: &mut [[u16; MAX_FEATURES]; 2],
+        n: &mut [usize; 2],
+        mut edges: Option<&mut EdgeList>,
+    ) {
         let board = pos.board();
         let occ = board.occupied();
+        let mut kings = Bitboard::EMPTY;
+        for c in [Color::Black, Color::White] {
+            if let Some(k) = pos.king_square(c) {
+                kings.set(k);
+            }
+        }
+        let nonking = occ.and_not(kings);
+        if let Some(e) = edges.as_deref_mut() {
+            e.len = 0;
+        }
         // Per colour: the squares it attacks, and (for K) how many times, as a
         // bit-sliced counter saturating at 3: `b0 + 2 b1`, or 3 where `sat`.
         let mut any = [Bitboard::EMPTY; 2];
@@ -198,6 +245,11 @@ impl Kh {
             own[c].set(sq);
             let a = attacks_of(pc, sq, occ);
             any[c] |= a;
+            if let Some(e) = edges.as_deref_mut()
+                && pc.kind != PieceKind::King
+            {
+                e.push_from(pos, pc, sq, a & nonking);
+            }
             if self.k_on {
                 let c0 = b0[c] & a;
                 b0[c] ^= a;
@@ -242,12 +294,6 @@ impl Kh {
             }
         }
         if self.h_on {
-            let mut kings = Bitboard::EMPTY;
-            for c in [Color::Black, Color::White] {
-                if let Some(k) = pos.king_square(c) {
-                    kings.set(k);
-                }
-            }
             for c in [Color::Black, Color::White] {
                 let ci = c.index();
                 // Hanging: the other side attacks it and none of its own defends it.
