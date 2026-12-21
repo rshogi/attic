@@ -41,3 +41,6 @@ sfnn_halfkahm2txd_768_15_32_k3k3,Attic 9.96.1,WASM,10,1.405158,712093.500,0.4914
 p2nnue_halfkahm_1024_15_32_opn_kh,YaneuraOu,AVX2,10,0.856759,1168282.500,1.000000
 p2nnue_halfkahm_1024_15_32_opn_kh,Attic de7acac,AVX2 (LLVM PGO),10,1.002141,998487.200,0.854928
 p2nnue_halfkahm_1024_15_32_opn_kh,Attic de7acac,WASM,10,2.576751,388286.100,0.332496
+sfnn_halfkahm2_threat_1024_32_32_progress8,YaneuraOu 10.00beta (port),AVX2,10,4.057219,246561.700,1.000000
+sfnn_halfkahm2_threat_1024_32_32_progress8,Attic 1409002,AVX2 (LLVM PGO),10,1.422247,703646.400,2.852682
+sfnn_halfkahm2_threat_1024_32_32_progress8,Attic 1409002,WASM,10,2.649040,377786.800,1.531581

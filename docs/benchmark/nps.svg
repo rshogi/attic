@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1030" height="1333" viewBox="0 0 1030 1333" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" width="1030" height="1427" viewBox="0 0 1030 1427" role="img" aria-labelledby="title">
 <title id="title">Engine-reported NPS · Attic</title>
-<rect width="1030" height="1333" rx="12" fill="#f8fafc"/>
+<rect width="1030" height="1427" rx="12" fill="#f8fafc"/>
 <g font-family="system-ui,sans-serif" fill="#163047">
 <text x="22" y="33" font-size="20" font-weight="600">Engine-reported NPS · Attic</text>
 <rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>
@@ -117,5 +117,13 @@
 <text class="value" x="605.29" y="1277" font-size="14">998,487</text>
 <rect x="397" y="1287" width="77.11" height="16" rx="3" fill="#4caf9d"/>
 <text class="value" x="484.11" y="1300" font-size="14">388,286</text>
+<rect x="13" y="1323" width="1004" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="1347" font-family="monospace" font-size="14">sfnn_halfkahm2_threat_1024_32_32_progress8</text>
+<rect x="397" y="1335" width="48.96" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="455.96" y="1348" font-size="14">246,562</text>
+<rect x="397" y="1358" width="139.74" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="546.74" y="1371" font-size="14">703,646</text>
+<rect x="397" y="1381" width="75.02" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="482.02" y="1394" font-size="14">377,787</text>
 </g>
 </svg>
