@@ -1,11 +1,15 @@
-//! What the search carries down the tree: Threat32's accumulator, derived eagerly from
-//! the parent at every move (see [`super::incremental`]).
+//! What the search carries down the tree: Threat32's accumulator, derived by difference
+//! from an ancestor's (see [`super::incremental`]).
 //!
-//! There is no deferred derive. [`MoveDelta`] carries nothing and is never "both
-//! incremental", so the search's lazy queue is never used for this shape; every child is
-//! built by [`Accumulator::derive_into_cached`] from its parent and the position after
-//! the move. A null move touches no accumulator: the sums do not depend on the side to
-//! move, which the evaluation reads from the live position.
+//! There is no queued delta. [`MoveDelta`] carries nothing and is never "both
+//! incremental": the derive reads the position, not the move. The search instead
+//! defers the whole derive: a `do_move` only remembers the nearest ancestor whose
+//! accumulator is materialized, and a node that reaches its evaluation builds its own
+//! with [`Accumulator::derive_into_cached`] from that ancestor's and the live position,
+//! however many plies up the ancestor is. Nodes cut before they evaluate never derive.
+//! The sums are bit for bit a rebuild's whichever ancestor they come from. A null move
+//! touches no accumulator: the sums do not depend on the side to move, which the
+//! evaluation reads from the live position.
 
 use attic_state::{Color, Move, Position};
 
@@ -54,8 +58,9 @@ impl Accumulator {
         next
     }
 
-    /// Writes the accumulator of `post_pos` (the position after the move) into `dst`,
-    /// by difference from `src` (the parent's). `src` is not touched. A perspective
+    /// Writes the accumulator of `post_pos` into `dst`, by difference from `src` (the
+    /// parent's, or any ancestor's: the derive diffs the two positions' row lists, not
+    /// a move). `src` is not touched. A perspective
     /// whose own king moved, or every perspective of an invalid or empty `src`, is
     /// reached through `cache` instead: by difference from the last sum it holds for
     /// that king square, or rebuilt from the bias.
@@ -76,8 +81,8 @@ impl Accumulator {
         );
     }
 
-    /// The lazy derive. Never reached: [`MoveDelta::is_both_incremental`] is always
-    /// `false`, so the search derives eagerly through [`Self::derive_into_cached`].
+    /// The queued-delta derive. Never reached: [`MoveDelta::is_both_incremental`] is
+    /// always `false`, so the search derives through [`Self::derive_into_cached`].
     #[inline]
     pub fn derive_incremental(
         _src: &Accumulator,
@@ -131,7 +136,7 @@ impl MoveDelta {
     /// Empty sentinel delta.
     pub const EMPTY: MoveDelta = MoveDelta;
 
-    /// Always `false`: every child is derived eagerly, never queued.
+    /// Always `false`: no delta is queued; the derive reads the position.
     #[inline]
     pub fn is_both_incremental(&self) -> bool {
         false

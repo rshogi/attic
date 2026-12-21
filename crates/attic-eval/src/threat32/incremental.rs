@@ -5,9 +5,10 @@
 //! the way Attic's Sirius threat shape keeps its threat rows: every state holds, per
 //! perspective, the sorted list of transformer rows (`HalfKA_hm2`) and the sorted list
 //! of auxiliary rows (one per attack between two non-king pieces) its sum was built
-//! from. A child is derived eagerly from its parent and the post-move position: both
-//! lists are rebuilt from the position, and the multiset difference of each against the
-//! parent's is subtracted from and added to a copy of the parent's sums.
+//! from. A child is derived from an ancestor (its parent, or one several plies up when
+//! the search deferred the plies between) and its own position: both lists are rebuilt
+//! from the position, and the multiset difference of each against the ancestor's is
+//! subtracted from and added to a copy of the ancestor's sums.
 //!
 //! The sums wrap, as the reference's do, and wrapping addition is associative and
 //! commutative, so a derived sum is bit for bit a rebuilt one whatever the order of the
@@ -29,7 +30,7 @@
 //! reaches at most eight occupied squares (a dragon or horse: four ray ends and four
 //! steps) and there are at most [`NON_KING`] of them, so [`MAX_ATTACKS`] = 304 holds all.
 
-use attic_state::{Color, PieceKind, Position};
+use attic_state::{Bitboard, Color, Position};
 
 use super::eval::{attacks_of, inv, piece_code, piece_list, primary_index, score};
 use super::finny::{Diff, Finny};
@@ -162,19 +163,16 @@ impl State {
         let white_shift = if white_king < 36 { 16 } else { 0 };
         let board = pos.board();
         let occupied = board.occupied();
-        for origin in occupied.squares() {
+        // Kings neither attack nor are attacked here: drop them from both walks
+        // up front rather than reading and skipping them square by square.
+        let pieces = occupied.and_not(Bitboard::from_square(bk) | Bitboard::from_square(wk));
+        for origin in pieces.squares() {
             let attacker = board.get(origin).expect("occupied square");
-            if attacker.kind == PieceKind::King {
-                continue;
-            }
             let attacker_code = piece_code(attacker);
             let class = model.attack_class[attacker_code] as usize;
             let rel_row = (class * SQ_NB + origin.index() as usize) * SQ_NB;
-            for destination in (attacks_of(attacker, origin, occupied) & occupied).squares() {
+            for destination in (attacks_of(attacker, origin, occupied) & pieces).squares() {
                 let target = board.get(destination).expect("occupied square");
-                if target.kind == PieceKind::King {
-                    continue;
-                }
                 let relation = model.relations[rel_row + destination.index() as usize];
                 let base = (attacker_code * 32 + piece_code(target)) * 2;
                 let b =

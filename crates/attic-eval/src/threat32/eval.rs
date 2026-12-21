@@ -155,18 +155,20 @@ pub(super) fn attacks_of(piece: Piece, sq: Square, occ: Bitboard) -> Bitboard {
 /// The piece list the reference's shim rebuilds: board pieces by square, then the
 /// hands (Black, then White), then the two kings. `None` where the reference returns
 /// `VALUE_ZERO` (more than 38 non-king pieces).
+///
+/// The board is walked through its occupied set, which [`Bitboard::squares`] yields
+/// in ascending square order: the same order as a scan of every square, so the
+/// list (and the `f32` progress sum read in its order) is unchanged.
 pub(super) fn piece_list(pos: &Position) -> Option<([u16; 40], [u16; 40], usize, usize)> {
     let (mut black, mut white) = ([0u16; 40], [0u16; 40]);
     let mut n = 0;
     let board = pos.board();
-    for sq in 0..SQ_NB {
-        let square = Square::from_index(sq as u8).expect("square < 81");
-        let Some(piece) = board.get(square) else {
-            continue;
-        };
+    for square in board.occupied().squares() {
+        let piece = board.get(square).expect("occupied square");
         if piece.kind == PieceKind::King {
             continue;
         }
+        let sq = square.index() as usize;
         if n >= NON_KING_CAPACITY {
             return None;
         }
