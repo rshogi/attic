@@ -6,6 +6,7 @@
 use core::arch::wasm32::*;
 
 mod dense;
+mod pairs;
 mod sparse;
 
 use crate::simd::scalar_post_ft;
@@ -23,6 +24,16 @@ const EWM_SHIFT: u32 = 9;
 #[inline]
 pub fn affine_u7_sparse(output: &mut [i32], biases: &[i32], weights_col: &[i8], input: &[u8]) {
     sparse::affine_u7_sparse(output, biases, weights_col, input);
+}
+
+/// Sparse-input `fc_0` over `i16` inputs and weights packed `[input pair][output][2]`, matching
+/// [`scalar_post_ft::affine`] bit for bit for inputs in `0..=127`. See [`pairs`].
+///
+/// `input.len()` must be a multiple of 16 (`<= 2048`), `output.len()` a multiple of 4, and
+/// `weights_pairs.len() == input.len() * output.len()`.
+#[inline]
+pub fn affine_u7_pairs(output: &mut [i32], biases: &[i32], weights_pairs: &[i16], input: &[i16]) {
+    pairs::affine_u7_pairs(output, biases, weights_pairs, input);
 }
 
 /// Dense row-major `affine_u7` using WASM SIMD128 `i32x4_dot_i16x8`.
@@ -267,5 +278,29 @@ pub fn clamp_i16_to_u7(half: &[i16], out: &mut [u8]) {
     }
     for (slot, &v) in out[i..].iter_mut().zip(&half[i..]) {
         *slot = v.clamp(0, 127) as u8;
+    }
+}
+
+/// `out[i] = clamp(half[i], 0, 127)` as `i16`, the standard shapes' output transform for the
+/// pair kernel [`affine_u7_pairs`], which reads `i16` inputs directly.
+#[inline]
+pub fn clamp_i16_to_u7_i16(half: &[i16], out: &mut [i16]) {
+    assert_eq!(half.len(), out.len());
+    let len = half.len();
+    let zero = i16x8_splat(0);
+    let cap = i16x8_splat(127);
+    let mut i = 0usize;
+    // SAFETY: `i + 8 <= len` bounds the load and the store.
+    unsafe {
+        let hp = half.as_ptr();
+        let op = out.as_mut_ptr();
+        while i + 8 <= len {
+            let v = v128_load(hp.add(i).cast::<v128>());
+            v128_store(op.add(i).cast::<v128>(), i16x8_min(i16x8_max(v, zero), cap));
+            i += 8;
+        }
+    }
+    for (slot, &v) in out[i..].iter_mut().zip(&half[i..]) {
+        *slot = v.clamp(0, 127);
     }
 }

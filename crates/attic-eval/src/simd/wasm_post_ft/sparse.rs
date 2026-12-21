@@ -51,7 +51,7 @@ static NNZ_TABLE: [[u16; 8]; 256] = {
 /// # Safety
 /// `input.len()` must be a multiple of 32 and at most 4096.
 #[inline(always)]
-unsafe fn collect_nnz(input: &[u8], nnz: &mut [MaybeUninit<u16>; 1024]) -> usize {
+pub(super) unsafe fn collect_nnz(input: &[u8], nnz: &mut [MaybeUninit<u16>; 1024]) -> usize {
     // SAFETY: the caller upholds this function's `# Safety` contract.
     unsafe {
         let zero = i32x4_splat(0);
