@@ -130,6 +130,18 @@ pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i3
     let bucket = layer_stack_index(pos);
     debug_assert!(bucket < net.stacks.len());
 
+    #[cfg(all(
+        feature = "nnue_standard",
+        target_arch = "wasm32",
+        target_feature = "simd128"
+    ))]
+    if !net.stacks[bucket].fc_0_weights_pairs.is_empty() {
+        let mut transformed = [0i16; FT_OUTPUT_DIMS];
+        acc.output_transform_i16(pos.side_to_move(), &mut transformed);
+        let score = per_layer_flow_pairs(&transformed, &net.stacks[bucket]);
+        return score / fv_scale();
+    }
+
     let mut transformed = [0u8; FT_OUTPUT_DIMS];
     acc.output_transform(pos.side_to_move(), &mut transformed);
 
@@ -395,6 +407,47 @@ fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) 
     {
         fc_2_out[0].wrapping_add(fc_0_out[HIDDEN1_DIMS])
     }
+}
+
+/// The standard shapes' layer chain on WASM SIMD128, with fc_0 reading the clamped accumulator as
+/// `i16` pairs against the load-time `i16` copy of its weights. Bit for bit the chain of
+/// [`per_layer_flow`].
+#[cfg(all(
+    feature = "nnue_standard",
+    target_arch = "wasm32",
+    target_feature = "simd128"
+))]
+fn per_layer_flow_pairs(transformed: &[i16; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
+    let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
+    post_ft_kernel::affine_u7_pairs(
+        &mut fc_0_out,
+        &stack.fc_0_biases,
+        &stack.fc_0_weights_pairs,
+        transformed,
+    );
+    let mut act_0 = [0u8; FC_1_PADDED_INPUT_DIMS];
+    post_ft_kernel::clipped_relu(&fc_0_out, &mut act_0[..FC_1_INPUT_DIMS]);
+    let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
+    post_ft_kernel::affine_u7(
+        &mut fc_1_out,
+        &stack.fc_1_biases,
+        &stack.fc_1_weights,
+        &act_0,
+        FC_1_PADDED_INPUT_DIMS,
+        FC_1_PADDED_INPUT_DIMS,
+    );
+    let mut act_1 = [0u8; FC_2_INPUT_DIMS];
+    post_ft_kernel::clipped_relu(&fc_1_out, &mut act_1);
+    let mut fc_2_out = [0i32; FC_2_OUTPUT_DIMS];
+    post_ft_kernel::affine_u7(
+        &mut fc_2_out,
+        &stack.fc_2_biases,
+        &stack.fc_2_weights,
+        &act_1,
+        FC_2_INPUT_DIMS,
+        FC_2_PADDED_INPUT_DIMS,
+    );
+    fc_2_out[0]
 }
 
 /// The unfused layer-stack forward pass. Compiled unconditionally so that the
@@ -891,6 +944,17 @@ mod tests {
                     scalar_reference_flow(t, stack),
                     "magnitude {magnitude}"
                 );
+                // The WASM SIMD128 chain, whose fc_0 reads the same bytes as `i16` pairs.
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                {
+                    assert!(!stack.fc_0_weights_pairs.is_empty());
+                    let wide = t.map(i16::from);
+                    assert_eq!(
+                        per_layer_flow_pairs(&wide, stack),
+                        scalar_reference_flow(t, stack),
+                        "pairs, magnitude {magnitude}"
+                    );
+                }
             }
         }
     }

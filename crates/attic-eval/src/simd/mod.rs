@@ -523,8 +523,8 @@ pub mod post_ft_kernel {
     pub use super::wasm_post_ft::ewm_one_perspective_txd;
     #[allow(unused_imports)]
     pub use super::wasm_post_ft::{
-        affine_u7, affine_u7_sparse, affine_u7_wide, clipped_relu, ewm_one_perspective,
-        sqr_clipped_relu,
+        affine_u7, affine_u7_pairs, affine_u7_sparse, affine_u7_wide, clamp_i16_to_u7_i16,
+        clipped_relu, ewm_one_perspective, sqr_clipped_relu,
     };
 }
 

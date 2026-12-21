@@ -856,6 +856,16 @@ pub struct NetworkStack {
     /// sparse-input AVX2/VNNI `fc_0` (`find_nnz` skips ~70-80% zero 4-byte
     /// chunks after EWM / ClippedReLU).
     pub(crate) fc_0_weights_col: Box<[i8]>,
+    /// `fc_0_weights` widened to `i16` and laid out `[input pair][output][2]`, for the standard
+    /// shapes' WASM SIMD128 fc_0, which reads the clamped accumulator as `i16` pairs
+    /// ([`crate::simd::wasm_post_ft::affine_u7_pairs`]). Empty on every other build and
+    /// whenever the dimensions do not fit that kernel.
+    #[cfg(all(
+        feature = "nnue_standard",
+        target_arch = "wasm32",
+        target_feature = "simd128"
+    ))]
+    pub(crate) fc_0_weights_pairs: Box<[i16]>,
     pub(crate) fc_1_biases: ArenaSlice<i32>,
     pub(crate) fc_1_weights: ArenaSlice<i8>,
     pub(crate) fc_2_biases: ArenaSlice<i32>,
@@ -997,10 +1007,40 @@ impl NetworkStack {
         } else {
             Box::new([])
         };
+        #[cfg(all(
+            feature = "nnue_standard",
+            target_arch = "wasm32",
+            target_feature = "simd128"
+        ))]
+        let fc_0_weights_pairs = if fc_kernels != FcKernels::Mismatched
+            && FC_0_INPUT_DIMS.is_multiple_of(16)
+            && FC_0_INPUT_DIMS <= 2048
+            && FC_0_OUTPUT_DIMS.is_multiple_of(4)
+        {
+            let pairs = FC_0_INPUT_DIMS / 2;
+            let mut packed = vec![0i16; pairs * FC_0_OUTPUT_DIMS * 2];
+            for p in 0..pairs {
+                for o in 0..FC_0_OUTPUT_DIMS {
+                    for k in 0..2 {
+                        packed[(p * FC_0_OUTPUT_DIMS + o) * 2 + k] =
+                            i16::from(fc_0_weights[o * FC_0_PADDED_INPUT_DIMS + p * 2 + k]);
+                    }
+                }
+            }
+            packed.into_boxed_slice()
+        } else {
+            Box::new([])
+        };
         Self {
             fc_0_biases,
             fc_0_weights,
             fc_0_weights_col,
+            #[cfg(all(
+                feature = "nnue_standard",
+                target_arch = "wasm32",
+                target_feature = "simd128"
+            ))]
+            fc_0_weights_pairs,
             fc_1_biases,
             fc_1_weights,
             fc_2_biases,

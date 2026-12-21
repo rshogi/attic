@@ -449,6 +449,27 @@ impl Accumulator {
     }
 }
 
+#[cfg(all(
+    feature = "nnue_standard",
+    target_arch = "wasm32",
+    target_feature = "simd128"
+))]
+impl Accumulator {
+    /// [`Self::output_transform`] with the bytes kept as `i16`, which the WASM SIMD128 fc_0
+    /// reads without narrowing.
+    #[inline]
+    pub(crate) fn output_transform_i16(&self, stm: Color, out: &mut [i16; FT_OUTPUT_DIMS]) {
+        let halves = [
+            &self.perspectives[stm.index()],
+            &self.perspectives[stm.flip().index()],
+        ];
+        let (chunks, _) = out.as_chunks_mut::<HIDDEN_SIZE>();
+        for (half, chunk) in halves.iter().zip(chunks) {
+            crate::simd::wasm_post_ft::clamp_i16_to_u7_i16(&half[..], chunk);
+        }
+    }
+}
+
 impl Default for Accumulator {
     fn default() -> Self {
         Self::new()
