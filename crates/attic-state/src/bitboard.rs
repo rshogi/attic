@@ -19,6 +19,9 @@ use crate::color::Color;
 use crate::movegen::{GOLD_STEPS, KING_STEPS, KNIGHT_STEPS, PAWN_STEPS, SILVER_STEPS};
 use crate::square::Square;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod simd128;
+
 /// The number of board squares (and meaningful low bits).
 const N: usize = Square::COUNT; // 81
 /// Files per board (= ranks per board); an index is `file * RANKS + rank`.
@@ -436,10 +439,17 @@ fn lane_eq(a: [u64; 2], b: [u64; 2]) -> bool {
     a[0] == b[0] && a[1] == b[1]
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
 fn lane_byte_reverse(a: [u64; 2]) -> [u64; 2] {
     [a[1].swap_bytes(), a[0].swap_bytes()]
 }
+
+// WebAssembly has no byte-swap instruction, so this is one `i8x16.shuffle`.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use simd128::lane_byte_reverse;
 
 #[cfg(not(target_arch = "x86_64"))]
 fn lane_byte_reverse_if(a: [u64; 2], reverse: bool) -> [u64; 2] {
@@ -1469,6 +1479,23 @@ fn rook_rank(s: usize, occ: Bitboard) -> Bitboard {
     let mask_lo = QUGIY_ROOK_MASK[s][0].p;
     let mask_hi = QUGIY_ROOK_MASK[s][1].p;
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    return Bitboard {
+        p: simd128::rook_rank(occ.p, mask_lo, mask_hi),
+    };
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    rook_rank_lanes(occ, mask_lo, mask_hi)
+}
+
+/// [`rook_rank`] on the two-lane helpers: the form every target but
+/// WebAssembly SIMD128 runs, and that one's oracle in the tests.
+#[cfg_attr(
+    all(target_arch = "wasm32", target_feature = "simd128", not(test)),
+    allow(dead_code)
+)]
+#[inline(always)]
+fn rook_rank_lanes(occ: Bitboard, mask_lo: [u64; 2], mask_hi: [u64; 2]) -> Bitboard {
     let rocc = lane_byte_reverse(occ.p);
     let (hi, lo) = lane_unpack(rocc, occ.p);
     let hi = lane_and(hi, mask_hi);
@@ -1491,6 +1518,23 @@ pub fn bishop_attacks(sq: Square, occ: Bitboard) -> Bitboard {
     let mask_lo = QUGIY_BISHOP_MASK[s][0].p;
     let mask_hi = QUGIY_BISHOP_MASK[s][1].p;
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    return Bitboard {
+        p: simd128::bishop_attacks(occ.p, &mask_lo, &mask_hi),
+    };
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    bishop_attacks_lanes(occ, mask_lo, mask_hi)
+}
+
+/// [`bishop_attacks`] on the `Bitboard256` helpers: the form every target but
+/// WebAssembly SIMD128 runs, and that one's oracle in the tests.
+#[cfg_attr(
+    all(target_arch = "wasm32", target_feature = "simd128", not(test)),
+    allow(dead_code)
+)]
+#[inline(always)]
+fn bishop_attacks_lanes(occ: Bitboard, mask_lo: [u64; 4], mask_hi: [u64; 4]) -> Bitboard {
     let occ2 = bb256_broadcast(occ.p);
     let rocc2 = bb256_broadcast(lane_byte_reverse(occ.p));
 
