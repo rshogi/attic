@@ -138,7 +138,7 @@ fn legal_moves(p: &Position) -> Vec<Move> {
 
 fn bestmove_lines(out: &str) -> Vec<&str> {
     out.lines()
-        .filter_map(|l| l.strip_prefix("bestmove "))
+        .filter_map(|l| l.strip_prefix("bestmove ")?.split_whitespace().next())
         .collect()
 }
 
