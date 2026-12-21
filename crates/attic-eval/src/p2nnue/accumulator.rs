@@ -15,6 +15,10 @@
 //! against its parent's and applies the rows that changed, unless the threat table
 //! (the layer stack's group) or the perspective's mirror differs, when it rebuilds
 //! from the list.
+//!
+//! [`Accumulator::derive_into_cached`] does all of this at the move. The search
+//! defers it to the node's evaluation instead (see `super::lazy`), which gives the
+//! same values; this eager form is its reference.
 
 use attic_state::{Color, Move, Piece, PieceKind, Position, Square};
 
@@ -60,12 +64,12 @@ impl Frame {
     }
 
     #[inline]
-    fn main_base(self) -> usize {
+    pub(super) fn main_base(self) -> usize {
         self.kb as usize * PIECE_INPUTS
     }
 
     #[inline]
-    fn opn_base(self) -> usize {
+    pub(super) fn opn_base(self) -> usize {
         KB16[self.kb as usize] as usize * PIECE_INPUTS
     }
 }
@@ -75,6 +79,11 @@ pub struct Accumulator {
     pub(super) ft: [[i16; FT]; 2],
     pub(super) opn: [[i16; OPN_W]; 2],
     pub(super) threat: [[i16; THREAT_OUT]; 2],
+    /// `threat` with the position's KH rows added, when `kh_ok` (only the lazy
+    /// path sets it; every other writer of `threat` clears it, and the evaluation
+    /// then adds the rows itself).
+    pub(super) kh_thr: [[i16; THREAT_OUT]; 2],
+    pub(super) kh_ok: bool,
     pub(super) psqt: [[i32; BUCKETS]; 2],
     pub(super) edges: EdgeList,
     pub(super) frames: [Frame; 2],
@@ -133,9 +142,8 @@ impl MoveDelta {
         king_moved: None,
     };
 
-    /// `p2nnue` tracks opening/main/threat accumulators and progress together
-    /// inside [`Accumulator::derive_into_cached`], so it derives via the cached
-    /// path rather than the single-HalfKA lazy queue.
+    /// `p2nnue` keeps its own lazy scheme (see [`Accumulator::push_lazy`]), not the
+    /// single-HalfKA queue this answers for.
     #[inline]
     pub fn is_both_incremental(&self) -> bool {
         false
@@ -178,13 +186,18 @@ impl MoveDelta {
         }
     }
 
+    /// The colour whose king the move moved, if one did.
+    pub fn king_moved(&self) -> Option<Color> {
+        self.king_moved
+    }
+
     pub fn half(&self, _perspective: Color) -> Option<&PerspectiveDelta> {
         None
     }
 }
 
 #[inline]
-fn packed(item: Item, persp: Color, mirror: bool) -> usize {
+pub(super) fn packed(item: Item, persp: Color, mirror: bool) -> usize {
     match item {
         Item::Board(p, sq) => board_packed(p, sq.index() as usize, persp, mirror),
         Item::Hand(kind, owner, k) => hand_bona(kind, owner, k, persp) as usize,
@@ -200,23 +213,40 @@ fn add_rows_i16(acc: &mut [i16], add: &[&[i16]], sub: &[&[i16]]) {
         avx2_rows(p, p, acc.len(), add, sub);
     }
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    {
-        for r in sub {
-            for (a, &w) in acc.iter_mut().zip(r.iter()) {
-                *a = a.wrapping_sub(w);
-            }
+    for k in (0..acc.len()).step_by(ROW_BLOCK) {
+        let mut v = [0i16; ROW_BLOCK];
+        v.copy_from_slice(&acc[k..k + ROW_BLOCK]);
+        rows_block(&mut v, k, add, sub);
+        acc[k..k + ROW_BLOCK].copy_from_slice(&v);
+    }
+}
+
+/// Columns the portable kernels keep in registers at a time.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+const ROW_BLOCK: usize = 64;
+
+/// `v += Σ add[k..] - Σ sub[k..]` over one block of columns, which the compiler
+/// keeps in vector registers across the rows.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+#[inline(always)]
+fn rows_block(v: &mut [i16; ROW_BLOCK], k: usize, add: &[&[i16]], sub: &[&[i16]]) {
+    for r in sub {
+        let r: &[i16; ROW_BLOCK] = r[k..k + ROW_BLOCK].try_into().expect("a whole block");
+        for (a, &w) in v.iter_mut().zip(r) {
+            *a = a.wrapping_sub(w);
         }
-        for r in add {
-            for (a, &w) in acc.iter_mut().zip(r.iter()) {
-                *a = a.wrapping_add(w);
-            }
+    }
+    for r in add {
+        let r: &[i16; ROW_BLOCK] = r[k..k + ROW_BLOCK].try_into().expect("a whole block");
+        for (a, &w) in v.iter_mut().zip(r) {
+            *a = a.wrapping_add(w);
         }
     }
 }
 
 /// `dst = src + Σ add - Σ sub`, in one pass.
 #[inline(always)]
-fn rows_into(dst: &mut [i16], src: &[i16], add: &[&[i16]], sub: &[&[i16]]) {
+pub(super) fn rows_into(dst: &mut [i16], src: &[i16], add: &[&[i16]], sub: &[&[i16]]) {
     assert_eq!(dst.len(), src.len());
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     // SAFETY: x86_64 + AVX2 is enabled at compile time; `avx2_rows` asserts `n` and row lengths.
@@ -224,9 +254,11 @@ fn rows_into(dst: &mut [i16], src: &[i16], add: &[&[i16]], sub: &[&[i16]]) {
         avx2_rows(src.as_ptr(), dst.as_mut_ptr(), dst.len(), add, sub);
     }
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    {
-        dst.copy_from_slice(src);
-        add_rows_i16(dst, add, sub);
+    for k in (0..dst.len()).step_by(ROW_BLOCK) {
+        let mut v = [0i16; ROW_BLOCK];
+        v.copy_from_slice(&src[k..k + ROW_BLOCK]);
+        rows_block(&mut v, k, add, sub);
+        dst[k..k + ROW_BLOCK].copy_from_slice(&v);
     }
 }
 
@@ -270,7 +302,7 @@ unsafe fn avx2_rows(sp: *const i16, ap: *mut i16, n: usize, add: &[&[i16]], sub:
 }
 
 #[inline(always)]
-fn add_threat_row(acc: &mut [i16; THREAT_OUT], w: &[i8], sign: i16) {
+pub(super) fn add_threat_row(acc: &mut [i16; THREAT_OUT], w: &[i8], sign: i16) {
     assert!(w.len() >= THREAT_OUT);
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     // SAFETY: x86_64 + AVX2 is enabled at compile time; `w` has at least `THREAT_OUT` (64) elements.
@@ -301,9 +333,9 @@ fn add_threat_row(acc: &mut [i16; THREAT_OUT], w: &[i8], sign: i16) {
 
 /// A Finny-table entry: an accumulator for one perspective and king frame, and the
 /// pieces it was last brought up to date with.
-struct CacheEntry<const W: usize> {
-    acc: [i16; W],
-    psqt: [i32; BUCKETS],
+pub(super) struct CacheEntry<const W: usize> {
+    pub(super) acc: [i16; W],
+    pub(super) psqt: [i32; BUCKETS],
     board: [u8; 81],
     hands: [[u8; 7]; 2],
     valid: bool,
@@ -357,8 +389,8 @@ fn piece_of(code: u8) -> Piece {
 /// The worker's Finny tables: for each perspective, king bucket and mirror, one
 /// for the main transformer and one for the opening one.
 pub struct FinnyCache {
-    main: Box<[CacheEntry<FT>]>,
-    opn: Box<[CacheEntry<OPN_W>]>,
+    pub(super) main: Box<[CacheEntry<FT>]>,
+    pub(super) opn: Box<[CacheEntry<OPN_W>]>,
 }
 
 impl Default for FinnyCache {
@@ -377,19 +409,19 @@ impl FinnyCache {
 }
 
 #[inline]
-fn slot(persp: Color, f: Frame) -> usize {
+pub(super) fn slot(persp: Color, f: Frame) -> usize {
     (persp.index() * 45 + f.kb as usize) * 2 + f.mirror as usize
 }
 
 #[inline]
-fn opn_slot(persp: Color, f: Frame) -> usize {
+pub(super) fn opn_slot(persp: Color, f: Frame) -> usize {
     (persp.index() * OPN_KB + KB16[f.kb as usize] as usize) * 2 + f.mirror as usize
 }
 
 /// Bring `e` up to `pos`, applying only the rows that changed. `row` maps a
 /// feature to its row.
 #[allow(clippy::too_many_arguments)]
-fn refresh_entry<'n, const W: usize>(
+pub(super) fn refresh_entry<'n, const W: usize>(
     e: &mut CacheEntry<W>,
     pos: &Position,
     persp: Color,
@@ -504,6 +536,8 @@ impl Accumulator {
             ft: [[0; FT]; 2],
             opn: [[0; OPN_W]; 2],
             threat: [[0; THREAT_OUT]; 2],
+            kh_thr: [[0; THREAT_OUT]; 2],
+            kh_ok: false,
             psqt: [[0; BUCKETS]; 2],
             edges: EdgeList::new(),
             frames: [Frame {
@@ -553,6 +587,7 @@ impl Accumulator {
         self.set_position(net, pos);
         self.main_ok = false;
         self.threat_ok = false;
+        self.kh_ok = false;
         self.opn_ok = false;
         if self.lam < 256 {
             self.refresh_main(net, pos);
@@ -605,6 +640,7 @@ impl Accumulator {
             }
         }
         self.threat_ok = true;
+        self.kh_ok = false;
     }
 
     fn refresh_opn(&mut self, net: &P2Network, pos: &Position) {
@@ -671,6 +707,7 @@ impl Accumulator {
             net.progress.step(post_pos, src.prog, delta)
         };
         dst.set_prog(prog, post_pos);
+        dst.kh_ok = false;
         let need_main = dst.lam < 256;
         let need_opn = dst.lam > 0;
 

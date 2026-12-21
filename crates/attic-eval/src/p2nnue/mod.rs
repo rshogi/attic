@@ -23,18 +23,25 @@
 //! the reference's other architectures, heads and experiments are left out. The
 //! defines it was built with change how the reference computes, never what: the
 //! lazy threat accumulator, the piecewise catch-up and the sparse first layer are
-//! all exact. They are reproduced here by what they compute.
+//! all exact. They are reproduced here by what they compute, and the search uses
+//! the same three ideas for speed (see [`lazy`] and [`fc0`]), each of which gives
+//! the eager, dense value bit for bit.
 //!
 //! Ported from `source/eval/p2nnue/` of p2shogi v9.
 
 mod accumulator;
+mod fc0;
 mod features;
 mod forward;
 mod kh;
+mod lazy;
 mod net;
 pub mod params;
 mod progress;
 mod reader;
+mod synthetic;
+#[cfg(test)]
+mod tests;
 mod threat;
 
 use std::path::Path;
@@ -42,10 +49,13 @@ use std::path::Path;
 use attic_state::{Color, Position};
 
 pub use accumulator::{Accumulator, FinnyCache, MoveDelta, PerspectiveDelta};
-use forward::{propagate_main, propagate_opn, transform};
+use fc0::{NNZ_SLACK, transform_nnz};
+use forward::{propagate_main, propagate_opn};
 use net::{BUCKETS, FT, HALF, OPN_HALF, OPN_W};
 use params::get;
 pub use progress::EvalList;
+#[doc(hidden)]
+pub use synthetic::synthetic_network;
 use threat::THREAT_OUT;
 
 use crate::types::NnueError;
@@ -475,7 +485,7 @@ pub struct Breakdown {
 struct AlignedI16<const N: usize>([i16; N]);
 
 #[inline(always)]
-fn add_kh_row(acc: &mut [i16; threat::THREAT_OUT], row: &[i16]) {
+pub(super) fn add_kh_row(acc: &mut [i16; threat::THREAT_OUT], row: &[i16]) {
     assert!(row.len() >= threat::THREAT_OUT);
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     // SAFETY: x86_64 + AVX2 is enabled at compile time; both buffers hold 64 `i16`s.
@@ -497,16 +507,31 @@ fn add_kh_row(acc: &mut [i16; threat::THREAT_OUT], row: &[i16]) {
 
 fn opn_raw(net: &P2Network, acc: &Accumulator, stm: Color, bucket: usize) -> i32 {
     let mut tr = AlignedI16([0i16; OPN_W]);
-    transform(&acc.opn[stm.index()], None, &mut tr.0[..OPN_HALF]);
-    transform(&acc.opn[stm.flip().index()], None, &mut tr.0[OPN_HALF..]);
-    propagate_opn(&net.opn_heads[bucket], &tr.0)
+    let mut nnz = [0u16; OPN_W / 2 + NNZ_SLACK];
+    let (s, n) = (stm.index(), stm.flip().index());
+    let len = transform_nnz(&acc.opn[s], None, &mut tr.0[..OPN_HALF], &mut nnz, 0, 0);
+    let half_pairs = (OPN_HALF / 2) as u16;
+    let len = transform_nnz(
+        &acc.opn[n],
+        None,
+        &mut tr.0[OPN_HALF..],
+        &mut nnz,
+        len,
+        half_pairs,
+    );
+    // SAFETY: the two `transform_nnz` calls list the pairs of `tr`'s halves as
+    // `0..OPN_HALF / 2` and `OPN_HALF / 2..OPN_W / 2` (each appends entries below
+    // its `base + OPN_HALF / 2`), so every entry is below `OPN_W / 2`.
+    unsafe { propagate_opn(&net.opn_heads[bucket], &tr.0, &nnz[..len]) }
 }
 
 fn main_raw(net: &P2Network, acc: &Accumulator, pos: &Position, stm: Color) -> (i32, i32) {
     let (s, n) = (stm.index(), stm.flip().index());
     let bucket = acc.bucket as usize;
     let mut thr = [acc.threat[0], acc.threat[1]];
-    if net.kh.active() {
+    if acc.kh_ok {
+        thr = acc.kh_thr;
+    } else if net.kh.active() {
         let mut feats = [[0u16; kh::MAX_FEATURES]; 2];
         let mut count = [0usize; 2];
         net.kh.features(pos, &mut feats, &mut count);
@@ -517,9 +542,19 @@ fn main_raw(net: &P2Network, acc: &Accumulator, pos: &Position, stm: Color) -> (
         }
     }
     let mut tr = AlignedI16([0i16; FT]);
-    transform(&acc.ft[s], Some(&thr[s]), &mut tr.0[..HALF]);
-    transform(&acc.ft[n], Some(&thr[n]), &mut tr.0[HALF..]);
-    let raw = propagate_main(&net.stacks[bucket], &tr.0);
+    let mut nnz = [0u16; FT / 2 + NNZ_SLACK];
+    let len = transform_nnz(&acc.ft[s], Some(&thr[s]), &mut tr.0[..HALF], &mut nnz, 0, 0);
+    let half_pairs = (HALF / 2) as u16;
+    let len = transform_nnz(
+        &acc.ft[n],
+        Some(&thr[n]),
+        &mut tr.0[HALF..],
+        &mut nnz,
+        len,
+        half_pairs,
+    );
+    // SAFETY: as in `opn_raw`: every listed pair is below `HALF / 2 + HALF / 2 = FT / 2`.
+    let raw = unsafe { propagate_main(&net.stacks[bucket], &tr.0, &nnz[..len]) };
     let psqt = acc.psqt[s][bucket].wrapping_sub(acc.psqt[n][bucket]) / 2;
     (raw, psqt)
 }
@@ -568,6 +603,7 @@ pub fn evaluate(net: &P2Network, pos: &Position) -> i32 {
 /// The static evaluation of `pos` from its accumulator.
 #[inline]
 pub fn evaluate_with(net: &P2Network, acc: &Accumulator, pos: &Position) -> i32 {
+    debug_assert!(acc.is_materialized_for(i32::from(acc.lam)));
     let stm = pos.side_to_move();
     let bucket = acc.bucket as usize;
     let fv = eff_fv(acc.prog, bucket);
