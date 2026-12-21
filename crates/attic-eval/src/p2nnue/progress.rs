@@ -86,6 +86,13 @@ impl Progress {
         })
     }
 
+    /// Coefficients given directly (`[king square][BonaPiece]`, [`WEIGHTS`] of
+    /// them), for synthetic networks.
+    pub(super) fn from_weights(weights: Box<[f32]>) -> Self {
+        assert_eq!(weights.len(), WEIGHTS);
+        Progress { weights }
+    }
+
     pub(super) fn replicate(&self) -> Self {
         Progress {
             weights: self.weights.clone(),

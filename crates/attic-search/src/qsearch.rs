@@ -17,8 +17,9 @@
 //! assertion in [`QSearch::static_eval`] re-checks the identity at every
 //! evaluation point. Whether a child is derived eagerly on `do_move` or lazily on
 //! first evaluation is behaviourally identical: most shapes queue a non-king
-//! move's delta, and threat32 defers every derive to the node's evaluation,
-//! diffing from the nearest materialized ancestor.
+//! move's delta, and threat32 and p2nnue defer every derive to the node's
+//! evaluation, from the nearest materialized ancestor (p2nnue carrying its
+//! path-dependent progress sum eagerly).
 //!
 //! # History tables
 //!
@@ -502,9 +503,14 @@ pub struct QSearch<'a> {
     /// materialized. Pending incremental deltas for `(acc_computed_depth + 1)..=acc_depth`
     /// sit in [`Self::acc_deltas`] and are applied lazily only when
     /// [`Self::static_eval`] (or a king-move rebuild) needs them.
-    #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+    #[cfg(not(any(
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "p2nnue"
+    )))]
     acc_computed_depth: usize,
-    /// Pending per-ply incremental deltas for lazy accumulator evaluation.
+    /// Pending per-ply incremental deltas for lazy accumulator evaluation. Under
+    /// p2nnue, `acc_deltas[d]` is the move from slot `d - 1` to slot `d` (see
+    /// [`Accumulator::materialize`]), whether or not slot `d` is materialized.
     #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
     acc_deltas: Box<[MoveDelta; ACC_LEN]>,
     /// threat32's lazy materialization: `acc_nearest_valid[d]` is the deepest
@@ -782,7 +788,10 @@ impl<'a> QSearch<'a> {
                 .map_err(|_| ())
                 .expect("ACC_LEN slots collected"),
             acc_depth: 0,
-            #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+            #[cfg(not(any(
+                feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+                feature = "p2nnue"
+            )))]
             acc_computed_depth: 0,
             #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
             acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
@@ -1149,7 +1158,10 @@ impl<'a> QSearch<'a> {
     }
 
     /// Materialize any pending lazy accumulator deltas up to `self.acc_depth`.
-    #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+    #[cfg(not(any(
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "p2nnue"
+    )))]
     #[inline]
     fn ensure_accumulator(&mut self, _pos: &Position) {
         let target = self.acc_depth;
@@ -1188,6 +1200,24 @@ impl<'a> QSearch<'a> {
             );
             self.acc_nearest_valid[target] = target as u16;
         }
+    }
+
+    /// Materialize the accumulators the current node's evaluation reads. Every
+    /// slot on the path carries its progress sum (see
+    /// [`Self::push_accumulator`]); each accumulator is caught up from the
+    /// nearest ancestor holding it, by the moves queued since, or rebuilt from
+    /// the Finny table. `pos` is the live position (or it with the turn passed).
+    #[cfg(feature = "p2nnue")]
+    #[inline]
+    fn ensure_accumulator(&mut self, pos: &Position) {
+        let d = self.acc_depth;
+        Accumulator::materialize(
+            &mut self.acc_stack[..=d],
+            &self.acc_deltas[..=d],
+            self.net,
+            pos,
+            &mut self.finny,
+        );
     }
 
     /// Prefetch the child node's continuation-correction-history entries
@@ -1254,7 +1284,10 @@ impl<'a> QSearch<'a> {
     #[inline]
     fn reset_accumulator_depth(&mut self) {
         self.acc_depth = 0;
-        #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+        #[cfg(not(any(
+            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+            feature = "p2nnue"
+        )))]
         {
             self.acc_computed_depth = 0;
         }
@@ -1301,7 +1334,28 @@ impl<'a> QSearch<'a> {
             self.acc_depth = next;
         }
 
-        #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+        // p2nnue carries only the progress sum here, which follows the path and
+        // cannot be recovered later; the accumulators wait for the node to
+        // evaluate (`ensure_accumulator`).
+        #[cfg(feature = "p2nnue")]
+        {
+            let d = self.acc_depth;
+            let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
+            Accumulator::push_lazy(
+                &parent_slots[d],
+                &mut child_slots[0],
+                self.net,
+                post_pos,
+                delta,
+            );
+            self.acc_deltas[d + 1] = *delta;
+            self.acc_depth = d + 1;
+        }
+
+        #[cfg(not(any(
+            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+            feature = "p2nnue"
+        )))]
         {
             #[cfg(not(any(feature = "sfnn_threat", feature = "hce")))]
             if delta.is_both_incremental() {
@@ -1335,7 +1389,10 @@ impl<'a> QSearch<'a> {
     #[inline]
     fn pop_accumulator(&mut self) {
         self.acc_depth -= 1;
-        #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+        #[cfg(not(any(
+            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+            feature = "p2nnue"
+        )))]
         if self.acc_computed_depth > self.acc_depth {
             self.acc_computed_depth = self.acc_depth;
         }
@@ -6337,3 +6394,7 @@ mod tests {
 #[cfg(all(test, feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 #[path = "threat32_lazy_acc_tests.rs"]
 mod threat32_lazy_acc_tests;
+
+#[cfg(all(test, feature = "p2nnue"))]
+#[path = "p2nnue_tests.rs"]
+mod p2nnue_tests;

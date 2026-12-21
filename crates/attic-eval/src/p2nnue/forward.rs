@@ -16,10 +16,14 @@
 //! Ported from `p2nnue.cpp` (`transform_x`, `propagate_bucket`) and `p2nnue_opn.h`
 //! (`transform`, `propagate`).
 
+use super::fc0;
 use super::net::{
-    FT, FT_CLAMP, FT_MS, FT_TRS, HALF, L1, L2_PAD, L3, MAIN, OPN_HALF, OPN_L1, OPN_L2,
-    OPN_L2IN_PAD, OPN_M, OPN_W, OpnHead, Stack,
+    FT, HALF, L1, L2_PAD, L3, MAIN, OPN_HALF, OPN_L1, OPN_L2, OPN_L2IN_PAD, OPN_M, OPN_W, OpnHead,
+    Stack,
 };
+#[cfg(test)]
+use super::net::{FT_CLAMP, FT_KS, FT_MS, FT_TRS};
+#[cfg(test)]
 use super::threat::THREAT_OUT;
 
 const ACT_MAX: i32 = 127 << 2;
@@ -31,8 +35,10 @@ fn clampi(v: i32, lo: i32, hi: i32) -> i32 {
 }
 
 /// One perspective's transform into `out[..W/2]`. `thr` (the threat columns, 64
-/// of them: 32 for each half) is added to the first 32 columns of each half.
-#[inline]
+/// of them: 32 for each half) is added to the first 32 columns of each half. The
+/// evaluation uses [`fc0::transform_nnz`], which also lists the non-zero pairs;
+/// this is its reference.
+#[cfg(test)]
 pub(super) fn transform(a: &[i16], thr: Option<&[i16; THREAT_OUT]>, out: &mut [i16]) {
     let half = a.len() / 2;
     assert!(out.len() >= half);
@@ -45,8 +51,8 @@ pub(super) fn transform(a: &[i16], thr: Option<&[i16; THREAT_OUT]>, out: &mut [i
     transform_scalar(a, thr, &mut out[..half]);
 }
 
-#[allow(dead_code)]
-fn transform_scalar(a: &[i16], thr: Option<&[i16; THREAT_OUT]>, out: &mut [i16]) {
+#[cfg(test)]
+pub(super) fn transform_scalar(a: &[i16], thr: Option<&[i16; THREAT_OUT]>, out: &mut [i16]) {
     let half = a.len() / 2;
     let t_half = THREAT_OUT / 2;
     for j in 0..half {
@@ -55,8 +61,8 @@ fn transform_scalar(a: &[i16], thr: Option<&[i16; THREAT_OUT]>, out: &mut [i16])
         if let Some(t) = thr
             && j < t_half
         {
-            lo = lo.wrapping_add(t[j].wrapping_shl(FT_KS_SHIFT));
-            hi = hi.wrapping_add(t[t_half + j].wrapping_shl(FT_KS_SHIFT));
+            lo = lo.wrapping_add(t[j].wrapping_shl(FT_KS));
+            hi = hi.wrapping_add(t[t_half + j].wrapping_shl(FT_KS));
         }
         let lo = i32::from(lo.clamp(0, FT_CLAMP));
         let hi = i32::from(hi.clamp(0, FT_CLAMP));
@@ -64,11 +70,15 @@ fn transform_scalar(a: &[i16], thr: Option<&[i16; THREAT_OUT]>, out: &mut [i16])
     }
 }
 
-const FT_KS_SHIFT: u32 = super::net::FT_KS;
-
-/// `out[o] = (bias[o] << FT_MS + w[o] . x) >> FT_MS` for a row-major `w`.
-#[allow(dead_code)]
-fn first_layer_scalar<const N: usize>(x: &[i16], w: &[i8], bias: &[i32; N], out: &mut [i32; N]) {
+/// `out[o] = (bias[o] << FT_MS + w[o] . x) >> FT_MS` for a row-major `w`: the
+/// dense reference of [`fc0::first_layer`].
+#[cfg(test)]
+pub(super) fn first_layer_scalar<const N: usize>(
+    x: &[i16],
+    w: &[i8],
+    bias: &[i32; N],
+    out: &mut [i32; N],
+) {
     let inp = x.len();
     for o in 0..N {
         let row = &w[o * inp..(o + 1) * inp];
@@ -81,7 +91,7 @@ fn first_layer_scalar<const N: usize>(x: &[i16], w: &[i8], bias: &[i32; N], out:
 }
 
 /// `out[o] = bias[o] + w[o] . x` for a row-major `w` whose rows are `x.len()` long.
-#[allow(dead_code)]
+#[cfg_attr(all(target_arch = "x86_64", target_feature = "avx2"), allow(dead_code))]
 fn affine_scalar<const N: usize>(x: &[i16], w: &[i8], bias: &[i32; N], out: &mut [i32; N]) {
     let inp = x.len();
     for o in 0..N {
@@ -119,7 +129,7 @@ fn tail<const M: usize, const OUT2: usize, const PAD: usize>(
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     // SAFETY: x86_64 + AVX2 is enabled at compile time; `w1_pairs` is `[PAD / 2][OUT2][2]`.
     unsafe {
-        avx2::affine_pairs::<OUT2, false>(&l2in.0, w1_pairs, b1, &mut l2out);
+        avx2::affine_pairs::<OUT2>(&l2in.0, w1_pairs, b1, &mut l2out);
     }
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
     {
@@ -135,29 +145,29 @@ fn tail<const M: usize, const OUT2: usize, const PAD: usize>(
     (out4.wrapping_add(2) >> 2).wrapping_add(l1[M])
 }
 
-/// The main network's raw output for layer stack `s` from the transformed `tr[..FT]`.
-pub(super) fn propagate_main(s: &Stack, tr: &[i16; FT]) -> i32 {
+/// The main network's raw output for layer stack `s` from the transformed `tr[..FT]`,
+/// whose non-zero pairs are `nnz` (see [`fc0::transform_nnz`]).
+///
+/// # Safety
+/// Every entry of `nnz` must be below `FT / 2`, as [`fc0::first_layer`] requires.
+pub(super) unsafe fn propagate_main(s: &Stack, tr: &[i16; FT], nnz: &[u16]) -> i32 {
     let mut l1 = [0i32; L1];
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: x86_64 + AVX2 is enabled at compile time; `w0_pairs` is `[FT / 2][L1][2]`.
-    unsafe {
-        avx2::affine_pairs::<L1, true>(tr, &s.w0_pairs, &s.b0, &mut l1);
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    first_layer_scalar::<L1>(tr, &s.w0, &s.b0, &mut l1);
+    // SAFETY: `nnz` is below `FT / 2 = tr.len() / 2` (this function's contract), and
+    // `w0_pairs` is `[FT / 2][L1][2]`.
+    unsafe { fc0::first_layer::<L1>(tr, nnz, &s.w0_pairs, &s.b0, &mut l1) };
     tail::<MAIN, L3, L2_PAD>(&l1, 19, 5, &s.w1, &s.w1_pairs, &s.b1, &s.w2, s.b2)
 }
 
-/// The opening network's raw output for head `h` from the transformed `tr[..OPN_W]`.
-pub(super) fn propagate_opn(h: &OpnHead, tr: &[i16; OPN_W]) -> i32 {
+/// The opening network's raw output for head `h` from the transformed
+/// `tr[..OPN_W]`, whose non-zero pairs are `nnz`.
+///
+/// # Safety
+/// Every entry of `nnz` must be below `OPN_W / 2`, as [`fc0::first_layer`] requires.
+pub(super) unsafe fn propagate_opn(h: &OpnHead, tr: &[i16; OPN_W], nnz: &[u16]) -> i32 {
     let mut l1 = [0i32; OPN_L1];
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: x86_64 + AVX2 is enabled at compile time; `w0_pairs` is `[OPN_W / 2][OPN_L1][2]`.
-    unsafe {
-        avx2::affine_pairs::<OPN_L1, true>(tr, &h.w0_pairs, &h.b0, &mut l1);
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    first_layer_scalar::<OPN_L1>(tr, &h.w0, &h.b0, &mut l1);
+    // SAFETY: `nnz` is below `OPN_W / 2 = tr.len() / 2` (this function's contract),
+    // and `w0_pairs` is `[OPN_W / 2][OPN_L1][2]`.
+    unsafe { fc0::first_layer::<OPN_L1>(tr, nnz, &h.w0_pairs, &h.b0, &mut l1) };
     tail::<OPN_M, OPN_L2, OPN_L2IN_PAD>(&l1, 17, 4, &h.w1, &h.w1_pairs, &h.b1, &h.w2, h.b2)
 }
 
@@ -167,11 +177,13 @@ const _: () = assert!(HALF * 2 == FT && OPN_HALF * 2 == OPN_W);
 mod avx2 {
     use std::arch::x86_64::*;
 
-    use super::{FT_CLAMP, FT_MS, THREAT_OUT};
+    #[cfg(test)]
+    use super::{FT_CLAMP, THREAT_OUT};
 
     /// The transform; see the module documentation. `mulhi(lo << 4, hi << 2)` is
     /// `(lo * hi * 64) >> 16 = (lo * hi) >> 10` exactly, both factors being in
     /// `0..=2032` so the shifted ones fit in `i16`.
+    #[cfg(test)]
     #[target_feature(enable = "avx2")]
     pub(super) unsafe fn transform(a: &[i16], thr: Option<&[i16; THREAT_OUT]>, out: &mut [i16]) {
         let half = a.len() / 2;
@@ -211,12 +223,11 @@ mod avx2 {
         }
     }
 
-    /// `out[o] = bias[o] + w[o] . x` (or `(bias[o] << FT_MS + w[o] . x) >> FT_MS`
-    /// when `SHIFTED`), with `w` interleaved as `[x.len() / 2][N][2]` `i16`. Input
-    /// pairs that are both zero are skipped: their products are zero, and integer
-    /// addition does not depend on order.
+    /// `out[o] = bias[o] + w[o] . x`, with `w` interleaved as `[x.len() / 2][N][2]`
+    /// `i16`. Input pairs that are both zero are skipped: their products are zero,
+    /// and integer addition does not depend on order.
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn affine_pairs<const N: usize, const SHIFTED: bool>(
+    pub(super) unsafe fn affine_pairs<const N: usize>(
         x: &[i16],
         w: &[i16],
         bias: &[i32; N],
@@ -230,12 +241,7 @@ mod avx2 {
         for (g, a) in acc.iter_mut().enumerate().take(ng) {
             // SAFETY: `bias` has `N` elements.
             unsafe {
-                let b = _mm256_loadu_si256(bias.as_ptr().add(g * 8) as *const __m256i);
-                *a = if SHIFTED {
-                    _mm256_slli_epi32::<{ FT_MS as i32 }>(b)
-                } else {
-                    b
-                };
+                *a = _mm256_loadu_si256(bias.as_ptr().add(g * 8) as *const __m256i);
             }
         }
         let xp = x.as_ptr() as *const i32;
@@ -273,13 +279,8 @@ mod avx2 {
             p0 += 8;
         }
         for (g, &a) in acc.iter().enumerate().take(ng) {
-            let r = if SHIFTED {
-                _mm256_srai_epi32::<{ FT_MS as i32 }>(a)
-            } else {
-                a
-            };
             // SAFETY: `out` has `N` elements.
-            unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(g * 8) as *mut __m256i, r) };
+            unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(g * 8) as *mut __m256i, a) };
         }
     }
 }
