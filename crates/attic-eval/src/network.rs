@@ -201,6 +201,25 @@ pub fn evaluate_with_txd_rows(
 #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
 pub const SCORE_LIMIT: i32 = 31_753;
 
+/// Whether this build's chain runs fc_0 on the sparse-input kernel (on a stack that has the
+/// column-major copy of its weights): an AVX2 or WASM SIMD128 build, the latter only from 512
+/// inputs up, and not the 1536 shape's fused AVX-512 VNNI chain, which is dense. The load-time
+/// lane order ([`crate::lane_order`]) pays only where this holds.
+// A dense standard-shape build reads it nowhere.
+#[allow(dead_code)]
+pub(crate) const SPARSE_FC_0: bool = cfg!(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+)) && (!cfg!(target_arch = "wasm32")
+    || FC_0_INPUT_DIMS >= 512)
+    && !cfg!(all(
+        feature = "sfnn_halfkahm2_1536_15_32_k3k3",
+        target_arch = "x86_64",
+        target_feature = "avx512f",
+        target_feature = "avx512bw",
+        target_feature = "avx512vnni"
+    ));
+
 /// Layer-stack forward pass over the transformed byte buffer, returning the raw
 /// network output before [`fv_scale`].
 ///
@@ -274,8 +293,7 @@ fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) 
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
-    let use_sparse = !stack.fc_0_weights_col.is_empty()
-        && (!cfg!(target_arch = "wasm32") || FC_0_INPUT_DIMS >= 512);
+    let use_sparse = SPARSE_FC_0 && !stack.fc_0_weights_col.is_empty();
     #[cfg(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")
@@ -389,8 +407,7 @@ fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> 
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
-    let use_sparse = !stack.fc_0_weights_col.is_empty()
-        && (!cfg!(target_arch = "wasm32") || FC_0_INPUT_DIMS >= 512);
+    let use_sparse = SPARSE_FC_0 && !stack.fc_0_weights_col.is_empty();
     #[cfg(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")

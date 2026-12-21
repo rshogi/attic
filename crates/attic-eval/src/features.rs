@@ -209,6 +209,13 @@ pub(crate) fn board_plane(kind: PieceKind, promoted: bool, is_friend: bool) -> u
     if is_friend { friend } else { enemy }
 }
 
+/// [`board_plane`] for `const` tables (the progress sum builds one per piece code).
+#[cfg(not(feature = "sym"))]
+pub(crate) const fn board_plane_const(kind: PieceKind, promoted: bool, is_friend: bool) -> usize {
+    let (friend, enemy) = BOARD_PLANE[kind.index()][promoted as usize];
+    if is_friend { friend } else { enemy }
+}
+
 /// Friend/enemy hand-plane base for a held piece kind. Kings are never held in
 /// hand, so passing one is a caller bug.
 #[inline]
