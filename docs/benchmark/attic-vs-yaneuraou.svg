@@ -1,16 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1030" height="1333" viewBox="0 0 1030 1333" role="img" aria-labelledby="title">
-<title id="title">Search speed · Attic 9.96.1 vs YaneuraOu AVX2 = 1.00×</title>
+<title id="title">Search speed · Attic vs YaneuraOu AVX2 = 1.00×</title>
 <rect width="1030" height="1333" rx="12" fill="#f8fafc"/>
 <g font-family="system-ui,sans-serif" fill="#163047">
-<text x="22" y="33" font-size="20" font-weight="600">Search speed · Attic 9.96.1 vs YaneuraOu AVX2 = 1.00×</text>
+<text x="22" y="33" font-size="20" font-weight="600">Search speed · Attic vs YaneuraOu AVX2 = 1.00×</text>
 <rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>
 <text x="45" y="63" font-size="14">YaneuraOu AVX2</text>
 <rect x="210" y="51" width="13" height="13" rx="2" fill="#087b70"/>
-<text x="231" y="63" font-size="14">Attic 9.96.1 AVX2 (LLVM PGO)</text>
-<rect x="465" y="51" width="13" height="13" rx="2" fill="#87a5bf"/>
-<text x="486" y="63" font-size="14">YaneuraOu WASM</text>
-<rect x="655" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>
-<text x="676" y="63" font-size="14">Attic 9.96.1 WASM</text>
+<text x="231" y="63" font-size="14">Attic AVX2 (LLVM PGO)</text>
+<rect x="416" y="51" width="13" height="13" rx="2" fill="#87a5bf"/>
+<text x="437" y="63" font-size="14">YaneuraOu WASM</text>
+<rect x="606" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>
+<text x="627" y="63" font-size="14">Attic WASM</text>
 <rect x="13" y="82" width="1004" height="111" rx="5" fill="#edf3f8"/>
 <text x="24" y="106" font-family="monospace" font-size="15">nnue_kp_256x2_32_32</text>
 <rect x="397" y="94" width="255.31" height="16" rx="3" fill="#40688d"/>
@@ -95,12 +95,12 @@
 <text x="24" y="1042" font-family="monospace" font-size="15">sfnn_halfkahm2_threat_1024_15_64_8gp</text>
 <rect x="397" y="1030" width="255.31" height="16" rx="3" fill="#40688d"/>
 <text class="value" x="662.31" y="1043" font-size="14">1.00×</text>
-<rect x="397" y="1053" width="424.24" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="831.24" y="1066" font-size="14">1.66×</text>
+<rect x="397" y="1053" width="456.19" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="863.19" y="1066" font-size="14">1.79×</text>
 <rect x="397" y="1076" width="185.61" height="16" rx="3" fill="#87a5bf"/>
 <text class="value" x="592.61" y="1089" font-size="14">0.73×</text>
-<rect x="397" y="1099" width="214.44" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="621.44" y="1112" font-size="14">0.84×</text>
+<rect x="397" y="1099" width="228.84" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="635.84" y="1112" font-size="14">0.90×</text>
 <rect x="13" y="1135" width="1004" height="88" rx="5" fill="#f8fafc"/>
 <text x="24" y="1159" font-family="monospace" font-size="15">sfnn_halfkahm2txd_768_15_32_k3k3</text>
 <rect x="397" y="1147" width="255.31" height="16" rx="3" fill="#40688d"/>
@@ -113,9 +113,9 @@
 <text x="24" y="1253" font-family="monospace" font-size="15">p2nnue_halfkahm_1024_15_32_opn_kh</text>
 <rect x="397" y="1241" width="255.31" height="16" rx="3" fill="#40688d"/>
 <text class="value" x="662.31" y="1254" font-size="14">1.00×</text>
-<rect x="397" y="1264" width="176.38" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="583.38" y="1277" font-size="14">0.69×</text>
-<rect x="397" y="1287" width="67.22" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="474.22" y="1300" font-size="14">0.26×</text>
+<rect x="397" y="1264" width="218.27" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="625.27" y="1277" font-size="14">0.85×</text>
+<rect x="397" y="1287" width="84.89" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="491.89" y="1300" font-size="14">0.33×</text>
 </g>
 </svg>
