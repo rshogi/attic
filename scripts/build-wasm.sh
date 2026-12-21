@@ -20,6 +20,7 @@ case "$variant" in
   sirius) feature=sfnn_halfkahm2_threat_1024_15_64_8gp ;;
   rijin) feature=sfnn_halfkahm2txd_768_15_32_k3k3 ;;
   p2shogi) feature=p2nnue_halfkahm_1024_15_32_opn_kh ;;
+  threat32) feature=sfnn_halfkahm2_threat_1024_32_32_progress8 ;;
   hce) feature=hce_material_17 ;;
   hce-mobility) feature=hce_mobility_107_57 ;;
   *) echo "Unknown WASM variant: $variant" >&2; exit 2 ;;
