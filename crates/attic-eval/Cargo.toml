@@ -68,7 +68,9 @@ p2nnue_halfkahm_1024_15_32_opn_kh = ["p2nnue"]
 # (the standard NNUE layout with the architecture string ending
 # `Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8{LayerStack=8}`, or the older
 # `Network=NAGISA_V5_1024_32_32{LayerStack=8}`, not a stock YaneuraOu NNUE file) plus the
-# four side tables beside it. No weights are built in.
+# four side tables beside it, or as a single file whose architecture string adds `;Tables=1`
+# and which carries the four tables and their SHA-256 after the eighth stack. No weights are
+# built in.
 # Behind the names the search binds to, like `sym`, `hce` and `p2nnue`; `sha2` and
 # `serde_json` are pulled in only for its loader. See `src/threat32/`.
 # It is a 10.00beta shape only: selecting it also turns on `yo10` here and in `attic-state`.

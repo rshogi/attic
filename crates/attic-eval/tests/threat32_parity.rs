@@ -4,9 +4,10 @@
 //! taken from a local reference build; neither is in the repository:
 //!
 //! * `ATTIC_THREAT32_MODEL` (required): the `EvalDir` holding `nn.bin`, or the
-//!   `nn.bin` path itself. Either layout: the NNUE `nn.bin` with its four sidecars
-//!   (`progress.bin`, `aux-bases.bin`, `aux-relations.bin`, `piece-attack-map.bin`), or
-//!   the legacy NAGISA-NNBIN container. Without it the test prints a notice and passes.
+//!   `nn.bin` path itself. Any layout: the NNUE `nn.bin` with its four sidecars
+//!   (`progress.bin`, `aux-bases.bin`, `aux-relations.bin`, `piece-attack-map.bin`), the
+//!   single-file NNUE `nn.bin` (`;Tables=1`, the tables inside it), or the legacy
+//!   NAGISA-NNBIN container. Without it the test prints a notice and passes.
 //! * `ATTIC_THREAT32_EVAL` (optional): a JSONL oracle, one object a line with `sfen`
 //!   (`<board> <side> <hand> <ply>`, optionally prefixed by `sfen `) and `native`, the
 //!   reference's static evaluation from the side to move. Other fields (`index`,

@@ -221,7 +221,7 @@ jobs:
           | `sirius` | `nn.bin` for `sfnn_halfkahm2_threat_1024_15_64_8gp` (Sirius) |
           | `rijin` | `nn.bin` for `sfnn_halfkahm2txd_768_15_32_k3k3` (Rijin 1.0) |
           | `p2shogi` | `nn.bin`, `opn.bin`, `kh.bin`, `progress.bin` for `p2nnue_halfkahm_1024_15_32_opn_kh` (p2shogi v9) |
-          | `threat32` | `nn.bin`, `progress.bin`, `aux-bases.bin`, `aux-relations.bin`, `piece-attack-map.bin` |
+          | `threat32` | Single-file `nn.bin` for `sfnn_halfkahm2_threat_1024_32_32_progress8` (the older five-file layout is also supported) |
 
           Evaluation files are not included. Put the file in `eval/` next to where the engine starts, or point `EvalDir` at it.
 

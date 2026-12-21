@@ -1,12 +1,15 @@
 //! Threat32 evaluation (`sfnn_halfkahm2_threat_1024_32_32_progress8`).
 //!
-//! `EvalDir/nn.bin` is read in one of two layouts, told apart by its first bytes:
+//! `EvalDir/nn.bin` is read in one of two formats, told apart by its first bytes:
 //!
 //! * the standard YaneuraOu NNUE layout (version `0x7AF32F16`, the file hash, the
-//!   architecture string, the transformer, eight dense stacks, then the end of the
-//!   file), with the four feature tables as raw sidecars beside it (`progress.bin`,
-//!   `aux-bases.bin`, `aux-relations.bin`, `piece-attack-map.bin`); see [`nnue`]. This
-//!   is the primary format;
+//!   architecture string, the transformer, eight dense stacks); see [`nnue`]. This is
+//!   the primary format, in two layouts told apart by the file's length. Either the
+//!   file ends after the eighth stack and the four feature tables are raw sidecars
+//!   beside it (`progress.bin`, `aux-bases.bin`, `aux-relations.bin`,
+//!   `piece-attack-map.bin`), or it is a single file: the architecture string ends
+//!   `;Tables=1`, and the four tables follow the eighth stack in that order, then the
+//!   SHA-256 of the four together. A single file never reads the sidecars;
 //! * the legacy NAGISA-NNBIN v1 container the reference engine reads (a manifest and
 //!   nine sections with SHA-256 digests; see [`loader`]), read at most one byte past the
 //!   largest such container and validated in full.
@@ -44,6 +47,8 @@ mod incremental_tests;
 mod loader;
 mod model;
 mod nnue;
+#[cfg(test)]
+mod nnue_single_tests;
 #[cfg(test)]
 mod nnue_tests;
 #[cfg(test)]

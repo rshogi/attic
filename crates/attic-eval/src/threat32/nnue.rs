@@ -5,7 +5,7 @@
 //! ```text
 //! u32 version            0x7AF32F16
 //! u32 file hash          FT_HASH ^ NET_HASH (0x6A450DF6)
-//! u32 arch length, then the architecture string (ASCII, exactly ARCH or LEGACY_ARCH)
+//! u32 arch length, then the architecture string (ASCII: ARCH, LEGACY_ARCH or SINGLE_ARCH)
 //! u32 FT_HASH            0x5F134AB8
 //! i16[1024]              transformer bias
 //! i16[73305][1024]       HalfKA_hm2 rows
@@ -16,11 +16,22 @@
 //!   i32[32] b1, i8[32][64]   w1 (output-major),
 //!   i32 b2, i8[128] w2
 //! }
-//! end of file, exactly: nothing follows the eighth stack
 //! ```
 //!
-//! the four feature tables are raw little-endian sidecars beside `nn.bin` in the
-//! same `EvalDir`, each of exactly its size, with no header:
+//! That header and those stacks are followed by one of two endings, and the file's
+//! length says which (each architecture string pairs with exactly one length,
+//! [`network_size_for`] / [`single_size`]):
+//!
+//! * the end of the file, exactly: nothing follows the eighth stack. The four
+//!   feature tables are then raw little-endian sidecars beside `nn.bin` in the same
+//!   `EvalDir`, each of exactly its size, with no header. The architecture string is
+//!   [`ARCH`] or [`LEGACY_ARCH`];
+//! * the single-file layout: the architecture string is [`SINGLE_ARCH`] ([`ARCH`]
+//!   followed by the literal `;Tables=1`), and the eighth stack is followed by the
+//!   four tables' raw bytes, in the order below and each of exactly its size, then
+//!   the 32-byte SHA-256 digest of those four tables concatenated, then the end of
+//!   the file. The sidecars are never read for this layout, not even when the file is
+//!   short: a truncated single file fails the load.
 //!
 //! ```text
 //! progress.bin           f32[81][1548]      king-piece progress table
@@ -33,18 +44,20 @@
 //! evaluator keeps the reference's packed order (groups of four inputs by 32 outputs),
 //! so they are repacked on load.
 //!
-//! Two architecture strings are accepted, identical but for the network name:
-//! [`ARCH`] (`Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8`, what is written now)
-//! and [`LEGACY_ARCH`] (`Network=NAGISA_V5_1024_32_32`, the older files). Everything
-//! else in the file, the hashes included, is the same in both. The string's length
-//! is part of the file's, so each string pairs with exactly one file length
-//! ([`network_size_for`]) and a file whose length belongs to the other string is
-//! rejected. Anything else (another version, hash or string, a short read, a byte
-//! after the eighth stack, a missing sidecar or one of the wrong size, an attack class
-//! out of range) fails the load.
+//! The three architecture strings are identical but for the network name and the
+//! suffix: [`ARCH`] (`Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8`, the split
+//! layout written now), [`LEGACY_ARCH`] (`Network=NAGISA_V5_1024_32_32`, the older
+//! split files) and [`SINGLE_ARCH`]. Everything else in the network part, the hashes
+//! included, is the same in all three. A file whose length belongs to another string
+//! is rejected. Anything else (another version, hash or string, a short read, a byte
+//! after the eighth stack or after the digest, a digest that does not match, a
+//! missing sidecar or one of the wrong size, an attack class out of range) fails the
+//! load.
 
 use std::io::Read;
 use std::path::Path;
+
+use sha2::{Digest, Sha256};
 
 use super::model::{
     ATTACK_CLASSES, AUX_ROWS, Dense, Model, NETWORKS, PIECE_DIMS, PRIMARY_ROWS, SQ_NB, WIDTH,
@@ -61,9 +74,14 @@ Threat=216720,Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8{LayerStack=8}"
 /// The architecture string of the older files, still read.
 pub(super) const LEGACY_ARCH: &str = "ModelType=SFNNWithoutPsqt;Features=HalfKA_hm2(Friend)[73305->1024x2],\
 Threat=216720,Network=NAGISA_V5_1024_32_32{LayerStack=8}";
-/// Every architecture string the reader accepts. Their lengths differ, so a file's
-/// length names the one string it may carry.
+/// The architecture string of the single-file layout: [`ARCH`] then `;Tables=1`.
+pub(super) const SINGLE_ARCH: &str = "ModelType=SFNNWithoutPsqt;Features=HalfKA_hm2(Friend)[73305->1024x2],\
+Threat=216720,Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8{LayerStack=8};Tables=1";
+/// The architecture strings of the split layout (the tables as sidecars). Their
+/// lengths differ, so a file's length names the one string it may carry.
 pub(super) const ARCHES: [&str; 2] = [ARCH, LEGACY_ARCH];
+/// Bytes of the SHA-256 digest that ends a single file.
+pub(super) const DIGEST_BYTES: u64 = 32;
 
 /// Bytes of one stack in the file, its hash included.
 pub(super) const STACK_BYTES: u64 = 4 + 32 * 4 + 32 * 1024 + 32 * 4 + 32 * 64 + 4 + 128;
@@ -91,6 +109,12 @@ pub(super) fn network_size_for(arch: &str) -> u64 {
         + (PRIMARY_ROWS * WIDTH * 2) as u64
         + (AUX_ROWS * WIDTH) as u64
         + NETWORKS as u64 * STACK_BYTES
+}
+
+/// The length of a single file: the network under [`SINGLE_ARCH`], the four tables,
+/// their digest.
+pub(super) fn single_size() -> u64 {
+    network_size_for(SINGLE_ARCH) + tables_size() + DIGEST_BYTES
 }
 
 /// The four tables' total length.
@@ -212,21 +236,28 @@ fn read_tables<R: Read>(r: &mut Le<R>) -> Result<Tables, NnueError> {
     Ok((king_piece, bases, relations, attack))
 }
 
-/// The architecture string a file of `len` bytes must carry, if any.
+/// The split-layout architecture string a file of `len` bytes must carry, if any.
 pub(super) fn arch_for_size(len: u64) -> Option<&'static str> {
     ARCHES.into_iter().find(|a| network_size_for(a) == len)
 }
 
-/// Loads an NNUE-layout `nn.bin` of `len` bytes, which must end exactly after the
-/// eighth stack and carry the architecture string that length pairs with, and the four
-/// sidecars in `dir`.
+/// Loads an NNUE-layout `nn.bin` of `len` bytes. Its length picks the layout and the
+/// architecture string it must carry: the split layout ends exactly after the eighth
+/// stack and reads the four sidecars in `dir`; the single-file layout ends exactly
+/// after the tables' digest and never looks at `dir`.
 pub(super) fn load(path: &Path, dir: &Path, len: u64) -> Result<Model, NnueError> {
-    let Some(arch) = arch_for_size(len) else {
+    let (arch, size, single) = if len == single_size() {
+        (SINGLE_ARCH, len, true)
+    } else if let Some(arch) = arch_for_size(len) {
+        (arch, len, false)
+    } else {
         return Err(invalid(format!(
-            "nn.bin is {len} bytes; a {} NNUE file is exactly {} (or {} with the older header)",
+            "nn.bin is {len} bytes; a {} NNUE file is exactly {} with the tables beside it \
+             ({} with the older header), or {} with them inside",
             super::NAME,
             network_size(),
-            network_size_for(LEGACY_ARCH)
+            network_size_for(LEGACY_ARCH),
+            single_size()
         )));
     };
     let io = |source| NnueError::Io {
@@ -235,16 +266,27 @@ pub(super) fn load(path: &Path, dir: &Path, len: u64) -> Result<Model, NnueError
     };
     let file = std::fs::File::open(path).map_err(io)?;
     // One byte past the expected length, to prove the end of the file is where it should be.
-    let limit = network_size_for(arch) + 1;
     let mut r = Le {
-        inner: std::io::BufReader::with_capacity(1 << 20, file.take(limit)),
+        inner: std::io::BufReader::with_capacity(1 << 20, file.take(size + 1)),
     };
     let mut model = read_network(&mut r, arch)?;
+    let embedded = if single {
+        Some(embedded_tables(&mut r)?)
+    } else {
+        None
+    };
     let mut probe = [0u8; 1];
     if r.inner.read(&mut probe).map_err(io)? != 0 {
-        return Err(invalid("nn.bin has data after the eighth stack"));
+        return Err(invalid(if single {
+            "nn.bin has data after the table digest"
+        } else {
+            "nn.bin has data after the eighth stack"
+        }));
     }
-    let tables = sidecars(dir)?;
+    let tables = match embedded {
+        Some(tables) => tables,
+        None => sidecars(dir)?,
+    };
     (
         model.king_piece,
         model.bases,
@@ -253,6 +295,21 @@ pub(super) fn load(path: &Path, dir: &Path, len: u64) -> Result<Model, NnueError
     ) = tables;
     model.validate()?;
     Ok(model)
+}
+
+/// The single file's four tables and their digest, which must be the SHA-256 of the
+/// tables' bytes concatenated.
+fn embedded_tables<R: Read>(r: &mut Le<R>) -> Result<Tables, NnueError> {
+    let bytes = r.bytes(tables_size() as usize, "the embedded tables")?;
+    let digest = r.bytes(DIGEST_BYTES as usize, "the table digest")?;
+    if Sha256::digest(&bytes).as_slice() != digest.as_slice() {
+        return Err(invalid(
+            "the embedded tables do not match their SHA-256 checksum",
+        ));
+    }
+    read_tables(&mut Le {
+        inner: bytes.as_slice(),
+    })
 }
 
 /// Everything up to the end of the eighth stack, whose architecture string must be

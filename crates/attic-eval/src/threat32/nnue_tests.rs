@@ -12,10 +12,10 @@ use super::nnue::{
 };
 use super::{NnueError, load_network};
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> TempDir {
+    pub(super) fn new(tag: &str) -> TempDir {
         let dir = std::env::temp_dir().join(format!("attic-threat32-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the temporary directory");
@@ -30,18 +30,18 @@ impl Drop for TempDir {
 }
 
 /// The offset of stack `i`'s hash in a file carrying `arch`.
-fn stack_offset(arch: &str, i: u64) -> u64 {
+pub(super) fn stack_offset(arch: &str, i: u64) -> u64 {
     network_size_for(arch) - (8 - i) * STACK_BYTES
 }
 
 /// A zero-weight `nn.bin` of `len` bytes with a valid header and stack hashes.
-fn write_nn_bin(path: &Path, len: u64, arch: &str) {
+pub(super) fn write_nn_bin(path: &Path, len: u64, arch: &str) {
     write_nn_bin_with(path, len, arch, arch.len() as u32);
 }
 
 /// [`write_nn_bin`] with the architecture length field set to `arch_len`, whatever the
 /// string's real length.
-fn write_nn_bin_with(path: &Path, len: u64, arch: &str, arch_len: u32) {
+pub(super) fn write_nn_bin_with(path: &Path, len: u64, arch: &str, arch_len: u32) {
     let mut f = std::fs::File::create(path).expect("create nn.bin");
     let mut head = Vec::new();
     head.extend_from_slice(&VERSION.to_le_bytes());
@@ -61,13 +61,13 @@ fn write_nn_bin_with(path: &Path, len: u64, arch: &str, arch_len: u32) {
     }
 }
 
-fn write_sidecars(dir: &Path) {
+pub(super) fn write_sidecars(dir: &Path) {
     for (name, size) in TABLES {
         std::fs::write(dir.join(name), vec![0u8; size as usize]).expect("write a sidecar");
     }
 }
 
-fn format_error(r: Result<super::Threat32Network, NnueError>) -> String {
+pub(super) fn format_error(r: Result<super::Threat32Network, NnueError>) -> String {
     match r {
         Err(NnueError::InvalidFormat { reason }) => reason,
         Err(e) => e.to_string(),
