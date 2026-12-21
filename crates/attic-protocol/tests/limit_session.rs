@@ -72,12 +72,12 @@ fn go_summaries(out: &str) -> Vec<String> {
     res
 }
 
-/// `line` with the ` nps <n>` and ` time <n>` fields removed.
+/// `line` with the ` nps <n>`, ` time <n>`, and ` hashfull <n>` fields removed.
 fn without_timing(line: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut toks = line.split(' ');
     while let Some(tok) = toks.next() {
-        if tok == "nps" || tok == "time" {
+        if tok == "nps" || tok == "time" || tok == "hashfull" {
             toks.next();
         } else {
             out.push(tok);
