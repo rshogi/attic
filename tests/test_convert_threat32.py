@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -58,21 +59,21 @@ class ConverterTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
 
-    def convert(self, files=None):
+    def convert(self, split=False):
         src = self.root / "src"
-        files = files or make_bundle(src)
-        out = cv.convert(src, self.root / "out", dims=DIMS)
-        return files, out / "nn.bin"
+        files = make_bundle(src)
+        out = cv.convert(src, self.root / "out", dims=DIMS, split=split)
+        return files, out
 
-    def test_layout_is_exact(self):
-        files, out = self.convert()
-        data = out.read_bytes()
-        arch = DIMS.arch
-        self.assertEqual(
-            arch,
+    def check_nn(self, data, files, single):
+        """Assert ``data`` is exactly the expected header, transformer, stacks (and tables)."""
+        arch = DIMS.single_arch if single else DIMS.arch
+        base = (
             b"ModelType=SFNNWithoutPsqt;Features=HalfKA_hm2(Friend)[5->1024x2],Threat=3,"
-            b"Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8{LayerStack=8}",
+            b"Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8{LayerStack=8}"
         )
+        self.assertEqual(DIMS.arch, base)
+        self.assertEqual(arch, base + b";Tables=1" if single else base)
         ver, fhash, n = struct.unpack_from("<III", data)
         self.assertEqual((ver, fhash, n), (0x7AF32F16, 0x5F134AB8 ^ 0x3556474E, len(arch)))
         pos = 12 + n
@@ -96,16 +97,50 @@ class ConverterTest(unittest.TestCase):
             self.assertEqual(stack[o : o + 128], net[o : o + 128])  # b1
             self.assertEqual(stack[o + 128 : o + 128 + 2048], reference_input_to_row(net, o + 128, 64))
             self.assertEqual(stack[o + 128 + 2048 :], net[o + 128 + 2048 :])  # b2, w2
-        self.assertEqual(pos, len(data), "nn.bin must end after the last stack")
-        self.assertEqual(pos, cv.expected_size(DIMS))
-        self.assertEqual(sorted(p.name for p in out.parent.iterdir()), sorted(["nn.bin", *cv.SIDECARS]))
+        if single:
+            tables = b""
+            for name in cv.TABLES:  # raw tables right after the eighth stack, in order
+                size = len(files[name])
+                self.assertEqual(data[pos : pos + size], files[name], name)
+                tables += files[name]
+                pos += size
+            self.assertEqual(data[pos:], hashlib.sha256(tables).digest())
+            pos += 32
+        self.assertEqual(pos, len(data), "nn.bin must end after the last item")
+        self.assertEqual(pos, cv.expected_size(DIMS, single))
+
+    def test_single_layout_is_exact(self):
+        files, out = self.convert()
+        self.assertTrue(out.is_file())
+        self.check_nn(out.read_bytes(), files, single=True)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["out", "src"])
+
+    def test_split_layout_is_exact_and_unchanged(self):
+        files, out = self.convert(split=True)
+        self.check_nn((out / "nn.bin").read_bytes(), files, single=False)
+        self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(["nn.bin", *cv.SIDECARS]))
         for target, source in cv.SIDECARS.items():
-            self.assertEqual((out.parent / target).read_bytes(), files[source], target)
-        self.assertEqual((out.parent / "progress.bin").read_bytes(), files["king-piece-float32.bin"])
+            self.assertEqual((out / target).read_bytes(), files[source], target)
+        self.assertEqual((out / "progress.bin").read_bytes(), files["king-piece-float32.bin"])
+        self.assertEqual(sorted(cv.SIDECARS.values()), sorted(cv.TABLES))
+
+    def test_single_is_split_nn_plus_tables(self):
+        _, single = self.convert()
+        split = cv.convert(self.root / "src", self.root / "split", dims=DIMS, split=True)
+        a, b = single.read_bytes(), (split / "nn.bin").read_bytes()
+        # Only the architecture string (and its length) differs inside the common prefix.
+        n = len(DIMS.arch)
+        self.assertEqual(a[12 : 12 + n], DIMS.arch)
+        self.assertEqual(a[12 + n : 12 + n + 9], b";Tables=1")
+        self.assertEqual(a[12 + n + 9 : 12 + n + 9 + len(b) - 12 - n], b[12 + n :])
 
     def test_real_dimensions_size(self):
-        self.assertEqual(cv.expected_size(cv.Dims()), 372_333_796)
-        self.assertEqual(len(cv.header(cv.Dims())), 164)
+        self.assertEqual(cv.expected_size(cv.Dims(), single=False), 372_333_796)
+        self.assertEqual(len(cv.header(cv.Dims(), single=False)), 164)
+        self.assertEqual(len(cv.header(cv.Dims())), 173)
+        self.assertEqual(sum(cv.Dims().sizes()[n] for n in cv.TABLES), 877_288)
+        self.assertEqual(cv.expected_size(cv.Dims()), 372_333_796 + 9 + 877_288 + 32)
+        self.assertEqual(cv.expected_size(cv.Dims()), 373_211_125)
 
     def test_rows_are_actually_rewritten(self):
         net = pattern(35204, 9)
@@ -116,43 +151,99 @@ class ConverterTest(unittest.TestCase):
         self.assertEqual(stack[35072 - 2048 + 7 * 64 + 63], net[35072 - 2048 + 15 * 128 + 7 * 4 + 3])
 
     def test_refuses_existing_destination(self):
-        _, out = self.convert()
-        first = out.read_bytes()
-        with self.assertRaisesRegex(cv.ConvertError, "already exists"):
-            cv.convert(self.root / "src", self.root / "out", dims=DIMS)
-        self.assertEqual(out.read_bytes(), first)
-        # An existing empty directory is refused too, never replaced.
-        (self.root / "empty").mkdir()
-        with self.assertRaisesRegex(cv.ConvertError, "already exists"):
-            cv.convert(self.root / "src", self.root / "empty", dims=DIMS)
-        self.assertEqual(list((self.root / "empty").iterdir()), [])
-        # A second conversion elsewhere is byte-identical, and no staging directory is left.
-        again = cv.convert(self.root / "src", self.root / "out2", dims=DIMS)
-        self.assertEqual((again / "nn.bin").read_bytes(), first)
-        self.assertFalse(any(p.name.startswith(".") for p in self.root.iterdir()))
+        for split in (False, True):
+            with self.subTest(split=split):
+                out = self.root / f"out{split}"
+                dest = cv.convert(self.root / "src", out, dims=DIMS, split=split) if (self.root / "src").exists() else None
+                if dest is None:
+                    make_bundle(self.root / "src")
+                    dest = cv.convert(self.root / "src", out, dims=DIMS, split=split)
+                nn = dest / "nn.bin" if split else dest
+                first = nn.read_bytes()
+                with self.assertRaisesRegex(cv.ConvertError, "already exists"):
+                    cv.convert(self.root / "src", out, dims=DIMS, split=split)
+                self.assertEqual(nn.read_bytes(), first)
+                # An existing empty directory / file is refused too, never replaced.
+                empty = self.root / f"empty{split}"
+                empty.mkdir() if split else empty.write_bytes(b"")
+                with self.assertRaisesRegex(cv.ConvertError, "already exists"):
+                    cv.convert(self.root / "src", empty, dims=DIMS, split=split)
+                self.assertEqual(list(empty.iterdir()) if split else empty.read_bytes(), [] if split else b"")
+                # A second conversion elsewhere is byte-identical.
+                again = cv.convert(self.root / "src", self.root / f"out2{split}", dims=DIMS, split=split)
+                self.assertEqual((again / "nn.bin" if split else again).read_bytes(), first)
+        self.assertFalse(any(p.name.startswith(".") for p in self.root.iterdir()), "no staging left")
 
     def test_failure_leaves_no_destination_or_stage(self):
         src = self.root / "src"
         make_bundle(src)
-        real = cv.copy_sidecar
-        def boom(*args):
-            raise OSError("disk full")
-        cv.copy_sidecar = boom
+        for split, attr in ((True, "copy_sidecar"), (False, "verify_output"), (True, "verify_output")):
+            with self.subTest(split=split, attr=attr):
+                real = getattr(cv, attr)
+
+                def boom(*args, **kw):
+                    raise OSError("disk full")
+
+                setattr(cv, attr, boom)
+                try:
+                    with self.assertRaises(OSError):
+                        cv.convert(src, self.root / "out", dims=DIMS, split=split)
+                finally:
+                    setattr(cv, attr, real)
+                self.assertEqual([p.name for p in self.root.iterdir()], ["src"])
+
+    def test_preexisting_stage_is_never_deleted(self):
+        src = self.root / "src"
+        make_bundle(src)
+        stage = self.root / f".out.tmp-{os.getpid()}"
+        # Stale stage FILE (single mode): conversion fails and the file survives untouched.
+        stage.write_bytes(b"precious")
+        with self.assertRaises(FileExistsError):
+            cv.convert(src, self.root / "out", dims=DIMS)
+        self.assertEqual(stage.read_bytes(), b"precious")
+        self.assertFalse((self.root / "out").exists())
+        # Same for a stale stage in split mode (a file there makes mkdir fail).
+        with self.assertRaises(FileExistsError):
+            cv.convert(src, self.root / "out", dims=DIMS, split=True)
+        self.assertEqual(stage.read_bytes(), b"precious")
+        stage.unlink()
+        # A stale stage DIRECTORY with content survives too, in both modes.
+        stage.mkdir()
+        (stage / "keep").write_bytes(b"x")
+        for split in (False, True):
+            with self.assertRaises(FileExistsError):
+                cv.convert(src, self.root / "out", dims=DIMS, split=split)
+            self.assertEqual((stage / "keep").read_bytes(), b"x")
+        self.assertFalse((self.root / "out").exists())
+
+    def test_single_publication_never_clobbers_competing_destination(self):
+        src = self.root / "src"
+        make_bundle(src)
+        out = self.root / "out"
+        real = cv.verify_output
+
+        def race(*args, **kw):
+            real(*args, **kw)
+            out.write_bytes(b"competitor")  # appears after the early check, before publishing
+
+        cv.verify_output = race
         try:
-            with self.assertRaises(OSError):
-                cv.convert(src, self.root / "out", dims=DIMS)
+            with self.assertRaisesRegex(cv.ConvertError, "already exists"):
+                cv.convert(src, out, dims=DIMS)
         finally:
-            cv.copy_sidecar = real
-        self.assertEqual([p.name for p in self.root.iterdir()], ["src"])
+            cv.verify_output = real
+        self.assertEqual(out.read_bytes(), b"competitor")
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["out", "src"], "stage removed")
 
     def rejects(self, pattern_re, mutate=None, tamper=None):
         src = self.root / "bad"
         make_bundle(src, mutate)
         if tamper:
             tamper(src)
-        with self.assertRaisesRegex(cv.ConvertError, pattern_re):
-            cv.convert(src, self.root / "badout", dims=DIMS)
-        self.assertEqual([p.name for p in self.root.iterdir() if p.name not in ("bad", "real.bin")], [], "nothing published or staged")
+        for split in (False, True):
+            with self.assertRaisesRegex(cv.ConvertError, pattern_re):
+                cv.convert(src, self.root / "badout", dims=DIMS, split=split)
+            self.assertEqual([p.name for p in self.root.iterdir() if p.name not in ("bad", "real.bin")], [], "nothing published or staged")
 
     def test_rejects_corrupt_component(self):
         def flip(src):
@@ -203,7 +294,7 @@ class ConverterTest(unittest.TestCase):
         self.rejects("manifest size", tamper=lambda s: (s / "manifest.json").write_text(
             (s / "manifest.json").read_text().replace(f'"size": {size}', f'"size": {size}.0', 1)))
 
-    def swap_after_validation(self, name, expect="changed during conversion"):
+    def swap_after_validation(self, name, split, expect="changed during conversion"):
         """Replace ``name`` by a same-size file with other bytes once validation has passed."""
         src = self.root / "swap"
         make_bundle(src)
@@ -220,38 +311,41 @@ class ConverterTest(unittest.TestCase):
         cv.check_bundle = check_then_swap
         try:
             with self.assertRaisesRegex(cv.ConvertError, expect):
-                cv.convert(src, self.root / "swapout", dims=DIMS)
+                cv.convert(src, self.root / "swapout", dims=DIMS, split=split)
         finally:
             cv.check_bundle = real
         self.assertEqual([p.name for p in self.root.iterdir() if p.name != "swap"], [], "nothing published or staged")
 
     def test_swap_after_validation_is_caught_for_every_source(self):
-        for name in DIMS.sizes():
-            if name == "original-primary-maps.bin":
-                continue  # validated against the manifest but never consumed
-            with self.subTest(name=name):
-                self.swap_after_validation(name)
+        for split in (False, True):
+            for name in DIMS.sizes():
+                if name == "original-primary-maps.bin":
+                    continue  # validated against the manifest but never consumed
+                with self.subTest(name=name, split=split):
+                    self.swap_after_validation(name, split)
 
     def test_swap_of_attack_map_keeps_valid_classes_but_is_still_rejected(self):
         # Same-size, still-valid classes: only the manifest hash can tell.
-        src = self.root / "swap"
-        make_bundle(src)
-        real = cv.check_bundle
+        for split in (False, True):
+            src = self.root / "swap"
+            make_bundle(src)
+            real = cv.check_bundle
 
-        def check_then_swap(*args, **kw):
-            bundle = real(*args, **kw)
-            classes = list(struct.unpack("<32i", bundle["piece-attack-map.bin"].read_bytes()))
-            classes[1] = (classes[1] + 1) % 14
-            bundle["piece-attack-map.bin"].write_bytes(struct.pack("<32i", *classes))
-            return bundle
+            def check_then_swap(*args, **kw):
+                bundle = real(*args, **kw)
+                classes = list(struct.unpack("<32i", bundle["piece-attack-map.bin"].read_bytes()))
+                classes[1] = (classes[1] + 1) % 14
+                bundle["piece-attack-map.bin"].write_bytes(struct.pack("<32i", *classes))
+                return bundle
 
-        cv.check_bundle = check_then_swap
-        try:
-            with self.assertRaisesRegex(cv.ConvertError, "changed during conversion"):
-                cv.convert(src, self.root / "swapout", dims=DIMS)
-        finally:
-            cv.check_bundle = real
-        self.assertFalse((self.root / "swapout").exists())
+            cv.check_bundle = check_then_swap
+            try:
+                with self.assertRaisesRegex(cv.ConvertError, "changed during conversion"):
+                    cv.convert(src, self.root / "swapout", dims=DIMS, split=split)
+            finally:
+                cv.check_bundle = real
+            self.assertFalse((self.root / "swapout").exists())
+            shutil.rmtree(src)
 
     def test_rejects_bad_attack_map(self):
         def mutate(files):
@@ -271,25 +365,47 @@ class ConverterTest(unittest.TestCase):
 
         self.rejects("regular file", tamper=link)
 
+    def test_verify_output_detects_damage(self):
+        files, out = self.convert()
+        paths = cv.check_bundle(self.root / "src", DIMS)
+        cv.verify_output(out, paths, DIMS)  # intact
+        good = out.read_bytes()
+        n = len(good)
+        for label, bad in (
+            ("flipped digest", good[:-1] + bytes([good[-1] ^ 1])),
+            ("flipped table", good[: n - 40] + bytes([good[n - 40] ^ 1]) + good[n - 39 :]),
+            ("truncated digest", good[:-1]),
+            ("trailing", good + b"\0"),
+            ("no tables", good[: n - 877_288 - 32] if False else good[: n - len(b"".join(files[t] for t in cv.TABLES)) - 32]),
+        ):
+            with self.subTest(label):
+                out.write_bytes(bad)
+                with self.assertRaises(cv.ConvertError):
+                    cv.verify_output(out, paths, DIMS)
+
     def test_cli(self):
         src = self.root / "src"
         make_bundle(src)
         # The CLI always uses the real dimensions, so a small bundle must be refused cleanly.
         self.assertEqual(cv.main([str(src), str(self.root / "cli")]), 1)
+        self.assertEqual(cv.main(["--split", str(src), str(self.root / "cli")]), 1)
         self.assertFalse((self.root / "cli").exists())
+        self.assertEqual([p.name for p in self.root.iterdir()], ["src"])
 
     @unittest.skipUnless(
         os.environ.get("THREAT32_SRC") and os.environ.get("THREAT32_OUT"),
-        "set THREAT32_SRC and THREAT32_OUT to check a real conversion",
+        "set THREAT32_SRC and THREAT32_OUT (the single nn.bin file) to check a real conversion",
     )
     def test_real_bundle(self):
         src, out = Path(os.environ["THREAT32_SRC"]), Path(os.environ["THREAT32_OUT"])
         paths = cv.check_bundle(src, cv.Dims())
-        self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(["nn.bin", *cv.SIDECARS]))
-        self.assertEqual((out / "nn.bin").stat().st_size, 372_333_796)
-        cv.verify_output(out / "nn.bin", paths, cv.Dims())
-        for target, source in cv.SIDECARS.items():
-            self.assertEqual((out / target).read_bytes(), paths[source].read_bytes(), target)
+        self.assertTrue(out.is_file(), "THREAT32_OUT must be the single-file output")
+        self.assertEqual(out.stat().st_size, 373_211_125)
+        cv.verify_output(out, paths, cv.Dims())
+        tables = b"".join(paths[name].read_bytes() for name in cv.TABLES)
+        with out.open("rb") as f:
+            f.seek(-(len(tables) + 32), os.SEEK_END)
+            self.assertEqual(f.read(), tables + hashlib.sha256(tables).digest())
 
 
 if __name__ == "__main__":
