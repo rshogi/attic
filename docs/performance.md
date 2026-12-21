@@ -16,7 +16,7 @@ sfen +B4g1nl/2g2k3/ppnppsbpp/4r1p2/5p2P/3S2P2/PPPPPP1P1/2GS2S2/LN2KG1NL w Lrp 32
 
 AVX2（`cargo xtask build-pgo` による LLVM PGO ビルド）とブラウザ向けスレッド対応 WASM SIMD128（Node.js 実行）の測定結果です。各ネットワークで **YaneuraOu AVX2 を 1.00×** とし、その平均探索時間を各ビルドの平均探索時間で割っています。 `sfnn_halfkahm2_threat_1024_32_32_progress8` の比較対象には、やねうら王 10.00beta に同じネットワークを移植した C++ 版を使いました。
 
-- `sfnn_halfkahm2txd_768_15_32_k3k3` の基準は同環境 GCC 15 LTO `make normal`（1,449,216 nps）。配布版 C++ バイナリ（1,401,236 nps）比では **+4.0%** です。
+- `sfnn_halfkahm2txd_768_15_32_k3k3` の基準は同環境 GCC 15 LTO `make normal`（1,449,216 nps）。配布版 C++ バイナリ（1,401,236 nps）比では **+5.8%** です。
 - `p2nnue_halfkahm_1024_15_32_opn_kh` の基準は配布版 C++ PGO バイナリ（1,168,283 nps）です。
 
 ![YaneuraOu AVX2 を基準にした探索速度比](benchmark/attic-vs-yaneuraou.svg)
