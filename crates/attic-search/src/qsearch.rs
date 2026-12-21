@@ -1250,6 +1250,10 @@ impl<'a> QSearch<'a> {
         #[cfg(not(feature = "sfnn_txd"))]
         let value = {
             self.ensure_accumulator(pos);
+            // A lazily derived slot still carries an ancestor's threat rows; bring them to
+            // `pos`'s (a no-op on a slot derived eagerly for this position).
+            #[cfg(feature = "sfnn_threat")]
+            self.acc_stack[self.acc_depth].sync_threats(self.net, pos);
             evaluate_with(self.net, self.acc(), pos)
         };
         if self.verify_accumulator {
@@ -1299,8 +1303,7 @@ impl<'a> QSearch<'a> {
 
     /// Record or derive the child accumulator and advance the depth, mirroring
     /// a `do_move`. When both halves are incremental (non-king moves, ~94% of
-    /// moves) and the shape does not keep threat lists inside the accumulator,
-    /// the delta is queued lazily and only applied if [`Self::static_eval`] is
+    /// moves) the delta is queued lazily and only applied if [`Self::static_eval`] is
     /// actually reached (skipping HalfKA work on TT cutoffs, checks, etc.).
     /// threat32 defers every child the same way (see
     /// [`Self::acc_nearest_valid`]).
@@ -1357,7 +1360,10 @@ impl<'a> QSearch<'a> {
             feature = "p2nnue"
         )))]
         {
-            #[cfg(not(any(feature = "sfnn_threat", feature = "hce")))]
+            // The threat shape queues its non-king moves the same way: the child's threat
+            // rows are enumerated only if it evaluates (`static_eval` syncs them), so a node
+            // cut off before its evaluation scans no attacks.
+            #[cfg(not(feature = "hce"))]
             if delta.is_both_incremental() {
                 let next = self.acc_depth + 1;
                 self.acc_deltas[next] = *delta;
