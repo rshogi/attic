@@ -17,8 +17,12 @@ use super::model::{
 };
 use super::{Threat32Network, evaluate, evaluate_with};
 
+#[path = "incremental_cache_tests.rs"]
+mod cache;
 #[path = "incremental_progress_tests.rs"]
 mod progress;
+#[path = "incremental_scalar_tests.rs"]
+mod scalar;
 
 /// 170 attacks between non-king pieces: past Sirius's cap of 128.
 const CROWDED: &str = "k8/9/1+P+P+P+P+P+P2/1+P+P+P+P+P+P2/1+P+P+P+P+P+P2/1+L+L+L+L+N+N2/\
@@ -49,6 +53,7 @@ fn synthetic() -> Threat32Network {
         w2: std::array::from_fn(|i| small(b << 48 | i as u64, 30) as i8),
     };
     let model = Model {
+        id: super::model::next_model_id(),
         bias: (0..WIDTH).map(|c| small(c as u64 + 7, 40) as i16).collect(),
         primary: vec![0; PRIMARY_ROWS * WIDTH],
         auxiliary: vec![0; AUX_ROWS * WIDTH],

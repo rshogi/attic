@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::types::NnueError;
 
@@ -73,9 +74,18 @@ impl Dense {
     }
 }
 
+static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh model identity: unique for the life of the process, never 0.
+pub(super) fn next_model_id() -> u64 {
+    NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 /// The loaded model.
 #[derive(Clone)]
 pub(super) struct Model {
+    /// Unique per loaded model, never 0; unlike an address it is never reused.
+    pub(super) id: u64,
     pub(super) bias: Vec<i16>,
     pub(super) primary: Vec<i16>,
     pub(super) auxiliary: Vec<i8>,
@@ -179,6 +189,7 @@ impl Model {
         ] = parts;
         let attack: Vec<i32> = i32s(attack);
         let model = Model {
+            id: next_model_id(),
             bias: i16s(bias),
             primary: i16s(primary),
             auxiliary: aux.iter().map(|&b| b as i8).collect(),
@@ -263,15 +274,5 @@ impl Model {
                 .find(|(n, _)| *n == name)
                 .map(|(_, b)| b.as_slice())
         })
-    }
-
-    #[inline(always)]
-    pub(super) fn primary_row(&self, index: usize) -> &[i16] {
-        &self.primary[index * WIDTH..(index + 1) * WIDTH]
-    }
-
-    #[inline(always)]
-    pub(super) fn aux_row(&self, index: usize) -> &[i8] {
-        &self.auxiliary[index * WIDTH..(index + 1) * WIDTH]
     }
 }

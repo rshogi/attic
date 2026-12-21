@@ -1,0 +1,307 @@
+//! Threat32's SIMD kernels: the accumulator update, the pairwise clipped product with
+//! its list of non-zero input groups, the dense layers, the activation and the output
+//! dot product, each bit for bit the scalar reference of [`scalar`].
+//!
+//! The backend is chosen at compile time from the target features the build enables,
+//! as in [`crate::simd`] (the repo builds with `-C target-cpu=native` and runs each
+//! binary on the machine that built it):
+//!
+//! * `x86_64` with `avx2`: [`avx2`]; the dense layers use [`avx512`]'s `vpdpbusd` when
+//!   `avx512f`, `avx512bw` and `avx512vnni` are on too;
+//! * `aarch64`: [`neon`]; the dense layers and the output dot product need `dotprod`
+//!   (`sdot`) and fall back to the scalar ones without it;
+//! * `wasm32` with `simd128`: [`wasm`];
+//! * anything else: [`scalar`].
+//!
+//! Every backend of the target architecture is compiled whatever the build selects, so
+//! that the tests (which probe the CPU at run time) compare each one with the scalar
+//! reference.
+//!
+//! ## Why the vector arithmetic is exact
+//!
+//! * The accumulator sums wrap in `i16`, as the reference's do. Wrapping addition is
+//!   associative and commutative, so applying the rows chunk by chunk, in any order,
+//!   gives the reference's sum; the `i8` rows are sign-extended first.
+//! * The pairwise product clamps both halves to `[0, 127]`, so `a * b <= 16129` fits a
+//!   signed 16-bit lane, and `>> 7` leaves at most 126: the narrowing never saturates.
+//! * Every byte reaching a dense layer is in `[0, 127]` ([`Input`] and the activation
+//!   guarantee it), so `u8 x i8` pairs summed in 16 bits (`vpmaddubsw`) stay within
+//!   `[-32512, 32258]` and never saturate, and reading the bytes as `i8` (`sdot`)
+//!   changes nothing. The `i32` sums wrap, as the reference's do.
+//! * `activate`'s linear half `(c / 64).clamp(0, 127)` is `min(max(c, 0) >> 6, 127)`:
+//!   for `c <= 0` both are zero, and for `c > 0` division truncates like the shift.
+
+use super::model::{Dense, Model, WIDTH};
+
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+mod avx2;
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+mod avx512;
+#[cfg(target_arch = "aarch64")]
+#[allow(dead_code)]
+mod neon;
+#[allow(dead_code)]
+pub(super) mod scalar;
+#[cfg(test)]
+mod tests;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm;
+
+/// Four-byte input groups of the first dense layer.
+pub(super) const GROUPS: usize = WIDTH / 4;
+/// Input groups of the second dense layer (`activate`'s 64 bytes).
+const HIDDEN_GROUPS: usize = 64 / 4;
+
+/// `0, 1, .., 15`: every input group of the second dense layer.
+const ALL_HIDDEN: [u16; HIDDEN_GROUPS] = {
+    let mut all = [0u16; HIDDEN_GROUPS];
+    let mut i = 0;
+    while i < HIDDEN_GROUPS {
+        all[i] = i as u16;
+        i += 1;
+    }
+    all
+};
+
+/// For every 8-bit mask, the positions of its set bits in ascending order (the rest
+/// zero): one table lookup turns eight groups' "non-zero" bits into their indices.
+static NNZ_LUT: [[u16; 8]; 256] = {
+    let mut table = [[0u16; 8]; 256];
+    let mut mask = 0;
+    while mask < 256 {
+        let (mut n, mut bit) = (0, 0);
+        while bit < 8 {
+            if mask >> bit & 1 == 1 {
+                table[mask][n] = bit as u16;
+                n += 1;
+            }
+            bit += 1;
+        }
+        mask += 1;
+    }
+    table
+};
+
+/// The first dense layer's input: the 1,024 clipped products (the side to move's 512
+/// first) and, in ascending order, the four-byte groups of them that are not all zero.
+///
+/// Built only by [`transform`] (or, in the tests, `Input::from_bytes`), which keeps the two
+/// invariants the kernels rely on: every byte is at most 127, and the first `len`
+/// entries of `nnz` are exactly the non-zero groups, each below [`GROUPS`].
+#[derive(Clone)]
+pub(super) struct Input {
+    bytes: [u8; WIDTH],
+    nnz: [u16; GROUPS],
+    len: usize,
+}
+
+impl Input {
+    const fn new() -> Input {
+        Input {
+            bytes: [0; WIDTH],
+            nnz: [0; GROUPS],
+            len: 0,
+        }
+    }
+
+    /// The input of the given bytes, each of which must be at most 127 (the largest
+    /// clipped product is 126).
+    #[cfg(test)]
+    pub(super) fn from_bytes(bytes: &[u8; WIDTH]) -> Input {
+        assert!(bytes.iter().all(|&b| b <= 127), "an input byte above 127");
+        let mut input = Input::new();
+        input.bytes = *bytes;
+        for (g, group) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            if *group != [0; 4] {
+                input.nnz[input.len] = g as u16;
+                input.len += 1;
+            }
+        }
+        input
+    }
+
+    #[cfg(test)]
+    pub(super) fn bytes(&self) -> &[u8; WIDTH] {
+        &self.bytes
+    }
+
+    pub(super) fn nnz(&self) -> &[u16] {
+        &self.nnz[..self.len]
+    }
+}
+
+/// The rows one accumulator update adds and subtracts: rows of the `HalfKA_hm2`
+/// transformer (`i16`) and of the auxiliary transformer (`i8`).
+#[derive(Clone, Copy, Default)]
+pub(super) struct Delta<'a> {
+    pub(super) add_primary: &'a [u32],
+    pub(super) sub_primary: &'a [u32],
+    pub(super) add_aux: &'a [u32],
+    pub(super) sub_aux: &'a [u32],
+}
+
+/// `dst = src + Σ added rows - Σ subtracted rows`, every sum wrapping in `i16`.
+///
+/// Panics if a row is past its table, before anything is read.
+#[inline]
+pub(super) fn update(dst: &mut [i16; WIDTH], src: &[i16; WIDTH], model: &Model, d: &Delta) {
+    let (primary, aux) = (model.primary.as_slice(), model.auxiliary.as_slice());
+    let in_range = |rows: &[u32], len: usize| rows.iter().all(|&r| (r as usize) < len / WIDTH);
+    assert!(
+        in_range(d.add_primary, primary.len())
+            && in_range(d.sub_primary, primary.len())
+            && in_range(d.add_aux, aux.len())
+            && in_range(d.sub_aux, aux.len()),
+        "a Threat32 row past its table"
+    );
+    cfg_select! {
+        all(target_arch = "x86_64", target_feature = "avx2") => {
+            // SAFETY: every row is in its table (checked above), and the build enables
+            // AVX2, so the CPU running it has it (see the module documentation).
+            unsafe { avx2::update(dst, src, primary, aux, d) }
+        }
+        all(target_arch = "aarch64", target_feature = "neon") => {
+            // SAFETY: rows checked above; NEON is enabled by the build.
+            unsafe { neon::update(dst, src, primary, aux, d) }
+        }
+        all(target_arch = "wasm32", target_feature = "simd128") => {
+            // SAFETY: rows checked above; SIMD128 is enabled by the build.
+            unsafe { wasm::update(dst, src, primary, aux, d) }
+        }
+        _ => { scalar::update(dst, src, primary, aux, d) }
+    }
+}
+
+/// The pairwise clipped products of both perspectives (`first`'s accumulator, then
+/// `second`'s) and their non-zero groups: `((clamp(a, 0, 127) * clamp(b, 0, 127)) >> 7)`
+/// of each column `i < 512` and its partner `i + 512`.
+#[inline]
+pub(super) fn transform(first: &[i16; WIDTH], second: &[i16; WIDTH]) -> Input {
+    let mut input = Input::new();
+    let (front, back) = input.bytes.split_at_mut(WIDTH / 2);
+    for (p, (acc, out)) in [(first, front), (second, back)].into_iter().enumerate() {
+        let out: &mut [u8; WIDTH / 2] = out.try_into().expect("half the input");
+        let base = (p * GROUPS / 2) as u16;
+        input.len = cfg_select! {
+            all(target_arch = "x86_64", target_feature = "avx2") => {
+                // SAFETY: `input.len <= GROUPS / 2` before each half, so the half's at
+                // most `GROUPS / 2` indices, written eight at a time, stay inside
+                // `nnz`; AVX2 is enabled by the build.
+                unsafe { avx2::transform(acc, out, &mut input.nnz, input.len, base) }
+            }
+            all(target_arch = "aarch64", target_feature = "neon") => {
+                // SAFETY: as above; NEON is enabled by the build.
+                unsafe { neon::transform(acc, out, &mut input.nnz, input.len, base) }
+            }
+            all(target_arch = "wasm32", target_feature = "simd128") => {
+                // SAFETY: as above; SIMD128 is enabled by the build.
+                unsafe { wasm::transform(acc, out, &mut input.nnz, input.len, base) }
+            }
+            _ => { scalar::transform(acc, out, &mut input.nnz, input.len, base) }
+        };
+    }
+    input
+}
+
+/// One dense layer, `out = biases + W x`, over the listed input groups only (the
+/// others being zero). Every byte of `input` is at most 127 and every group below
+/// `input.len() / 4`, which the callers' types guarantee.
+#[inline]
+fn dense(input: &[u8], groups: &[u16], biases: &[i32; 32], weights: &[i8]) -> [i32; 32] {
+    assert_eq!(weights.len(), input.len() * 32, "a dense layer's weights");
+    debug_assert!(groups.iter().all(|&g| usize::from(g) < input.len() / 4));
+    debug_assert!(input.iter().all(|&b| b <= 127));
+    cfg_select! {
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx512f",
+            target_feature = "avx512bw",
+            target_feature = "avx512vnni"
+        ) => {
+            // SAFETY: every group is an input group, whose 128 weights are in
+            // `weights` (its length checked above); the features are the build's.
+            unsafe { avx512::dense(input, groups, biases, weights) }
+        }
+        all(target_arch = "x86_64", target_feature = "avx2") => {
+            // SAFETY: as above, and every byte is at most 127, which keeps
+            // `vpmaddubsw` from saturating; AVX2 is enabled by the build.
+            unsafe { avx2::dense(input, groups, biases, weights) }
+        }
+        all(target_arch = "aarch64", target_feature = "neon", target_feature = "dotprod") => {
+            // SAFETY: as above, and every byte is at most 127, so it reads the same
+            // as `i8`; NEON and dotprod are enabled by the build.
+            unsafe { neon::dense(input, groups, biases, weights) }
+        }
+        all(target_arch = "wasm32", target_feature = "simd128") => {
+            // SAFETY: as above; SIMD128 is enabled by the build.
+            unsafe { wasm::dense(input, groups, biases, weights) }
+        }
+        _ => { scalar::dense(input, groups, biases, weights) }
+    }
+}
+
+/// `activate`: each output twice, squared (`c^2 >> 19`) and linear (`c / 64`), both
+/// clipped to `[0, 127]` after the input is clipped to `[-8192, 8192]`.
+#[inline]
+pub(super) fn activate(input: &[i32; 32]) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    cfg_select! {
+        all(target_arch = "x86_64", target_feature = "avx2") => {
+            // SAFETY: AVX2 is enabled by the build.
+            unsafe { avx2::activate(input, &mut out) }
+        }
+        all(target_arch = "aarch64", target_feature = "neon") => {
+            // SAFETY: NEON is enabled by the build.
+            unsafe { neon::activate(input, &mut out) }
+        }
+        all(target_arch = "wasm32", target_feature = "simd128") => {
+            // SAFETY: SIMD128 is enabled by the build.
+            unsafe { wasm::activate(input, &mut out) }
+        }
+        _ => { scalar::activate(input, &mut out) }
+    }
+    out
+}
+
+/// `Σ x[i] * w[i]` over the 128 activated bytes (each at most 127).
+#[inline]
+fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
+    debug_assert!(x.iter().all(|&b| b <= 127));
+    cfg_select! {
+        all(target_arch = "x86_64", target_feature = "avx2") => {
+            // SAFETY: every byte is at most 127 (the activation's ceiling), so
+            // `vpmaddubsw` does not saturate; AVX2 is enabled by the build.
+            unsafe { avx2::dot128(x, w) }
+        }
+        all(target_arch = "aarch64", target_feature = "neon", target_feature = "dotprod") => {
+            // SAFETY: bytes at most 127 read the same as `i8`; the features are the
+            // build's.
+            unsafe { neon::dot128(x, w) }
+        }
+        all(target_arch = "wasm32", target_feature = "simd128") => {
+            // SAFETY: SIMD128 is enabled by the build.
+            unsafe { wasm::dot128(x, w) }
+        }
+        _ => { scalar::dot128(x, w) }
+    }
+}
+
+/// `neural_score`: the bucket's network on `input`, a shortcut from the first layer's
+/// last two outputs, divided by 28 and clipped to `±31753`.
+#[inline]
+pub(super) fn propagate(net: &Dense, input: &Input) -> i32 {
+    let first = dense(&input.bytes, input.nnz(), &net.b0, &net.w0);
+    let mut act = [0u8; 128];
+    let (front, back) = act.split_at_mut(64);
+    front.copy_from_slice(&activate(&first));
+    let second = dense(front, &ALL_HIDDEN, &net.b1, &net.w1);
+    back.copy_from_slice(&activate(&second));
+    let output = net
+        .b2
+        .wrapping_add(first[30])
+        .wrapping_sub(first[31])
+        .wrapping_add(dot128(&act, &net.w2));
+    (output / 28).clamp(-31_753, 31_753)
+}

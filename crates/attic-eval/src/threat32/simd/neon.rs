@@ -1,0 +1,222 @@
+//! NEON kernels (Apple Silicon and other `aarch64` CPUs). The dense layers and the
+//! output dot product use `sdot` and need `dotprod`. See the parent module for why each
+//! is bit-exact.
+
+use std::arch::aarch64::*;
+
+use super::super::model::WIDTH;
+use super::{Delta, NNZ_LUT};
+
+/// `i16` columns an update keeps in registers at once: sixteen `q` accumulators.
+const CHUNK: usize = 128;
+const REGS: usize = CHUNK / 8;
+
+/// `dst = src + Σ added rows - Σ subtracted rows`, chunk by chunk: each 128 columns are
+/// loaded once, take every row, and are stored once. The `i8` rows are widened by
+/// `saddw` / `ssubw` on the way in.
+///
+/// # Safety
+/// The CPU must have NEON, and every row of `d` must lie inside its table.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn update(
+    dst: &mut [i16; WIDTH],
+    src: &[i16; WIDTH],
+    primary: &[i16],
+    aux: &[i8],
+    d: &Delta,
+) {
+    let (out, inp) = (dst.as_mut_ptr(), src.as_ptr());
+    let (p16, p8) = (primary.as_ptr(), aux.as_ptr());
+    for c in (0..WIDTH).step_by(CHUNK) {
+        let mut acc = [vdupq_n_s16(0); REGS];
+        // SAFETY (every block below): `c + CHUNK <= WIDTH`, so each access stays inside
+        // `src`, `dst` or a row of `WIDTH` columns, which the caller guarantees is
+        // inside its table. NEON loads and stores need no alignment beyond the
+        // element's.
+        unsafe {
+            for (k, a) in acc.iter_mut().enumerate() {
+                *a = vld1q_s16(inp.add(c + 8 * k));
+            }
+            for &r in d.add_primary {
+                let row = p16.add(r as usize * WIDTH + c);
+                for (k, a) in acc.iter_mut().enumerate() {
+                    *a = vaddq_s16(*a, vld1q_s16(row.add(8 * k)));
+                }
+            }
+            for &r in d.sub_primary {
+                let row = p16.add(r as usize * WIDTH + c);
+                for (k, a) in acc.iter_mut().enumerate() {
+                    *a = vsubq_s16(*a, vld1q_s16(row.add(8 * k)));
+                }
+            }
+            for &r in d.add_aux {
+                let row = p8.add(r as usize * WIDTH + c);
+                for k in 0..REGS / 2 {
+                    let w = vld1q_s8(row.add(16 * k));
+                    acc[2 * k] = vaddw_s8(acc[2 * k], vget_low_s8(w));
+                    acc[2 * k + 1] = vaddw_high_s8(acc[2 * k + 1], w);
+                }
+            }
+            for &r in d.sub_aux {
+                let row = p8.add(r as usize * WIDTH + c);
+                for k in 0..REGS / 2 {
+                    let w = vld1q_s8(row.add(16 * k));
+                    acc[2 * k] = vsubw_s8(acc[2 * k], vget_low_s8(w));
+                    acc[2 * k + 1] = vsubw_high_s8(acc[2 * k + 1], w);
+                }
+            }
+            for (k, a) in acc.iter().enumerate() {
+                vst1q_s16(out.add(c + 8 * k), *a);
+            }
+        }
+    }
+}
+
+/// One perspective's 512 clipped products into `out`, and its non-zero groups
+/// (numbered from `base`) appended to `nnz` from `len` on. Returns the new length.
+///
+/// # Safety
+/// The CPU must have NEON, and `len + 128 <= nnz.len()` (eight indices are written
+/// for every eight groups, however many of them count).
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn transform(
+    acc: &[i16; WIDTH],
+    out: &mut [u8; WIDTH / 2],
+    nnz: &mut [u16],
+    mut len: usize,
+    mut base: u16,
+) -> usize {
+    debug_assert!(len + WIDTH / 8 <= nnz.len());
+    let (zero, top) = (vdupq_n_s16(0), vdupq_n_s16(127));
+    let bits_lo: uint32x4_t = vcombine_u32(vcreate_u32(1 | 2 << 32), vcreate_u32(4 | 8 << 32));
+    let bits_hi = vshlq_n_u32::<4>(bits_lo);
+    let (a, o, idx) = (acc.as_ptr(), out.as_mut_ptr(), nnz.as_mut_ptr());
+    for i in (0..WIDTH / 2).step_by(32) {
+        // SAFETY: `i + 32 <= WIDTH / 2`, so the loads stay inside `acc` and the stores
+        // inside `out`; the eight-index store ends at `len + 8 <= nnz.len()` by the
+        // caller's bound, `len` growing by at most eight per step.
+        unsafe {
+            let load = |at: usize| vmaxq_s16(vminq_s16(vld1q_s16(a.add(at)), top), zero);
+            // Sixteen products narrowed to bytes: `a * b <= 16129`, so `>> 7` fits.
+            let products = |at: usize| {
+                let p0 = vreinterpretq_u16_s16(vmulq_s16(load(at), load(at + WIDTH / 2)));
+                let p1 = vreinterpretq_u16_s16(vmulq_s16(load(at + 8), load(at + 8 + WIDTH / 2)));
+                vshrn_high_n_u16::<7>(vshrn_n_u16::<7>(p0), p1)
+            };
+            let (v0, v1) = (products(i), products(i + 16));
+            vst1q_u8(o.add(i), v0);
+            vst1q_u8(o.add(i + 16), v1);
+            let (w0, w1) = (vreinterpretq_u32_u8(v0), vreinterpretq_u32_u8(v1));
+            let mask = vaddvq_u32(vandq_u32(vtstq_u32(w0, w0), bits_lo))
+                | vaddvq_u32(vandq_u32(vtstq_u32(w1, w1), bits_hi));
+            let slots = vaddq_u16(
+                vld1q_u16(NNZ_LUT[mask as usize].as_ptr()),
+                vdupq_n_u16(base),
+            );
+            vst1q_u16(idx.add(len), slots);
+            len += mask.count_ones() as usize;
+            base += 8;
+        }
+    }
+    len
+}
+
+/// `biases + W x` over the listed four-byte groups of `input`, by `sdot`: each `q`
+/// register of weights is four outputs' four weights, against the group's four bytes
+/// broadcast.
+///
+/// # Safety
+/// The CPU must have NEON and dotprod; every group must be below `input.len() / 4`
+/// and `weights.len() >= 128 * input.len() / 4`; every byte of `input` at most 127.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn dense(
+    input: &[u8],
+    groups: &[u16],
+    biases: &[i32; 32],
+    weights: &[i8],
+) -> [i32; 32] {
+    let (x, w, b) = (input.as_ptr(), weights.as_ptr(), biases.as_ptr());
+    let mut out = [0i32; 32];
+    // SAFETY: the biases and `out` are 32 `i32`s, eight `q`s; each group's four input
+    // bytes and 128 weights are inside `input` and `weights` by the caller's bounds.
+    unsafe {
+        let mut acc: [int32x4_t; 8] = std::array::from_fn(|k| vld1q_s32(b.add(4 * k)));
+        for &g in groups {
+            let g = usize::from(g);
+            let xs = vreinterpretq_s8_u32(vdupq_n_u32(x.add(4 * g).cast::<u32>().read_unaligned()));
+            let block = w.add(128 * g);
+            for (k, a) in acc.iter_mut().enumerate() {
+                *a = vdotq_s32(*a, vld1q_s8(block.add(16 * k)), xs);
+            }
+        }
+        for (k, a) in acc.iter().enumerate() {
+            vst1q_s32(out.as_mut_ptr().add(4 * k), *a);
+        }
+    }
+    out
+}
+
+/// `activate` on 128-bit registers.
+///
+/// # Safety
+/// The CPU must have NEON.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn activate(input: &[i32; 32], out: &mut [u8; 64]) {
+    let (zero, top) = (vdupq_n_s32(0), vdupq_n_s32(127));
+    let (lo, hi) = (vdupq_n_s32(-8192), vdupq_n_s32(8192));
+    let mut square = [vdupq_n_u16(0); 4];
+    let mut linear = [vdupq_n_u16(0); 4];
+    for k in 0..4 {
+        let half = |j: usize| {
+            // SAFETY: `8 * k + 4 * j + 4 <= 32`.
+            let x = unsafe { vld1q_s32(input.as_ptr().add(8 * k + 4 * j)) };
+            let c = vminq_s32(vmaxq_s32(x, lo), hi);
+            let sq = vminq_s32(
+                vreinterpretq_s32_u32(vshrq_n_u32::<19>(vreinterpretq_u32_s32(vmulq_s32(c, c)))),
+                top,
+            );
+            let lin = vminq_s32(vshrq_n_s32::<6>(vmaxq_s32(c, zero)), top);
+            (
+                vmovn_u32(vreinterpretq_u32_s32(sq)),
+                vmovn_u32(vreinterpretq_u32_s32(lin)),
+            )
+        };
+        let ((s0, l0), (s1, l1)) = (half(0), half(1));
+        square[k] = vcombine_u16(s0, s1);
+        linear[k] = vcombine_u16(l0, l1);
+    }
+    // SAFETY: four 16-byte stores into the 64 bytes of `out`.
+    unsafe {
+        for k in 0..2 {
+            let o = out.as_mut_ptr();
+            vst1q_u8(
+                o.add(16 * k),
+                vcombine_u8(vmovn_u16(square[2 * k]), vmovn_u16(square[2 * k + 1])),
+            );
+            vst1q_u8(
+                o.add(32 + 16 * k),
+                vcombine_u8(vmovn_u16(linear[2 * k]), vmovn_u16(linear[2 * k + 1])),
+            );
+        }
+    }
+}
+
+/// `Σ x[i] * w[i]` over 128 bytes, by `sdot`.
+///
+/// # Safety
+/// The CPU must have NEON and dotprod, and every byte of `x` must be at most 127.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
+    let mut sum = [vdupq_n_s32(0); 2];
+    for k in 0..8 {
+        // SAFETY: `16 * k + 16 <= 128`.
+        let (xs, ws) = unsafe {
+            (
+                vld1q_u8(x.as_ptr().add(16 * k)),
+                vld1q_s8(w.as_ptr().add(16 * k)),
+            )
+        };
+        sum[k % 2] = vdotq_s32(sum[k % 2], vreinterpretq_s8_u8(xs), ws);
+    }
+    vaddvq_s32(vaddq_s32(sum[0], sum[1]))
+}

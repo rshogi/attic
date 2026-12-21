@@ -15,9 +15,14 @@
 //! the reference's order (the canonical piece list, before any list is sorted) on every
 //! derive, never carried by difference.
 //!
-//! A perspective is rebuilt from the bias instead when its own king has moved (every
-//! transformer row is keyed by that square, and the auxiliary rows by its mirror side)
-//! or the parent is not a valid state (fresh, or one the reference evaluates to zero).
+//! A perspective is rebuilt instead when its own king has moved (every transformer row
+//! is keyed by that square, and the auxiliary rows by its mirror side) or the parent is
+//! not a valid state (fresh, or one the reference evaluates to zero). The search passes
+//! a cache ([`super::finny`]) that turns most such rebuilds into a difference from the
+//! last sum built with the king on the same square.
+//!
+//! The sums themselves are summed by [`super::simd::update`], every added and
+//! subtracted row in one pass over the accumulator.
 //!
 //! The attack list has no cap. A position can hold far more attacks than Sirius's 128
 //! (`k8/9/1+P+P+P+P+P+P2/.../1GGGG+R+R2/8K b 2B 1` has 170), but every non-king piece
@@ -27,7 +32,9 @@
 use attic_state::{Color, PieceKind, Position};
 
 use super::eval::{attacks_of, inv, piece_code, piece_list, primary_index, score};
+use super::finny::{Diff, Finny};
 use super::model::{AUX_ROWS, Model, PIECE_DIMS, SQ_NB, WIDTH};
+use super::simd::{self, Delta};
 
 /// Non-king pieces the reference's piece list has room for (`PIECE_NUMBER_KING`).
 pub(super) const NON_KING: usize = 38;
@@ -44,7 +51,7 @@ pub(super) struct Rows<const N: usize> {
 }
 
 impl<const N: usize> Rows<N> {
-    const EMPTY: Rows<N> = Rows {
+    pub(super) const EMPTY: Rows<N> = Rows {
         len: 0,
         rows: [0; N],
     };
@@ -52,6 +59,18 @@ impl<const N: usize> Rows<N> {
     #[inline]
     pub(super) fn as_slice(&self) -> &[u32] {
         &self.rows[..self.len]
+    }
+
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Makes `self` a copy of `other`, copying only the rows in use.
+    #[inline]
+    pub(super) fn copy_from(&mut self, other: &Rows<N>) {
+        self.rows[..other.len].copy_from_slice(other.as_slice());
+        self.len = other.len;
     }
 
     #[inline]
@@ -77,6 +96,8 @@ pub(super) enum Status {
 #[derive(Clone, Debug)]
 pub(super) struct State {
     pub(super) status: Status,
+    /// The [`Model::id`] the sums were built from.
+    pub(super) model_id: u64,
     /// Each perspective's own king square: Black's, then White's (not inverted).
     pub(super) kings: [usize; 2],
     /// The reference's progress sum, in its order.
@@ -101,6 +122,7 @@ pub(super) struct Stats {
 impl State {
     pub(super) const EMPTY: State = State {
         status: Status::Empty,
+        model_id: 0,
         kings: [0; 2],
         progress: 0.0,
         accs: [[0; WIDTH]; 2],
@@ -175,20 +197,20 @@ impl State {
             self.attacks[p].rows[..n].sort_unstable();
         }
         self.kings = [black_king, white_king];
+        self.model_id = model.id;
         self.progress = progress;
         true
     }
 
     /// Perspective `p`'s sum from the bias and every row of its two lists.
-    fn rebuild(&mut self, model: &Model, p: usize) {
-        let acc = &mut self.accs[p];
-        acc.copy_from_slice(&model.bias);
-        for &row in self.primary[p].as_slice() {
-            add_primary(acc, model.primary_row(row as usize));
-        }
-        for &row in self.attacks[p].as_slice() {
-            add_aux(acc, model.aux_row(row as usize));
-        }
+    pub(super) fn rebuild(&mut self, model: &Model, p: usize) {
+        let bias: &[i16; WIDTH] = model.bias.as_slice().try_into().expect("the bias");
+        let rows = Delta {
+            add_primary: self.primary[p].as_slice(),
+            add_aux: self.attacks[p].as_slice(),
+            ..Delta::default()
+        };
+        simd::update(&mut self.accs[p], bias, model, &rows);
     }
 
     /// Builds everything for `pos` from scratch.
@@ -210,6 +232,19 @@ impl State {
         model: &Model,
         post_pos: &Position,
     ) -> Stats {
+        State::derive_with(src, dst, model, post_pos, None)
+    }
+
+    /// [`Self::derive`], a perspective whose own king moved (or whose parent is not
+    /// valid) going through `cache` when there is one instead of being rebuilt from
+    /// the bias. The sums come out the same either way.
+    pub(super) fn derive_with(
+        src: &State,
+        dst: &mut State,
+        model: &Model,
+        post_pos: &Position,
+        mut cache: Option<&mut Finny>,
+    ) -> Stats {
         let mut stats = Stats::default();
         if !dst.build_lists(model, post_pos) {
             dst.status = Status::Invalid;
@@ -217,37 +252,24 @@ impl State {
         }
         dst.status = Status::Valid;
         for p in 0..2 {
-            if src.status != Status::Valid || src.kings[p] != dst.kings[p] {
-                dst.rebuild(model, p);
+            if src.status != Status::Valid
+                || src.model_id != model.id
+                || src.kings[p] != dst.kings[p]
+            {
+                match cache.as_deref_mut() {
+                    Some(cache) => cache.rebuild(model, dst, p),
+                    None => dst.rebuild(model, p),
+                }
                 stats.rebuilt[p] = true;
                 continue;
             }
-            let acc = &mut dst.accs[p];
-            acc.copy_from_slice(&src.accs[p]);
-            stats.primary[p] = difference(
-                src.primary[p].as_slice(),
-                dst.primary[p].as_slice(),
-                |row, add| {
-                    let w = model.primary_row(row as usize);
-                    if add {
-                        add_primary(acc, w)
-                    } else {
-                        sub_primary(acc, w)
-                    }
-                },
+            let diff = Diff::between(
+                (&src.primary[p], &src.attacks[p]),
+                (&dst.primary[p], &dst.attacks[p]),
             );
-            stats.attacks[p] = difference(
-                src.attacks[p].as_slice(),
-                dst.attacks[p].as_slice(),
-                |row, add| {
-                    let w = model.aux_row(row as usize);
-                    if add {
-                        add_aux(acc, w)
-                    } else {
-                        sub_aux(acc, w)
-                    }
-                },
-            );
+            stats.primary[p] = diff.primary.len();
+            stats.attacks[p] = diff.attacks.len();
+            simd::update(&mut dst.accs[p], &src.accs[p], model, &diff.delta());
         }
         stats
     }
@@ -257,9 +279,11 @@ impl State {
     /// move, which is read from `pos`).
     pub(super) fn evaluate(&self, model: &Model, pos: &Position) -> i32 {
         match self.status {
-            Status::Valid => score(model, &self.accs, self.progress, pos.side_to_move()).1,
+            Status::Valid if self.model_id == model.id => {
+                score(model, &self.accs, self.progress, pos.side_to_move()).1
+            }
             Status::Invalid => 0,
-            Status::Empty => super::eval::evaluate_position(model, pos),
+            Status::Valid | Status::Empty => super::eval::evaluate_position(model, pos),
         }
     }
 }
@@ -294,32 +318,4 @@ pub(super) fn difference(old: &[u32], new: &[u32], mut f: impl FnMut(u32, bool))
         f(row, true);
     }
     n + (old.len() - i) + (new.len() - j)
-}
-
-#[inline(always)]
-fn add_primary(acc: &mut [i16; WIDTH], row: &[i16]) {
-    for (a, &w) in acc.iter_mut().zip(row) {
-        *a = a.wrapping_add(w);
-    }
-}
-
-#[inline(always)]
-fn sub_primary(acc: &mut [i16; WIDTH], row: &[i16]) {
-    for (a, &w) in acc.iter_mut().zip(row) {
-        *a = a.wrapping_sub(w);
-    }
-}
-
-#[inline(always)]
-fn add_aux(acc: &mut [i16; WIDTH], row: &[i8]) {
-    for (a, &w) in acc.iter_mut().zip(row) {
-        *a = a.wrapping_add(i16::from(w));
-    }
-}
-
-#[inline(always)]
-fn sub_aux(acc: &mut [i16; WIDTH], row: &[i8]) {
-    for (a, &w) in acc.iter_mut().zip(row) {
-        *a = a.wrapping_sub(i16::from(w));
-    }
 }

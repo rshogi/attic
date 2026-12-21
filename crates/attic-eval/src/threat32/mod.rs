@@ -41,6 +41,7 @@
 
 mod api;
 mod eval;
+mod finny;
 mod incremental;
 #[cfg(test)]
 mod incremental_tests;
@@ -51,6 +52,7 @@ mod nnue;
 mod nnue_single_tests;
 #[cfg(test)]
 mod nnue_tests;
+mod simd;
 #[cfg(test)]
 mod tests;
 

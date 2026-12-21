@@ -344,6 +344,7 @@ fn read_network<R: Read>(r: &mut Le<R>, arch: &str) -> Result<Model, NnueError> 
         .map(|i| read_stack(r, i))
         .collect::<Result<_, _>>()?;
     Ok(Model {
+        id: super::model::next_model_id(),
         bias,
         primary,
         auxiliary,

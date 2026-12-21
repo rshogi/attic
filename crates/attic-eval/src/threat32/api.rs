@@ -10,6 +10,7 @@
 use attic_state::{Color, Move, Position};
 
 use super::Threat32Network;
+use super::finny::Finny;
 use super::incremental::State;
 
 /// The per-ply accumulator: both perspectives' sums with the row lists they came from.
@@ -54,17 +55,25 @@ impl Accumulator {
     }
 
     /// Writes the accumulator of `post_pos` (the position after the move) into `dst`,
-    /// by difference from `src` (the parent's). `src` is not touched; an invalid or
-    /// empty `src` makes it a rebuild.
+    /// by difference from `src` (the parent's). `src` is not touched. A perspective
+    /// whose own king moved, or every perspective of an invalid or empty `src`, is
+    /// reached through `cache` instead: by difference from the last sum it holds for
+    /// that king square, or rebuilt from the bias.
     pub fn derive_into_cached(
         src: &Accumulator,
         dst: &mut Accumulator,
         net: &Threat32Network,
         post_pos: &Position,
         _delta: &MoveDelta,
-        _cache: &mut FinnyCache,
+        cache: &mut FinnyCache,
     ) {
-        State::derive(&src.state, &mut dst.state, &net.model, post_pos);
+        State::derive_with(
+            &src.state,
+            &mut dst.state,
+            &net.model,
+            post_pos,
+            Some(&mut cache.0),
+        );
     }
 
     /// The lazy derive. Never reached: [`MoveDelta::is_both_incremental`] is always
@@ -80,14 +89,22 @@ impl Accumulator {
     }
 }
 
-/// Where NNUE keeps its king-bucket refresh cache; a king move here rebuilds from the
-/// bias, so there is nothing to cache.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FinnyCache;
+/// The search worker's cache of rebuilt perspectives, one per (perspective, own king
+/// square): a perspective whose own king moved is reached from the cached one by
+/// difference instead of being rebuilt from the bias (see [`super::finny`]). Empty
+/// until the first such derive, then about 550 KiB.
+#[derive(Clone, Default)]
+pub struct FinnyCache(Finny);
+
+impl std::fmt::Debug for FinnyCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FinnyCache").finish_non_exhaustive()
+    }
+}
 
 impl FinnyCache {
     pub fn new() -> Self {
-        FinnyCache
+        FinnyCache::default()
     }
 }
 
