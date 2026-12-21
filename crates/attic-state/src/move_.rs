@@ -112,6 +112,27 @@ static PATTERN_OF_FIELD: [u8; 32] = {
     t
 };
 
+/// The attack-pattern slot of the piece a board move takes off its origin,
+/// indexed by the move's promote flag and piece field (bits 15..20): the moved
+/// piece itself, or for a promotion its unpromoted form. One past the last
+/// slot for a piece field no constructor produces, as in [`PATTERN_OF_FIELD`].
+static PATTERN_BEFORE_OF_FIELD: [u8; 64] = {
+    let mut t = [crate::board::PATTERN_COUNT as u8; 64];
+    let mut index = 0;
+    while index < 64 {
+        if let Some(after) = MOVED_PIECE_OF_FIELD[index >> 1] {
+            let before = if index & 1 != 0 {
+                Piece::new(after.kind, after.color)
+            } else {
+                after
+            };
+            t[index] = crate::board::pattern_of_const(before) as u8;
+        }
+        index += 1;
+    }
+    t
+};
+
 const fn piece_to_ref_code(piece: Piece) -> u32 {
     let pt = PIECE_KIND_TO_REF[piece.kind.index()];
     let promote_bit = if piece.promoted { PIECE_PROMOTE } else { 0 };
@@ -280,8 +301,21 @@ impl Move {
     /// A malformed move yields one past the last slot, so indexing a
     /// pattern-keyed table with it panics as `moved_piece_after` would.
     #[inline(always)]
-    pub(crate) fn moved_pattern(self) -> usize {
+    pub fn moved_pattern(self) -> usize {
         PATTERN_OF_FIELD[((self.0 >> 16) & 0x1F) as usize] as usize
+    }
+
+    /// The attack-pattern slot ([`crate::board::pat`]) of the piece a board
+    /// move takes off `from_sq()`: [`Self::moved_pattern`], or for a promotion
+    /// that of the unpromoted piece. Read off the move's bits, so it equals
+    /// the pattern of the piece on `from` in any position the move was
+    /// generated for. Meaningless for a drop.
+    ///
+    /// A malformed move yields one past the last slot, as
+    /// [`Self::moved_pattern`] does.
+    #[inline(always)]
+    pub fn moving_pattern(self) -> usize {
+        PATTERN_BEFORE_OF_FIELD[((self.0 >> 15) & 0x3F) as usize] as usize
     }
 }
 
@@ -688,6 +722,9 @@ mod tests {
                     crate::board::pattern_of(m.moved_piece_after()),
                     "{m:?}"
                 );
+                if !m.is_drop() {
+                    assert_eq!(m.moving_pattern(), crate::board::pattern_of(piece), "{m:?}");
+                }
             }
         }
     }
@@ -701,6 +738,7 @@ mod tests {
     #[test]
     fn moved_pattern_of_a_malformed_move_is_out_of_range() {
         assert_eq!(Move::none().moved_pattern(), crate::board::PATTERN_COUNT);
+        assert_eq!(Move::none().moving_pattern(), crate::board::PATTERN_COUNT);
     }
 
     #[test]
