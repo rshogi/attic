@@ -19,8 +19,8 @@
 <text class="value" x="886.04" y="130" font-size="14">2,412,220</text>
 <rect x="397" y="140" width="265.83" height="16" rx="3" fill="#87a5bf"/>
 <text class="value" x="672.83" y="153" font-size="14">1,338,606</text>
-<rect x="397" y="163" width="223.68" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="630.68" y="176" font-size="14">1,126,317</text>
+<rect x="397" y="163" width="251.87" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="658.87" y="176" font-size="14">1,268,305</text>
 <rect x="13" y="199" width="1004" height="111" rx="5" fill="#f8fafc"/>
 <text x="24" y="223" font-family="monospace" font-size="15">nnue_halfkp_128x2_32_32</text>
 <rect x="397" y="211" width="436.26" height="16" rx="3" fill="#40688d"/>
@@ -29,8 +29,8 @@
 <text class="value" x="892.00" y="247" font-size="14">2,442,208</text>
 <rect x="397" y="257" width="251.27" height="16" rx="3" fill="#87a5bf"/>
 <text class="value" x="658.27" y="270" font-size="14">1,265,268</text>
-<rect x="397" y="280" width="239.13" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="646.13" y="293" font-size="14">1,204,150</text>
+<rect x="397" y="280" width="270.97" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="677.97" y="293" font-size="14">1,364,440</text>
 <rect x="13" y="316" width="1004" height="111" rx="5" fill="#edf3f8"/>
 <text x="24" y="340" font-family="monospace" font-size="15">nnue_halfkp_256x2_32_32</text>
 <rect x="397" y="328" width="375.56" height="16" rx="3" fill="#40688d"/>
@@ -55,8 +55,8 @@
 <text x="24" y="574" font-family="monospace" font-size="15">sfnn_halfkahm2_1024_15_64_progress8kpabs</text>
 <rect x="397" y="562" width="295.19" height="16" rx="3" fill="#40688d"/>
 <text class="value" x="702.19" y="575" font-size="14">1,486,422</text>
-<rect x="397" y="585" width="303.80" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="710.80" y="598" font-size="14">1,529,803</text>
+<rect x="397" y="585" width="307.96" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="714.96" y="598" font-size="14">1,550,750</text>
 <rect x="397" y="608" width="147.32" height="16" rx="3" fill="#87a5bf"/>
 <text class="value" x="554.32" y="621" font-size="14">741,826</text>
 <rect x="397" y="631" width="171.99" height="16" rx="3" fill="#4caf9d"/>
@@ -65,8 +65,8 @@
 <text x="24" y="691" font-family="monospace" font-size="15">sfnn_halfkahm2_2304_15_64_progress8ek</text>
 <rect x="397" y="679" width="210.15" height="16" rx="3" fill="#40688d"/>
 <text class="value" x="617.15" y="692" font-size="14">1,058,185</text>
-<rect x="397" y="702" width="215.02" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="622.02" y="715" font-size="14">1,082,749</text>
+<rect x="397" y="702" width="222.04" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="629.04" y="715" font-size="14">1,118,095</text>
 <rect x="397" y="725" width="104.47" height="16" rx="3" fill="#87a5bf"/>
 <text class="value" x="511.47" y="738" font-size="14">526,065</text>
 <rect x="397" y="748" width="121.25" height="16" rx="3" fill="#4caf9d"/>
@@ -105,16 +105,16 @@
 <text x="24" y="1159" font-family="monospace" font-size="15">sfnn_halfkahm2txd_768_15_32_k3k3</text>
 <rect x="397" y="1147" width="287.80" height="16" rx="3" fill="#40688d"/>
 <text class="value" x="694.80" y="1160" font-size="14">1,449,216</text>
-<rect x="397" y="1170" width="294.45" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="701.45" y="1183" font-size="14">1,482,680</text>
+<rect x="397" y="1170" width="295.10" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="702.10" y="1183" font-size="14">1,485,970</text>
 <rect x="397" y="1193" width="141.42" height="16" rx="3" fill="#4caf9d"/>
 <text class="value" x="548.42" y="1206" font-size="14">712,094</text>
 <rect x="13" y="1229" width="1004" height="88" rx="5" fill="#edf3f8"/>
 <text x="24" y="1253" font-family="monospace" font-size="15">p2nnue_halfkahm_1024_15_32_opn_kh</text>
 <rect x="397" y="1241" width="232.01" height="16" rx="3" fill="#40688d"/>
 <text class="value" x="639.01" y="1254" font-size="14">1,168,282</text>
-<rect x="397" y="1264" width="201.98" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="608.98" y="1277" font-size="14">1,017,060</text>
+<rect x="397" y="1264" width="202.29" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="609.29" y="1277" font-size="14">1,018,612</text>
 <rect x="397" y="1287" width="77.11" height="16" rx="3" fill="#4caf9d"/>
 <text class="value" x="484.11" y="1300" font-size="14">388,286</text>
 <rect x="13" y="1323" width="1004" height="88" rx="5" fill="#f8fafc"/>

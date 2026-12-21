@@ -19,8 +19,8 @@
 <text class="value" x="617.60" y="130" font-size="14">1.24×</text>
 <rect x="397" y="140" width="116.28" height="16" rx="3" fill="#87a5bf"/>
 <text class="value" x="523.28" y="153" font-size="14">0.68×</text>
-<rect x="397" y="163" width="98.43" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="505.43" y="176" font-size="14">0.58×</text>
+<rect x="397" y="163" width="110.80" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="517.80" y="176" font-size="14">0.65×</text>
 <rect x="13" y="199" width="1004" height="111" rx="5" fill="#f8fafc"/>
 <text x="24" y="223" font-family="monospace" font-size="15">nnue_halfkp_128x2_32_32</text>
 <rect x="397" y="211" width="170.02" height="16" rx="3" fill="#40688d"/>
@@ -29,8 +29,8 @@
 <text class="value" x="595.86" y="247" font-size="14">1.11×</text>
 <rect x="397" y="257" width="97.32" height="16" rx="3" fill="#87a5bf"/>
 <text class="value" x="504.32" y="270" font-size="14">0.57×</text>
-<rect x="397" y="280" width="93.15" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="500.15" y="293" font-size="14">0.55×</text>
+<rect x="397" y="280" width="105.53" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="512.53" y="293" font-size="14">0.62×</text>
 <rect x="13" y="316" width="1004" height="111" rx="5" fill="#edf3f8"/>
 <text x="24" y="340" font-family="monospace" font-size="15">nnue_halfkp_256x2_32_32</text>
 <rect x="397" y="328" width="170.02" height="16" rx="3" fill="#40688d"/>
@@ -55,8 +55,8 @@
 <text x="24" y="574" font-family="monospace" font-size="15">sfnn_halfkahm2_1024_15_64_progress8kpabs</text>
 <rect x="397" y="562" width="170.02" height="16" rx="3" fill="#40688d"/>
 <text class="value" x="577.02" y="575" font-size="14">1.00×</text>
-<rect x="397" y="585" width="174.95" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="581.95" y="598" font-size="14">1.03×</text>
+<rect x="397" y="585" width="177.31" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="584.31" y="598" font-size="14">1.04×</text>
 <rect x="397" y="608" width="84.58" height="16" rx="3" fill="#87a5bf"/>
 <text class="value" x="491.58" y="621" font-size="14">0.50×</text>
 <rect x="397" y="631" width="99.00" height="16" rx="3" fill="#4caf9d"/>
@@ -65,8 +65,8 @@
 <text x="24" y="691" font-family="monospace" font-size="15">sfnn_halfkahm2_2304_15_64_progress8ek</text>
 <rect x="397" y="679" width="170.02" height="16" rx="3" fill="#40688d"/>
 <text class="value" x="577.02" y="692" font-size="14">1.00×</text>
-<rect x="397" y="702" width="173.86" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="580.86" y="715" font-size="14">1.02×</text>
+<rect x="397" y="702" width="179.52" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="586.52" y="715" font-size="14">1.06×</text>
 <rect x="397" y="725" width="84.23" height="16" rx="3" fill="#87a5bf"/>
 <text class="value" x="491.23" y="738" font-size="14">0.50×</text>
 <rect x="397" y="748" width="98.01" height="16" rx="3" fill="#4caf9d"/>
@@ -105,16 +105,16 @@
 <text x="24" y="1159" font-family="monospace" font-size="15">sfnn_halfkahm2txd_768_15_32_k3k3</text>
 <rect x="397" y="1147" width="170.02" height="16" rx="3" fill="#40688d"/>
 <text class="value" x="577.02" y="1160" font-size="14">1.00×</text>
-<rect x="397" y="1170" width="173.93" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="580.93" y="1183" font-size="14">1.02×</text>
+<rect x="397" y="1170" width="174.29" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="581.29" y="1183" font-size="14">1.03×</text>
 <rect x="397" y="1193" width="83.56" height="16" rx="3" fill="#4caf9d"/>
 <text class="value" x="490.56" y="1206" font-size="14">0.49×</text>
 <rect x="13" y="1229" width="1004" height="88" rx="5" fill="#edf3f8"/>
 <text x="24" y="1253" font-family="monospace" font-size="15">p2nnue_halfkahm_1024_15_32_opn_kh</text>
 <rect x="397" y="1241" width="170.02" height="16" rx="3" fill="#40688d"/>
 <text class="value" x="577.02" y="1254" font-size="14">1.00×</text>
-<rect x="397" y="1264" width="148.06" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="555.06" y="1277" font-size="14">0.87×</text>
+<rect x="397" y="1264" width="148.25" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="555.25" y="1277" font-size="14">0.87×</text>
 <rect x="397" y="1287" width="56.53" height="16" rx="3" fill="#4caf9d"/>
 <text class="value" x="463.53" y="1300" font-size="14">0.33×</text>
 <rect x="13" y="1323" width="1004" height="88" rx="5" fill="#f8fafc"/>
