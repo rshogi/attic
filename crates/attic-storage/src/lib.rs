@@ -13,6 +13,10 @@ pub mod tt;
 pub use arena::{ARENA_SUB_ALIGN, ArenaLayout, ArenaSlice, LargePageArena, Section};
 pub use book::{Book, BookError, BookMove};
 pub use large_page::{LARGE_PAGE_ALIGN, LargePageArray, LargePageBox, Zeroable};
+#[cfg(feature = "nagisa-v5")]
+pub use tt::nagisa::{
+    PROVEN_LOSS_VALUE as NAGISA_PROVEN_LOSS_VALUE, PROVEN_WIN_VALUE as NAGISA_PROVEN_WIN_VALUE,
+};
 pub use tt::{
     Bound, DEFAULT_HASH_MB, DEPTH_NONE, Depth, TTData, TTWriter, TranspositionTable, TtSlot,
     VALUE_NONE, Value,

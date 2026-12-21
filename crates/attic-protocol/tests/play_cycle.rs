@@ -156,7 +156,14 @@ fn multi_cycle_without_a_file_plays_moves() {
         "expected one bestmove per go in:\n{out}"
     );
     for m in &bestmoves {
-        assert_ne!(*m, "resign", "a legal move exists, in:\n{out}");
+        let (m, ponder) = m
+            .split_once(" ponder ")
+            .map_or((*m, None), |(a, b)| (a, Some(b)));
+        assert!(
+            ponder.is_none_or(|p| m != "resign" && p != "resign" && is_well_formed_usi_move(p)),
+            "malformed ponder: {ponder:?}"
+        );
+        assert_ne!(m, "resign", "a legal move exists, in:\n{out}");
         assert!(is_well_formed_usi_move(m), "malformed bestmove: {m:?}");
     }
 }

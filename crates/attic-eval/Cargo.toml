@@ -8,13 +8,17 @@ publish = false
 [dependencies]
 attic-state = { path = "../attic-state", default-features = false }
 attic-storage = { path = "../attic-storage" }
+# Optional: only the `nagisa-v5` shape's loader uses them, so no other build compiles them.
+sha2 = { version = "~0.10", optional = true }
+serde_json = { version = "~1.0", optional = true }
 
 # Pass-through of `attic-state/quick-draw`. Cargo unifies features per crate, so
 # every path dependency on `attic-state` has to opt out of default features and
 # re-export the switch, or `--no-default-features` on one member would be
 # silently overridden by another.
 [features]
-yo10 = []
+# Also turns on `attic-state/yo10`: the position key and the layer-stack count must agree.
+yo10 = ["attic-state/yo10"]
 default = ["quick-draw"]
 quick-draw = ["attic-state/quick-draw"]
 # Exactly one network shape must be selected; there is no default. The kernels
@@ -30,17 +34,17 @@ quick-draw = ["attic-state/quick-draw"]
 # The two 1024 shapes read the same file layout and differ in that rule alone. The
 # file does not say which one it was trained for (a net trained with the ninth
 # stack and one trained without carry the same header), so the build does.
-sfnn_halfkahm2_1536_15_32_k3k3 = ["sfnn"]
-sfnn_halfkahm2_1024_15_64_progress8kpabs = ["sfnn_progress"]
-sfnn_halfkahm2_1024_15_64_progress8ek = ["sfnn_progress_ek"]
-sfnn_halfkahm2_2304_15_64_progress8ek = ["sfnn_progress_ek"]
-sfnn_ka2_2048_8_64_progress8x = ["sfnn_ka2"]
-sfnn_ka2_4096_8_64_progress8x = ["sfnn_ka2"]
+sfnn_halfkahm2_1536_15_32_k3k3 = ["sfnn", "yo10"]
+sfnn_halfkahm2_1024_15_64_progress8kpabs = ["sfnn_progress", "yo10"]
+sfnn_halfkahm2_1024_15_64_progress8ek = ["sfnn_progress_ek", "yo10"]
+sfnn_halfkahm2_2304_15_64_progress8ek = ["sfnn_progress_ek", "yo10"]
+sfnn_ka2_2048_8_64_progress8x = ["sfnn_ka2", "yo10"]
+sfnn_ka2_4096_8_64_progress8x = ["sfnn_ka2", "yo10"]
 # Sirius's network, read as it ships: HalfKA_hm2 plus the threat features (the
 # attacks between the pieces on the board), eight layer stacks chosen by an
 # integer game-phase sum and blended across a stack boundary. It has no
 # `progress.bin`, and its output scale is 26. See `src/threat.rs` and `src/gp.rs`.
-sfnn_halfkahm2_threat_1024_15_64_8gp = ["sfnn_threat"]
+sfnn_halfkahm2_threat_1024_15_64_8gp = ["sfnn_threat", "yo10"]
 # Rijin 1.0's network (BulletOu, `SFNN_halfkahm2txd_768_15_32_k3k3`): HalfKA_hm2 at 768,
 # the two perspectives multiplied, nine stacks by the kings' ranks as the 1536 shape picks
 # them, plus Rijin's threat features (`ThreatProfile 10` with the defended flag, 192,640
@@ -58,11 +62,18 @@ sfnn_halfkahm2txd_768_15_32_k3k3 = ["sfnn_txd"]
 # 15 + 1 then 64, picked by the f32 progress of `progress.bin`. All four files
 # come from `EvalDir`. See `src/p2nnue/`.
 p2nnue_halfkahm_1024_15_32_opn_kh = ["p2nnue"]
-nnue_kp_256x2_32_32 = ["nnue_standard", "nnue_kp"]
-nnue_kp_128x2_32_32 = ["nnue_standard", "nnue_kp"]
-nnue_halfkp_256x2_32_32 = ["nnue_standard", "nnue_halfkp"]
-nnue_halfkp_128x2_32_32 = ["nnue_standard", "nnue_halfkp"]
-nnue_halfkp_768x2_16_64 = ["nnue_standard", "nnue_halfkp"]
+# NAGISA v5: its own evaluator, read from a NAGISA v5 NNUE-format `EvalDir/nn.bin` (the
+# standard NNUE layout with the NAGISA v5 architecture string, not a stock YaneuraOu NNUE
+# file) plus the four side tables beside it. No weights are built in.
+# Behind the names the search binds to, like `sym`, `hce` and `p2nnue`; `sha2` and
+# `serde_json` are pulled in only for its loader. See `src/nagisa/`.
+# It is a 10.00beta shape only: selecting it also turns on `yo10` here and in `attic-state`.
+nagisa-v5 = ["dep:sha2", "dep:serde_json", "yo10", "quick-draw", "attic-state/nagisa-v5", "attic-storage/nagisa-v5"]
+nnue_kp_256x2_32_32 = ["nnue_standard", "nnue_kp", "yo10"]
+nnue_kp_128x2_32_32 = ["nnue_standard", "nnue_kp", "yo10"]
+nnue_halfkp_256x2_32_32 = ["nnue_standard", "nnue_halfkp", "yo10"]
+nnue_halfkp_128x2_32_32 = ["nnue_standard", "nnue_halfkp", "yo10"]
+nnue_halfkp_768x2_16_64 = ["nnue_standard", "nnue_halfkp", "yo10"]
 # Internal. Each shape turns on the ones that describe it so that the code they
 # share can be gated once instead of listing every shape. None selects a network
 # by itself: the guard in `types.rs` only counts the shapes above.
@@ -165,15 +176,15 @@ hce = []
 #
 # Manaka writes these with `manaka-train export-nnue` from a net trained under
 # `--type synn`; the dimensions of each are one row of `src/manaka/shape.rs`.
-synn_token_128x2_32_32 = ["sym_token"]
-synn_token_256x2_32_32 = ["sym_token"]
-synn_kp_128x2_32_32 = ["sym_kp"]
-synn_kp_256x2_32_32 = ["sym_kp"]
-synn_halfkp_128x2_32_32 = ["sym_halfkp"]
-synn_token_128x2_32_32_pair16 = ["sym_token"]
-synn_token_128x2_32_32_pair16_o1 = ["sym_token"]
-synn_token_128x2_32_32_pair16_o1_hm = ["sym_token", "sym_hm"]
-synn_token_128x2_32_32_pair16_m8_f2 = ["sym_token"]
+synn_token_128x2_32_32 = ["sym_token", "yo10"]
+synn_token_256x2_32_32 = ["sym_token", "yo10"]
+synn_kp_128x2_32_32 = ["sym_kp", "yo10"]
+synn_kp_256x2_32_32 = ["sym_kp", "yo10"]
+synn_halfkp_128x2_32_32 = ["sym_halfkp", "yo10"]
+synn_token_128x2_32_32_pair16 = ["sym_token", "yo10"]
+synn_token_128x2_32_32_pair16_o1 = ["sym_token", "yo10"]
+synn_token_128x2_32_32_pair16_o1_hm = ["sym_token", "sym_hm", "yo10"]
+synn_token_128x2_32_32_pair16_m8_f2 = ["sym_token", "yo10"]
 # The two hand-crafted evaluations (HCE), spelled the same way: how many
 # coefficients, then how they are grouped. Material is 10 board slots and 7
 # hand slots; Mobility is 107 board features and 57 for a piece in hand.
@@ -181,8 +192,8 @@ synn_token_128x2_32_32_pair16_m8_f2 = ["sym_token"]
 # into the binary -- and neither shares anything with the network shapes: they
 # count pieces and attacks straight off the `Position`, so `features.rs` and
 # everything behind it is left out of the build. See `src/hce.rs`.
-hce_material_17 = ["hce"]
-hce_mobility_107_57 = ["hce"]
+hce_material_17 = ["hce", "yo10"]
+hce_mobility_107_57 = ["hce", "yo10"]
 # Which fit of the HCE shape selected above, not a shape of its own. Off is the
 # fit over the teacher as generated; on is the fit over the same teacher moved
 # to its quiescence leaves (`qleap/Training_dataset_qsearched_by_NAGISA_V4`),

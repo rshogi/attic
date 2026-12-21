@@ -17,32 +17,43 @@ attic-storage = { path = "../attic-storage" }
 yo10 = ["attic-search/yo10"]
 default = ["quick-draw"]
 quick-draw = ["attic-search/quick-draw", "attic-state/quick-draw"]
-sfnn_halfkahm2_1536_15_32_k3k3 = ["attic-search/sfnn_halfkahm2_1536_15_32_k3k3"]
-sfnn_halfkahm2_1024_15_64_progress8kpabs = ["attic-search/sfnn_halfkahm2_1024_15_64_progress8kpabs"]
-sfnn_halfkahm2_1024_15_64_progress8ek = ["attic-search/sfnn_halfkahm2_1024_15_64_progress8ek"]
-sfnn_halfkahm2_2304_15_64_progress8ek = ["attic-search/sfnn_halfkahm2_2304_15_64_progress8ek"]
-sfnn_ka2_2048_8_64_progress8x = ["attic-search/sfnn_ka2_2048_8_64_progress8x"]
-sfnn_ka2_4096_8_64_progress8x = ["attic-search/sfnn_ka2_4096_8_64_progress8x"]
-sfnn_halfkahm2_threat_1024_15_64_8gp = ["attic-search/sfnn_halfkahm2_threat_1024_15_64_8gp"]
+sfnn_halfkahm2_1536_15_32_k3k3 = ["attic-search/sfnn_halfkahm2_1536_15_32_k3k3", "yo10"]
+sfnn_halfkahm2_1024_15_64_progress8kpabs = ["attic-search/sfnn_halfkahm2_1024_15_64_progress8kpabs", "yo10"]
+sfnn_halfkahm2_1024_15_64_progress8ek = ["attic-search/sfnn_halfkahm2_1024_15_64_progress8ek", "yo10"]
+sfnn_halfkahm2_2304_15_64_progress8ek = ["attic-search/sfnn_halfkahm2_2304_15_64_progress8ek", "yo10"]
+sfnn_ka2_2048_8_64_progress8x = ["attic-search/sfnn_ka2_2048_8_64_progress8x", "yo10"]
+sfnn_ka2_4096_8_64_progress8x = ["attic-search/sfnn_ka2_4096_8_64_progress8x", "yo10"]
+sfnn_halfkahm2_threat_1024_15_64_8gp = ["attic-search/sfnn_halfkahm2_threat_1024_15_64_8gp", "yo10"]
 # Rijin 1.0: its network, and the search and option defaults it ships with (`rijin`).
 sfnn_halfkahm2txd_768_15_32_k3k3 = ["attic-search/sfnn_halfkahm2txd_768_15_32_k3k3", "rijin"]
 p2nnue_halfkahm_1024_15_32_opn_kh = ["attic-search/p2nnue_halfkahm_1024_15_32_opn_kh", "p2nnue"]
-nnue_kp_256x2_32_32 = ["attic-search/nnue_kp_256x2_32_32"]
-nnue_kp_128x2_32_32 = ["attic-search/nnue_kp_128x2_32_32"]
-nnue_halfkp_256x2_32_32 = ["attic-search/nnue_halfkp_256x2_32_32"]
-nnue_halfkp_128x2_32_32 = ["attic-search/nnue_halfkp_128x2_32_32"]
-nnue_halfkp_768x2_16_64 = ["attic-search/nnue_halfkp_768x2_16_64"]
-synn_token_128x2_32_32 = ["attic-search/synn_token_128x2_32_32"]
-synn_kp_128x2_32_32 = ["attic-search/synn_kp_128x2_32_32"]
-synn_kp_256x2_32_32 = ["attic-search/synn_kp_256x2_32_32"]
-synn_token_256x2_32_32 = ["attic-search/synn_token_256x2_32_32"]
-synn_halfkp_128x2_32_32 = ["attic-search/synn_halfkp_128x2_32_32"]
-synn_token_128x2_32_32_pair16 = ["attic-search/synn_token_128x2_32_32_pair16"]
-synn_token_128x2_32_32_pair16_o1 = ["attic-search/synn_token_128x2_32_32_pair16_o1"]
-synn_token_128x2_32_32_pair16_o1_hm = ["attic-search/synn_token_128x2_32_32_pair16_o1_hm"]
-synn_token_128x2_32_32_pair16_m8_f2 = ["attic-search/synn_token_128x2_32_32_pair16_m8_f2"]
-hce_material_17 = ["attic-search/hce_material_17", "hce"]
-hce_mobility_107_57 = ["attic-search/hce_mobility_107_57", "hce"]
+# NAGISA v5; the network is `<EvalDir>/nn.bin`, in the NAGISA v5 NNUE format (see attic-eval).
+# 10.00beta only: it turns on `yo10` (so the USI name is `Attic 10.00beta`), `quick-draw` and
+# `ref_check_time`, even under `--no-default-features`.
+nagisa-v5 = [
+    "attic-search/nagisa-v5",
+    "attic-state/nagisa-v5",
+    "attic-storage/nagisa-v5",
+    "yo10",
+    "quick-draw",
+    "ref_check_time",
+]
+nnue_kp_256x2_32_32 = ["attic-search/nnue_kp_256x2_32_32", "yo10"]
+nnue_kp_128x2_32_32 = ["attic-search/nnue_kp_128x2_32_32", "yo10"]
+nnue_halfkp_256x2_32_32 = ["attic-search/nnue_halfkp_256x2_32_32", "yo10"]
+nnue_halfkp_128x2_32_32 = ["attic-search/nnue_halfkp_128x2_32_32", "yo10"]
+nnue_halfkp_768x2_16_64 = ["attic-search/nnue_halfkp_768x2_16_64", "yo10"]
+synn_token_128x2_32_32 = ["attic-search/synn_token_128x2_32_32", "yo10"]
+synn_kp_128x2_32_32 = ["attic-search/synn_kp_128x2_32_32", "yo10"]
+synn_kp_256x2_32_32 = ["attic-search/synn_kp_256x2_32_32", "yo10"]
+synn_token_256x2_32_32 = ["attic-search/synn_token_256x2_32_32", "yo10"]
+synn_halfkp_128x2_32_32 = ["attic-search/synn_halfkp_128x2_32_32", "yo10"]
+synn_token_128x2_32_32_pair16 = ["attic-search/synn_token_128x2_32_32_pair16", "yo10"]
+synn_token_128x2_32_32_pair16_o1 = ["attic-search/synn_token_128x2_32_32_pair16_o1", "yo10"]
+synn_token_128x2_32_32_pair16_o1_hm = ["attic-search/synn_token_128x2_32_32_pair16_o1_hm", "yo10"]
+synn_token_128x2_32_32_pair16_m8_f2 = ["attic-search/synn_token_128x2_32_32_pair16_m8_f2", "yo10"]
+hce_material_17 = ["attic-search/hce_material_17", "hce", "yo10"]
+hce_mobility_107_57 = ["attic-search/hce_mobility_107_57", "hce", "yo10"]
 # Qualifies one of the two shapes above; it is not a shape of its own.
 hce_fit_qsearched = ["attic-search/hce_fit_qsearched"]
 # Internal: every hand-crafted shape turns it on. They read no `nn.bin`, so the

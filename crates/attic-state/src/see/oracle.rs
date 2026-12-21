@@ -6,7 +6,7 @@
 
 use super::{
     BISHOP_VALUE, DRAGON_VALUE, GOLD_VALUE, HORSE_VALUE, KING_VALUE, KNIGHT_VALUE, LANCE_VALUE,
-    PAWN_VALUE, ROOK_VALUE, SILVER_VALUE, piece_value,
+    PAWN_VALUE, ROOK_VALUE, SILVER_VALUE,
 };
 use crate::bitboard::Bitboard;
 use crate::color::Color;
@@ -301,30 +301,14 @@ impl Position {
         let board = self.board();
         let drop = m.is_drop();
         let to = m.to_sq();
-
-        let victim_value = match board.get(to) {
-            Some(p) => piece_value(p),
-            None => 0,
-        };
-        let mut swap = victim_value - threshold;
-        if swap < 0 {
-            return false;
-        }
-
         let mover = self.side_to_move();
-        let from_value = if drop {
-            piece_value(Piece::new(m.dropped_piece_kind(), mover))
-        } else {
-            piece_value(
-                board
-                    .get(m.from_sq())
-                    .expect("see_ge_reference: board move has no piece on `from`"),
-            )
+
+        // The opening cutoffs are shared with production (they carry the
+        // build's value tables); these oracles check the recapture loop.
+        let mut swap = match super::see_prologue(board, m, mover, threshold) {
+            Ok(swap) => swap,
+            Err(answer) => return answer,
         };
-        swap = from_value - swap;
-        if swap <= 0 {
-            return true;
-        }
 
         let mut occ_bits: u128 = 0;
         for index in 0..Square::COUNT as u8 {
@@ -421,30 +405,14 @@ impl Position {
         let board = self.board();
         let drop = m.is_drop();
         let to = m.to_sq();
-
-        let victim_value = match board.get(to) {
-            Some(p) => piece_value(p),
-            None => 0,
-        };
-        let mut swap = victim_value - threshold;
-        if swap < 0 {
-            return false;
-        }
-
         let mover = self.side_to_move();
-        let from_value = if drop {
-            piece_value(Piece::new(m.dropped_piece_kind(), mover))
-        } else {
-            piece_value(
-                board
-                    .get(m.from_sq())
-                    .expect("see_ge_incremental: board move has no piece on `from`"),
-            )
+
+        // The opening cutoffs are shared with production (they carry the
+        // build's value tables); these oracles check the recapture loop.
+        let mut swap = match super::see_prologue(board, m, mover, threshold) {
+            Ok(swap) => swap,
+            Err(answer) => return answer,
         };
-        swap = from_value - swap;
-        if swap <= 0 {
-            return true;
-        }
 
         let mut occ_bits: u128 = 0;
         for index in 0..Square::COUNT as u8 {

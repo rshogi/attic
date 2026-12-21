@@ -1641,7 +1641,10 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
 /// Write one PV `info` line — the reference `on_update_full`, carrying every
 /// field the reference prints, in its order. A zero `seldepth` is left off the
 /// line, as the reference does — it only ever holds zero on a search that never
-/// ran a node, whose line reads better without the field.
+/// ran a node, whose line reads better without the field. NAGISA v5 prints it for
+/// a depth-0 `resign` too (`info.depth == 0 && info.pv == "resign"`); that line
+/// is the terminal one `run_root` writes itself, never a [`PvInfo`], so nothing
+/// here changes for it.
 ///
 /// `nps` and `time` are wall-clock derived, so two searches over the identical
 /// node sequence print different values for them.
@@ -2653,8 +2656,15 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
             let time = pv_config.start_time.elapsed().as_millis().max(1);
             let hashfull = tt.hashfull(0);
             let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+            // NAGISA v5 (`on_update_full`) also prints `seldepth` on this zero-depth `resign`
+            // line, with a value of 0; every other build leaves a zero `seldepth` off.
+            let seldepth = if cfg!(feature = "nagisa-v5") && mv == "resign" {
+                " seldepth 0"
+            } else {
+                ""
+            };
             let _ = Formatter::new(&mut *guard).info(&format!(
-                "depth 0 multipv 1 score mate {mate} nodes 0 nps 0 hashfull {hashfull} time {time} pv {mv}"
+                "depth 0{seldepth} multipv 1 score mate {mate} nodes 0 nps 0 hashfull {hashfull} time {time} pv {mv}"
             ));
         }
         emit_bestmove(&writer, mv);
@@ -3403,7 +3413,14 @@ mod tests {
 
         assert!(d.apply_resource_options());
         assert_eq!(d.pool.size(), 1);
-        assert_eq!(d.tt.cluster_count(), 2 * 32_768);
+        assert_eq!(
+            d.tt.cluster_count(),
+            if cfg!(feature = "nagisa-v5") {
+                32_768
+            } else {
+                65_536
+            }
+        );
         assert_eq!(d.numa_policy, "none");
         assert!(d.pending_numa.is_none());
         assert!(d.numa_bound.is_empty(), "none policy must not bind");
@@ -3457,7 +3474,14 @@ mod tests {
         // A thread-count change forces the reallocation.
         d.handle_setoption("Threads", "2").unwrap();
         assert!(d.apply_resource_options());
-        assert_eq!(d.tt.cluster_count(), 2 * 32_768);
+        assert_eq!(
+            d.tt.cluster_count(),
+            if cfg!(feature = "nagisa-v5") {
+                32_768
+            } else {
+                65_536
+            }
+        );
         assert!(!marked(&d), "a Threads change reallocates the table");
 
         // So does a NUMA layout applied at an unchanged thread count.

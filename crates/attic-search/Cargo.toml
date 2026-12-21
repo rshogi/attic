@@ -21,34 +21,47 @@ quick-draw = ["attic-state/quick-draw", "attic-eval/quick-draw"]
 # Network selection, passed through to attic-eval. Shapes that keep their
 # layer-stack coefficients outside `nn.bin` also make the loader pick up the
 # `progress.bin` beside it.
-sfnn_halfkahm2_1536_15_32_k3k3 = ["attic-eval/sfnn_halfkahm2_1536_15_32_k3k3", "sfnn"]
-sfnn_halfkahm2_1024_15_64_progress8kpabs = ["attic-eval/sfnn_halfkahm2_1024_15_64_progress8kpabs", "sfnn_progress"]
-sfnn_halfkahm2_1024_15_64_progress8ek = ["attic-eval/sfnn_halfkahm2_1024_15_64_progress8ek", "sfnn_progress"]
-sfnn_halfkahm2_2304_15_64_progress8ek = ["attic-eval/sfnn_halfkahm2_2304_15_64_progress8ek", "sfnn_progress"]
-sfnn_ka2_2048_8_64_progress8x = ["attic-eval/sfnn_ka2_2048_8_64_progress8x", "sfnn_progress", "sfnn_ka2"]
-sfnn_ka2_4096_8_64_progress8x = ["attic-eval/sfnn_ka2_4096_8_64_progress8x", "sfnn_progress", "sfnn_ka2"]
-sfnn_halfkahm2_threat_1024_15_64_8gp = ["attic-eval/sfnn_halfkahm2_threat_1024_15_64_8gp", "sfnn_threat"]
+sfnn_halfkahm2_1536_15_32_k3k3 = ["attic-eval/sfnn_halfkahm2_1536_15_32_k3k3", "sfnn", "yo10"]
+sfnn_halfkahm2_1024_15_64_progress8kpabs = ["attic-eval/sfnn_halfkahm2_1024_15_64_progress8kpabs", "sfnn_progress", "yo10"]
+sfnn_halfkahm2_1024_15_64_progress8ek = ["attic-eval/sfnn_halfkahm2_1024_15_64_progress8ek", "sfnn_progress", "yo10"]
+sfnn_halfkahm2_2304_15_64_progress8ek = ["attic-eval/sfnn_halfkahm2_2304_15_64_progress8ek", "sfnn_progress", "yo10"]
+sfnn_ka2_2048_8_64_progress8x = ["attic-eval/sfnn_ka2_2048_8_64_progress8x", "sfnn_progress", "sfnn_ka2", "yo10"]
+sfnn_ka2_4096_8_64_progress8x = ["attic-eval/sfnn_ka2_4096_8_64_progress8x", "sfnn_progress", "sfnn_ka2", "yo10"]
+sfnn_halfkahm2_threat_1024_15_64_8gp = ["attic-eval/sfnn_halfkahm2_threat_1024_15_64_8gp", "sfnn_threat", "yo10"]
 # Rijin 1.0's network, and with it the search Rijin ships (`rijin`, below).
 sfnn_halfkahm2txd_768_15_32_k3k3 = ["attic-eval/sfnn_halfkahm2txd_768_15_32_k3k3", "sfnn_txd", "rijin"]
 # p2shogi v9. Its own evaluator (attic-eval `p2nnue`) and the search and option values v9 plays
 # with; `p2nnue` gates them in this crate. See `src/tune.rs`.
 p2nnue_halfkahm_1024_15_32_opn_kh = ["attic-eval/p2nnue_halfkahm_1024_15_32_opn_kh", "p2nnue"]
-nnue_kp_256x2_32_32 = ["attic-eval/nnue_kp_256x2_32_32"]
-nnue_kp_128x2_32_32 = ["attic-eval/nnue_kp_128x2_32_32"]
-nnue_halfkp_256x2_32_32 = ["attic-eval/nnue_halfkp_256x2_32_32"]
-nnue_halfkp_128x2_32_32 = ["attic-eval/nnue_halfkp_128x2_32_32"]
-nnue_halfkp_768x2_16_64 = ["attic-eval/nnue_halfkp_768x2_16_64"]
-synn_token_128x2_32_32 = ["attic-eval/synn_token_128x2_32_32", "sym"]
-synn_kp_128x2_32_32 = ["attic-eval/synn_kp_128x2_32_32", "sym"]
-synn_kp_256x2_32_32 = ["attic-eval/synn_kp_256x2_32_32", "sym"]
-synn_token_256x2_32_32 = ["attic-eval/synn_token_256x2_32_32", "sym"]
-synn_halfkp_128x2_32_32 = ["attic-eval/synn_halfkp_128x2_32_32", "sym"]
-synn_token_128x2_32_32_pair16 = ["attic-eval/synn_token_128x2_32_32_pair16", "sym"]
-synn_token_128x2_32_32_pair16_o1 = ["attic-eval/synn_token_128x2_32_32_pair16_o1", "sym"]
-synn_token_128x2_32_32_pair16_o1_hm = ["attic-eval/synn_token_128x2_32_32_pair16_o1_hm", "sym"]
-synn_token_128x2_32_32_pair16_m8_f2 = ["attic-eval/synn_token_128x2_32_32_pair16_m8_f2", "sym"]
-hce_material_17 = ["attic-eval/hce_material_17", "hce"]
-hce_mobility_107_57 = ["attic-eval/hce_mobility_107_57", "hce"]
+# NAGISA v5, read from a local NAGISA v5 NNUE-format `EvalDir/nn.bin` and the side tables
+# beside it (attic-eval `nagisa-v5`).
+# 10.00beta only: it turns on `yo10` (search constants, and `attic-state`/`attic-eval` with it),
+# `quick-draw` and `ref_check_time`, even under `--no-default-features`, and the `nagisa-v5` of
+# `attic-state` (the 128-bit key) and `attic-storage` (the 128-bit table).
+nagisa-v5 = [
+    "attic-eval/nagisa-v5",
+    "attic-state/nagisa-v5",
+    "attic-storage/nagisa-v5",
+    "yo10",
+    "quick-draw",
+    "ref_check_time",
+]
+nnue_kp_256x2_32_32 = ["attic-eval/nnue_kp_256x2_32_32", "yo10"]
+nnue_kp_128x2_32_32 = ["attic-eval/nnue_kp_128x2_32_32", "yo10"]
+nnue_halfkp_256x2_32_32 = ["attic-eval/nnue_halfkp_256x2_32_32", "yo10"]
+nnue_halfkp_128x2_32_32 = ["attic-eval/nnue_halfkp_128x2_32_32", "yo10"]
+nnue_halfkp_768x2_16_64 = ["attic-eval/nnue_halfkp_768x2_16_64", "yo10"]
+synn_token_128x2_32_32 = ["attic-eval/synn_token_128x2_32_32", "sym", "yo10"]
+synn_kp_128x2_32_32 = ["attic-eval/synn_kp_128x2_32_32", "sym", "yo10"]
+synn_kp_256x2_32_32 = ["attic-eval/synn_kp_256x2_32_32", "sym", "yo10"]
+synn_token_256x2_32_32 = ["attic-eval/synn_token_256x2_32_32", "sym", "yo10"]
+synn_halfkp_128x2_32_32 = ["attic-eval/synn_halfkp_128x2_32_32", "sym", "yo10"]
+synn_token_128x2_32_32_pair16 = ["attic-eval/synn_token_128x2_32_32_pair16", "sym", "yo10"]
+synn_token_128x2_32_32_pair16_o1 = ["attic-eval/synn_token_128x2_32_32_pair16_o1", "sym", "yo10"]
+synn_token_128x2_32_32_pair16_o1_hm = ["attic-eval/synn_token_128x2_32_32_pair16_o1_hm", "sym", "yo10"]
+synn_token_128x2_32_32_pair16_m8_f2 = ["attic-eval/synn_token_128x2_32_32_pair16_m8_f2", "sym", "yo10"]
+hce_material_17 = ["attic-eval/hce_material_17", "hce", "yo10"]
+hce_mobility_107_57 = ["attic-eval/hce_mobility_107_57", "hce", "yo10"]
 # Qualifies one of the two shapes above; it is not a shape of its own. See
 # `attic-eval`.
 hce_fit_qsearched = ["attic-eval/hce_fit_qsearched"]

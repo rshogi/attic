@@ -8,6 +8,7 @@ mod key_verify;
 pub mod mate;
 pub mod move_;
 pub mod movegen;
+pub mod nagisa;
 pub mod packed_sfen;
 pub mod piece;
 pub mod position;
@@ -21,6 +22,10 @@ pub use board::Board;
 pub use color::Color;
 pub use hand::Hand;
 pub use move_::{Move, UsiMoveParseError, flip_move16, format_usi_move, parse_usi_move};
+pub use nagisa::{
+    NAGISA_SHUFFLE_MAX, NAGISA_SHUFFLE_SALT_COUNT, NAGISA_SHUFFLE_SALTS, nagisa_capture_value,
+    nagisa_piece_value, nagisa_promo_gain, nagisa_shuffle_salt,
+};
 pub use packed_sfen::{PACKED_SFEN_LEN, PackedSfen, sfen_pack, sfen_unpack};
 pub use piece::{Piece, PieceKind};
 pub use position::{Position, RepetitionRule, RepetitionState, Undo};

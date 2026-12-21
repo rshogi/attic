@@ -15,6 +15,9 @@ use attic_state::{Move, Position};
 pub mod book;
 pub mod history;
 pub mod movepick;
+mod nagisa;
+#[cfg(all(test, feature = "nagisa-v5"))]
+mod nagisa_incremental_tests;
 pub mod qsearch;
 pub mod rijin;
 pub mod root;

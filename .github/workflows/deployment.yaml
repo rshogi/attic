@@ -8,10 +8,10 @@ name: Deployment
 #                                      release of that existing tag
 #   * workflow_dispatch, no tag     builds everything and only keeps the
 #                                      artefacts (no release)
-#   * pull_request that touches this file or the composite actions: builds one
-#                                      network on every platform, no release.
-#                                      It exists to check the platform matrix
-#                                      before a tag is cut.
+#   * pull_request that touches this file or the composite actions: builds two
+#                                      networks (KP256 and nagisa-v5) on every
+#                                      platform, no release. It exists to check
+#                                      the platform matrix before a tag is cut.
 #
 # What is not here, on purpose:
 #   * WebAssembly (browser and Node). See the separate Browser WASM workflow
@@ -21,7 +21,7 @@ name: Deployment
 #     cross-compiled target. Release binaries are plain `--release` builds,
 #     a few percent slower than the PGO build the README describes.
 #   * Evaluation files. The archives hold the engine only; each network shape
-#     reads its own `nn.bin` (and, for 2304, `progress.bin`).
+#     reads its own `nn.bin` (and, for some shapes, the files beside it).
 
 on:
   push:
@@ -33,9 +33,12 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Attach the builds to the release of this existing tag (e.g. v9.96.0). Empty = build only"
+        description: "Attach the builds to the release of this existing tag (e.g. v10.0.0). Empty = build only"
         required: false
         default: ""
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -46,9 +49,13 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  # Which network shapes to build. A pull request builds one, to keep the check
-  # cheap; releases build all shipped YaneuraOu / Rijin / p2shogi shapes. The
-  # `synn_` shapes are Manaka's own and are not shipped.
+  # Which network shapes to build. A pull request builds two, to keep the check
+  # cheap. Releases build all shipped shapes. The `synn_` shapes are Manaka's own and are not shipped.
+  #
+  # From 10.0.0 every shape searches as YaneuraOu 10.00beta without naming
+  # `yo10` (it is implied by the shape), except Rijin and p2shogi, which keep
+  # the search of the engine they come from. 9.96 builds stay on the v9.96.x
+  # releases.
   plan:
     runs-on: ubuntu-22.04
     outputs:
@@ -57,9 +64,9 @@ jobs:
       - id: plan
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo 'networks=[{"name":"kp256","feature":"nnue_kp_256x2_32_32"}]' >> "$GITHUB_OUTPUT"
+            echo 'networks=[{"name":"kp256","feature":"nnue_kp_256x2_32_32"},{"name":"nagisa-v5","feature":"nagisa-v5"}]' >> "$GITHUB_OUTPUT"
           else
-            echo 'networks=[{"name":"kp256","feature":"nnue_kp_256x2_32_32"},{"name":"halfkp128","feature":"nnue_halfkp_128x2_32_32"},{"name":"halfkp256","feature":"nnue_halfkp_256x2_32_32"},{"name":"halfkp768","feature":"nnue_halfkp_768x2_16_64"},{"name":"sfnn1536","feature":"sfnn_halfkahm2_1536_15_32_k3k3"},{"name":"sfnn1024","feature":"sfnn_halfkahm2_1024_15_64_progress8kpabs"},{"name":"sfnn1024ek","feature":"sfnn_halfkahm2_1024_15_64_progress8ek"},{"name":"sfnn2304","feature":"sfnn_halfkahm2_2304_15_64_progress8ek"},{"name":"ka2048","feature":"sfnn_ka2_2048_8_64_progress8x"},{"name":"ka4096","feature":"sfnn_ka2_4096_8_64_progress8x"},{"name":"sirius","feature":"sfnn_halfkahm2_threat_1024_15_64_8gp"},{"name":"rijin","feature":"sfnn_halfkahm2txd_768_15_32_k3k3"},{"name":"p2shogi","feature":"p2nnue_halfkahm_1024_15_32_opn_kh"}]' >> "$GITHUB_OUTPUT"
+            echo 'networks=[{"name":"kp256","feature":"nnue_kp_256x2_32_32"},{"name":"halfkp128","feature":"nnue_halfkp_128x2_32_32"},{"name":"halfkp256","feature":"nnue_halfkp_256x2_32_32"},{"name":"halfkp768","feature":"nnue_halfkp_768x2_16_64"},{"name":"sfnn1536","feature":"sfnn_halfkahm2_1536_15_32_k3k3"},{"name":"sfnn1024","feature":"sfnn_halfkahm2_1024_15_64_progress8kpabs"},{"name":"sfnn1024ek","feature":"sfnn_halfkahm2_1024_15_64_progress8ek"},{"name":"sfnn2304","feature":"sfnn_halfkahm2_2304_15_64_progress8ek"},{"name":"ka2048","feature":"sfnn_ka2_2048_8_64_progress8x"},{"name":"ka4096","feature":"sfnn_ka2_4096_8_64_progress8x"},{"name":"sirius","feature":"sfnn_halfkahm2_threat_1024_15_64_8gp"},{"name":"rijin","feature":"sfnn_halfkahm2txd_768_15_32_k3k3"},{"name":"p2shogi","feature":"p2nnue_halfkahm_1024_15_32_opn_kh"},{"name":"nagisa-v5","feature":"nagisa-v5"}]' >> "$GITHUB_OUTPUT"
           fi
 
   build:
@@ -124,7 +131,7 @@ jobs:
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - name: Add the target
         shell: bash
@@ -164,7 +171,7 @@ jobs:
           if command -v sha256sum >/dev/null 2>&1; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256"
           cd ..
           ls -l dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: attic-${{ matrix.platform }}-${{ matrix.net.name }}
           path: |
@@ -187,7 +194,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: echo "tag=${RELEASE_TAG:-$REF_NAME}" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: attic-*
           path: dist
@@ -214,18 +221,24 @@ jobs:
           | `sirius` | `nn.bin` for `sfnn_halfkahm2_threat_1024_15_64_8gp` (Sirius) |
           | `rijin` | `nn.bin` for `sfnn_halfkahm2txd_768_15_32_k3k3` (Rijin 1.0) |
           | `p2shogi` | `nn.bin`, `opn.bin`, `kh.bin`, `progress.bin` for `p2nnue_halfkahm_1024_15_32_opn_kh` (p2shogi v9) |
+          | `nagisa-v5` | `nn.bin`, `progress.bin`, `aux-bases.bin`, `aux-relations.bin`, `piece-attack-map.bin` |
 
           Evaluation files are not included. Put the file in `eval/` next to where the engine starts, or point `EvalDir` at it.
+
+          Search:
+
+          - Every network except `rijin` and `p2shogi` searches as YaneuraOu 10.00beta (see `docs/yaneuraou-10.md`). `rijin` and `p2shogi` keep the search of Rijin 1.0 and p2shogi v9.
+          - The YaneuraOu 9.96-compatible builds are the archives of the v9.96.x releases.
 
           Limits:
 
           - These are plain `--release` builds, not the `cargo xtask build-pgo` LLVM PGO build described in `docs/performance.md`.
           - x86-64 builds target x86-64-v3 (AVX2). There is no AVX-512 build.
           - The arm64 builds have no NEON kernels and run the scalar path.
-          - See `docs/compatibility.md` for full AVX2 compatibility verification results.
+          - See `docs/yaneuraou-10.md` for the 10.00beta verification results and `docs/compatibility.md` for the 9.96 ones.
           - Verify a download with the matching `.sha256` file.
           EOF
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: "Attic ${{ steps.tag.outputs.tag }}"

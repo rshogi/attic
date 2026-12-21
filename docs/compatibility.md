@@ -1,4 +1,8 @@
-# YaneuraOu との互換性
+# YaneuraOu 9.96 との互換性（9.96.1 の照合結果）
+
+> **履歴**: この文書は v9.96.1 時点の照合結果で、当時のまま残しています。v10.0.0 の通常の評価構成は [YaneuraOu 10.00beta 互換](yaneuraou-10.md) が既定です。
+> ここに書かれたビルド手順と結果は 9.96 互換の探索に対するもので、9.96.1 は [v9.96.1 のリリース](https://github.com/rshogi/attic/releases/tag/v9.96.1) のビルド済みバイナリで再現できます。
+> Rijin 1.0 と p2shogi v9 の節は、今も有効な独立プロファイルの照合結果です。
 
 比較対象は [YaneuraOu V9.96](https://github.com/yaneurao/YaneuraOu/commit/b707119bbeeeb1972806c3371545d6056b30e061)（`b707119b`）です。派生エンジン向けのネットワーク（Rijin 1.0・p2shogi v9）は、それぞれの配布バイナリ／ソースを基準に照合しています。
 

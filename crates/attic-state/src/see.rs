@@ -14,6 +14,12 @@
 //! * The least-valuable-attacker try order is PAWN, LANCE, KNIGHT, SILVER,
 //!   GOLDS, BISHOP, ROOK, HORSE, DRAGON, KING — ROOK before HORSE, even though
 //!   `HorseValue < RookValue`. Node-count parity depends on it.
+//!
+//! NAGISA v5 (`nagisa-v5`) replaces the first two values only — the victim on
+//! `to` and the first mover — with its native tables
+//! ([`crate::nagisa::nagisa_piece_value`]) and credits the mover's promotion
+//! gain ([`crate::nagisa::nagisa_promo_gain`]) to the first cutoff alone; the
+//! recapture loop keeps the Apery values above. See [`see_prologue`].
 
 use crate::bitboard::{
     Bitboard, between, bishop_step_effect, dir_toward, lance_attacks, lance_step_effect,
@@ -249,6 +255,86 @@ pub(crate) fn slider_blockers_at(
     (blockers, pinners)
 }
 
+/// The two early exits that open every `see_ge`: `Err(answer)` when the
+/// victim / first-mover values already decide, else `Ok(swap)` to seed the
+/// recapture loop with.
+///
+/// The standard build values both pieces with [`piece_value`]. NAGISA v5's
+/// native SEE (its `0x1002da3fc` / `0x1002da468`) instead reads
+/// `NagisaCapValue[piece & 15]` for both and adds the moving piece's
+/// `NagisaPromoGain` to the victim for a promotion:
+///
+/// ```text
+/// promo = !drop && is_promote ? NagisaPromoGain[piece_on(from) & 7] : 0
+/// swap  = NagisaCapValue[piece_on(to)] + promo - threshold      // < 0 => false
+/// swap  = NagisaCapValue[mover] - (swap - promo)                // <= 0 => true
+/// ```
+///
+/// so the gain helps pass the first cutoff but is taken back before the loop.
+#[inline(always)]
+pub(crate) fn see_prologue(
+    board: &crate::board::Board,
+    m: Move,
+    mover: Color,
+    threshold: i32,
+) -> Result<i32, bool> {
+    let drop = m.is_drop();
+    #[cfg(not(feature = "nagisa-v5"))]
+    {
+        let victim_value = match board.get(m.to_sq()) {
+            Some(p) => piece_value(p),
+            None => 0,
+        };
+        let swap = victim_value - threshold;
+        if swap < 0 {
+            return Err(false);
+        }
+        let from_value = if drop {
+            piece_value(Piece::new(m.dropped_piece_kind(), mover))
+        } else {
+            piece_value(
+                board
+                    .get(m.from_sq())
+                    .expect("see_ge: board move has no piece on `from`"),
+            )
+        };
+        let swap = from_value - swap;
+        if swap <= 0 {
+            return Err(true);
+        }
+        Ok(swap)
+    }
+    #[cfg(feature = "nagisa-v5")]
+    {
+        use crate::nagisa::{nagisa_capture_value, nagisa_piece_value, nagisa_promo_gain};
+        let _ = mover;
+        let victim_value = board.get(m.to_sq()).map_or(0, nagisa_piece_value);
+        let (from_value, promo) = if drop {
+            (nagisa_capture_value(m.dropped_piece_kind()), 0)
+        } else {
+            let p = board
+                .get(m.from_sq())
+                .expect("see_ge: board move has no piece on `from`");
+            // A promoting piece is still unpromoted on `from`.
+            let promo = if m.is_promote() {
+                nagisa_promo_gain(p.kind)
+            } else {
+                0
+            };
+            (nagisa_piece_value(p), promo)
+        };
+        let swap = victim_value + promo - threshold;
+        if swap < 0 {
+            return Err(false);
+        }
+        let swap = from_value - (swap - promo);
+        if swap <= 0 {
+            return Err(true);
+        }
+        Ok(swap)
+    }
+}
+
 impl Position {
     /// Static Exchange Evaluation "greater-or-equal" test.
     ///
@@ -261,30 +347,12 @@ impl Position {
         let board = self.board();
         let drop = m.is_drop();
         let to = m.to_sq();
-
-        let victim_value = match board.get(to) {
-            Some(p) => piece_value(p),
-            None => 0,
-        };
-        let mut swap = victim_value - threshold;
-        if swap < 0 {
-            return false;
-        }
-
         let mover = self.side_to_move();
-        let from_value = if drop {
-            piece_value(Piece::new(m.dropped_piece_kind(), mover))
-        } else {
-            piece_value(
-                board
-                    .get(m.from_sq())
-                    .expect("see_ge: board move has no piece on `from`"),
-            )
+
+        let mut swap = match see_prologue(board, m, mover, threshold) {
+            Ok(swap) => swap,
+            Err(answer) => return answer,
         };
-        swap = from_value - swap;
-        if swap <= 0 {
-            return true;
-        }
 
         // Clearing `from` reveals the x-ray attackers behind the moving piece.
         // Clearing `to` is immaterial — it never blocks attacks to itself — but
