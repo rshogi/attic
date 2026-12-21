@@ -1641,7 +1641,7 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
 /// Write one PV `info` line — the reference `on_update_full`, carrying every
 /// field the reference prints, in its order. A zero `seldepth` is left off the
 /// line, as the reference does — it only ever holds zero on a search that never
-/// ran a node, whose line reads better without the field. NAGISA v5 prints it for
+/// ran a node, whose line reads better without the field. threat32 prints it for
 /// a depth-0 `resign` too (`info.depth == 0 && info.pv == "resign"`); that line
 /// is the terminal one `run_root` writes itself, never a [`PvInfo`], so nothing
 /// here changes for it.
@@ -2656,13 +2656,14 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
             let time = pv_config.start_time.elapsed().as_millis().max(1);
             let hashfull = tt.hashfull(0);
             let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
-            // NAGISA v5 (`on_update_full`) also prints `seldepth` on this zero-depth `resign`
+            // threat32 (`on_update_full`) also prints `seldepth` on this zero-depth `resign`
             // line, with a value of 0; every other build leaves a zero `seldepth` off.
-            let seldepth = if cfg!(feature = "nagisa-v5") && mv == "resign" {
-                " seldepth 0"
-            } else {
-                ""
-            };
+            let seldepth =
+                if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") && mv == "resign" {
+                    " seldepth 0"
+                } else {
+                    ""
+                };
             let _ = Formatter::new(&mut *guard).info(&format!(
                 "depth 0{seldepth} multipv 1 score mate {mate} nodes 0 nps 0 hashfull {hashfull} time {time} pv {mv}"
             ));
@@ -3415,7 +3416,7 @@ mod tests {
         assert_eq!(d.pool.size(), 1);
         assert_eq!(
             d.tt.cluster_count(),
-            if cfg!(feature = "nagisa-v5") {
+            if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") {
                 32_768
             } else {
                 65_536
@@ -3476,7 +3477,7 @@ mod tests {
         assert!(d.apply_resource_options());
         assert_eq!(
             d.tt.cluster_count(),
-            if cfg!(feature = "nagisa-v5") {
+            if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") {
                 32_768
             } else {
                 65_536

@@ -1,4 +1,4 @@
-//! The NAGISA v5 table layout (`feature = "nagisa-v5"`), a port of the
+//! The threat32 table layout (`feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"`), a port of the
 //! reference's `tt_nagisa.h` (`USE_NAGISA_SHOGI_TT`).
 //!
 //! - A cluster is 64 bytes, 64-byte aligned, and holds four 16-byte entries.
@@ -203,7 +203,7 @@ impl Cluster {
         (false, TTData::none(), replace)
     }
 
-    /// Store into entry `index` under the NAGISA write rule
+    /// Store into entry `index` under the threat32 write rule
     /// (`NagisaTT::write`).
     ///
     /// The entry's fields are each read once before any store, so the decision
@@ -294,20 +294,20 @@ impl TranspositionTable {
     /// [`TranspositionTable::probe`] for a 128-bit key.
     ///
     /// Panics if the table has not been sized (`clusterCount == 0`).
-    pub fn probe_nagisa(
+    pub fn probe_threat32(
         &self,
         key: u128,
         side_to_move: u8,
         rebuilds: impl Fn(u16) -> bool,
     ) -> (bool, TTData, TTWriter<'_>) {
-        let (found, data, slot) = self.locate_nagisa(key, side_to_move, rebuilds);
+        let (found, data, slot) = self.locate_threat32(key, side_to_move, rebuilds);
         (found, data, self.writer(slot))
     }
 
     /// [`TranspositionTable::locate`] for a 128-bit key.
     ///
     /// Panics if the table has not been sized (`clusterCount == 0`).
-    pub fn locate_nagisa(
+    pub fn locate_threat32(
         &self,
         key: u128,
         side_to_move: u8,
@@ -321,7 +321,7 @@ impl TranspositionTable {
     /// [`PROVEN_LOSS_VALUE`]; any other value is stored plainly.
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    pub fn write_at_nagisa(
+    pub fn write_at_threat32(
         &self,
         slot: TtSlot,
         key: u128,
@@ -335,12 +335,12 @@ impl TranspositionTable {
         proven: bool,
     ) {
         self.writer(slot)
-            .write_nagisa(key, value, pv, bound, depth, mv, eval, generation, proven);
+            .write_threat32(key, value, pv, bound, depth, mv, eval, generation, proven);
     }
 
     /// [`TranspositionTable::prefetch`] for a 128-bit key.
     #[inline]
-    pub fn prefetch_nagisa(&self, key: u128, side_to_move: u8) {
+    pub fn prefetch_threat32(&self, key: u128, side_to_move: u8) {
         self.prefetch(index_half(key), side_to_move);
     }
 }
@@ -348,10 +348,10 @@ impl TranspositionTable {
 impl TTWriter<'_> {
     /// [`TTWriter::write`] for a 128-bit key: only its high 64 bits are stored,
     /// the cluster having been chosen by the low 64 at probe time. `proven` is
-    /// as in [`TranspositionTable::write_at_nagisa`].
+    /// as in [`TranspositionTable::write_at_threat32`].
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    pub fn write_nagisa(
+    pub fn write_threat32(
         self,
         key: u128,
         value: Value,

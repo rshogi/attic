@@ -1,4 +1,4 @@
-//! The typed NAGISA v5 model. [`super::nnue`] builds it from the NNUE-layout `nn.bin`;
+//! The typed Threat32 model. [`super::nnue`] builds it from the NNUE-layout `nn.bin`;
 //! this file builds it from the legacy NAGISA-NNBIN v1 container's sections
 //! ([`super::loader::read_sections`]) or, when `nn.bin` is absent, the split files.
 //!
@@ -216,7 +216,7 @@ impl Model {
                 .iter()
                 .any(|n| n.w0.len() != 32 * WIDTH || n.w1.len() != 32 * 64)
         {
-            return Err(invalid("a NAGISA v5 tensor has the wrong length"));
+            return Err(invalid("a Threat32 tensor has the wrong length"));
         }
         let valid = (1..31).all(|code: usize| {
             code & 15 == 8

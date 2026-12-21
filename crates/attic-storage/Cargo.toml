@@ -15,10 +15,10 @@ publish = false
 # decisive entry on a refused write.
 tt-v940 = []
 
-# NAGISA v5's transposition table: 64-byte clusters of four 16-byte entries keyed by the
-# full 128-bit native key (the `*_nagisa` probe/store variants take a `u128`). The Search layer
-# turns it on with its own `nagisa-v5`.
-nagisa-v5 = []
+# threat32's transposition table: 64-byte clusters of four 16-byte entries keyed by the
+# full 128-bit native key (the `*_threat32` probe/store variants take a `u128`). The Search layer
+# turns it on with its own `sfnn_halfkahm2_threat_1024_32_32_progress8`.
+sfnn_halfkahm2_threat_1024_32_32_progress8 = []
 
 # `mmap` / `madvise(MADV_HUGEPAGE)` / `munmap` for the large-page allocations,
 # mirroring the reference's `aligned_large_pages_alloc`. `cfg(unix)`-gated so non-Unix

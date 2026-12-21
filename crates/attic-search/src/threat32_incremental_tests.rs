@@ -1,15 +1,15 @@
-//! NAGISA v5 under the search: with the accumulator self-check armed
+//! threat32 under the search: with the accumulator self-check armed
 //! (`QSearch::set_verify_accumulator`), every evaluation point of the main search, the
 //! quiescence search and the root asserts `evaluate_with(acc)` equal to a full
 //! `evaluate` of the position. Afterwards the position must be exactly as it was (undo).
 //!
-//! Gated on `ATTIC_NAGISA_V5_MODEL` (the `EvalDir` holding `nn.bin`, or the file itself);
+//! Gated on `ATTIC_THREAT32_MODEL` (the `EvalDir` holding `nn.bin`, or the file itself);
 //! without it each test prints a notice and passes. Run in release mode:
 //!
 //! ```text
-//! ATTIC_NAGISA_V5_MODEL=/path/to/eval-dir \
-//!   cargo test --release -p attic-search --no-default-features --features nagisa-v5 \
-//!   --lib nagisa_incremental_tests -- --nocapture
+//! ATTIC_THREAT32_MODEL=/path/to/eval-dir \
+//!   cargo test --release -p attic-search --no-default-features --features sfnn_halfkahm2_threat_1024_32_32_progress8 \
+//!   --lib threat32_incremental_tests -- --nocapture
 //! ```
 
 use std::path::PathBuf;
@@ -36,8 +36,8 @@ const FIXTURES: &[&str] = &[
 ];
 
 fn load() -> Option<NnueNetwork> {
-    let Some(path) = std::env::var_os("ATTIC_NAGISA_V5_MODEL").map(PathBuf::from) else {
-        eprintln!("ATTIC_NAGISA_V5_MODEL is not set; skipping the NAGISA v5 search test");
+    let Some(path) = std::env::var_os("ATTIC_THREAT32_MODEL").map(PathBuf::from) else {
+        eprintln!("ATTIC_THREAT32_MODEL is not set; skipping the threat32 search test");
         return None;
     };
     let path = if path.is_dir() {
@@ -45,11 +45,11 @@ fn load() -> Option<NnueNetwork> {
     } else {
         path
     };
-    let net = load_network(&path).expect("load the NAGISA v5 model");
+    let net = load_network(&path).expect("load the threat32 model");
     assert_ne!(
         size_of::<Accumulator>(),
         0,
-        "the NAGISA v5 accumulator is still the zero-sized stub: the check below proves nothing"
+        "the threat32 accumulator is still the zero-sized stub: the check below proves nothing"
     );
     Some(net)
 }

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Convert the plaintext NAGISA v5 split bundle into NNUE-format files.
+"""Convert the plaintext split bundle (manifest format ``nagisa-v5-yaneuraou-raw-1``) into NNUE-format files.
 
-    convert_nagisa_v5.py INPUT_DIR OUTPUT_DIR
+    convert_threat32.py INPUT_DIR OUTPUT_DIR
 
 ``INPUT_DIR`` holds the YaneuraOu split files and their ``manifest.json``. ``OUTPUT_DIR``
 must not exist yet; it is created with five files, staged in a sibling directory and
 published by one atomic rename:
 
-    nn.bin                372,333,773 bytes, no trailer
+    nn.bin                372,333,796 bytes, no trailer
     progress.bin          king-piece-float32.bin, byte for byte
     aux-bases.bin         copied byte for byte
     aux-relations.bin     copied byte for byte
@@ -70,7 +70,7 @@ class Dims:
     def arch(self) -> bytes:
         return (
             f"ModelType=SFNNWithoutPsqt;Features=HalfKA_hm2(Friend)[{self.primary_rows}->{WIDTH}x2],"
-            f"Threat={self.aux_rows},Network=NAGISA_V5_1024_32_32{{LayerStack=8}}"
+            f"Threat={self.aux_rows},Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8{{LayerStack=8}}"
         ).encode("ascii")
 
     def sizes(self) -> dict:

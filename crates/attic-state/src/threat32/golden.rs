@@ -1,5 +1,5 @@
-//! Bit-exact parity of the NAGISA v5 position state with the YaneuraOu
-//! 10.00beta NAGISA v5 build (`YANEURAOU_ENGINE_NAGISA_V5`,
+//! Bit-exact parity of the threat32 position state with the YaneuraOu
+//! 10.00beta threat32 build (`YANEURAOU_ENGINE_NAGISA_V5`,
 //! `HASH_KEY_BITS == 128`, `ENABLE_QUICK_DRAW=1`, `MAX_REPETITION_PLY=20`).
 //!
 //! `cpp_golden.txt` was dumped by a small harness linked against that build's
@@ -20,7 +20,7 @@
 //! biased toward quiet non-pawn moves so the shuffle count saturates, with
 //! null moves and undos mixed in.
 //!
-//! To regenerate: build `cpp_golden_gen.cpp` against the NAGISA v5 objects
+//! To regenerate: build `cpp_golden_gen.cpp` against the threat32 objects
 //! (every `.o` but `main.o`, same `-D` flags as `YaneuraOu-by-gcc`, including
 //! `-DYANEURAOU_ENGINE_NAGISA_V5 -DENABLE_QUICK_DRAW=1 -DMAX_REPETITION_PLY=20`)
 //! and run `gen < cpp_golden_games.txt > cpp_golden.txt`.
@@ -61,10 +61,10 @@ fn check_state(pos: &Position, f: &[&str], line: usize) {
     let shuffle: usize = f[4].parse().unwrap();
     let key128 = ((hi as u128) << 64) | lo as u128;
     assert_eq!(pos.key(), lo, "key lo64, {}", ctx());
-    assert_eq!(pos.nagisa_key128(), key128, "key128, {}", ctx());
-    assert_eq!(pos.nagisa_shuffle(), shuffle, "shuffle, {}", ctx());
-    let tt = pos.nagisa_tt_key();
-    let (salt_lo, salt_hi) = crate::nagisa::NAGISA_SHUFFLE_SALTS[shuffle];
+    assert_eq!(pos.threat32_key128(), key128, "key128, {}", ctx());
+    assert_eq!(pos.threat32_shuffle(), shuffle, "shuffle, {}", ctx());
+    let tt = pos.threat32_tt_key();
+    let (salt_lo, salt_hi) = crate::threat32::THREAT32_SHUFFLE_SALTS[shuffle];
     assert_eq!(tt as u64, lo ^ salt_lo, "tt lo64 (index), {}", ctx());
     assert_eq!(
         (tt >> 64) as u64,
@@ -194,9 +194,9 @@ fn twenty_ply_cycle_is_a_draw() {
     }
     assert_eq!(p.key(), Position::startpos().key());
     // Same position, but 20 quiet plies on: the TT key differs by the salt.
-    assert_eq!(p.nagisa_shuffle(), 20);
-    assert_eq!(p.nagisa_key128(), Position::startpos().nagisa_key128());
-    assert_ne!(p.nagisa_tt_key(), Position::startpos().nagisa_tt_key());
+    assert_eq!(p.threat32_shuffle(), 20);
+    assert_eq!(p.threat32_key128(), Position::startpos().threat32_key128());
+    assert_ne!(p.threat32_tt_key(), Position::startpos().threat32_tt_key());
 }
 
 /// The shuffle count saturates at 24, a null move keeps it, undo restores it,
@@ -204,28 +204,28 @@ fn twenty_ply_cycle_is_a_draw() {
 #[test]
 fn shuffle_counter_lifecycle() {
     let mut p = Position::startpos();
-    assert_eq!(p.nagisa_shuffle(), 0);
+    assert_eq!(p.threat32_shuffle(), 0);
     let mut undos = Vec::new();
     for i in 0..30 {
         let s = ["2h3h", "8b7b", "3h2h", "7b8b"][i % 4];
         let m = parse_usi_move(s, &p).unwrap();
         undos.push((m, p.do_move(m)));
-        assert_eq!(p.nagisa_shuffle(), (i + 1).min(24));
+        assert_eq!(p.threat32_shuffle(), (i + 1).min(24));
     }
     p.do_null_move();
-    assert_eq!(p.nagisa_shuffle(), 24);
+    assert_eq!(p.threat32_shuffle(), 24);
     p.undo_null_move();
     for i in (0..30).rev() {
         let (m, u) = undos.pop().unwrap();
         p.undo_move(m, u);
-        assert_eq!(p.nagisa_shuffle(), i.min(24));
+        assert_eq!(p.threat32_shuffle(), i.min(24));
     }
-    assert_eq!(p.nagisa_tt_key(), Position::startpos().nagisa_tt_key());
+    assert_eq!(p.threat32_tt_key(), Position::startpos().threat32_tt_key());
     let m = parse_usi_move("2h3h", &p).unwrap();
     p.do_move(m);
     let m = parse_usi_move("3c3d", &p).unwrap();
     p.do_move(m);
-    assert_eq!(p.nagisa_shuffle(), 0, "a pawn move resets");
+    assert_eq!(p.threat32_shuffle(), 0, "a pawn move resets");
 }
 
 /// [`Position::refresh_keys`] (the sfen path) and the incremental update agree
@@ -237,8 +237,8 @@ fn high_word_survives_a_sfen_round_trip() {
         let m = parse_usi_move(s, &p).unwrap();
         p.do_move(m);
         let fresh = parse_sfen(&crate::sfen::format_sfen(&p)).unwrap();
-        assert_eq!(fresh.nagisa_key128(), p.nagisa_key128(), "after {s}");
+        assert_eq!(fresh.threat32_key128(), p.threat32_key128(), "after {s}");
         // A fresh setup has no history, so only the salt can differ.
-        assert_eq!(fresh.nagisa_shuffle(), 0);
+        assert_eq!(fresh.threat32_shuffle(), 0);
     }
 }

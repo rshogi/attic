@@ -14,7 +14,7 @@ use std::fmt;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 use attic_storage::{ArenaLayout, ArenaSlice, LargePageArena, Section};
 
@@ -54,7 +54,7 @@ use attic_storage::{ArenaLayout, ArenaSlice, LargePageArena, Section};
     feature = "hce_material_17",
     feature = "hce_mobility_107_57",
     feature = "p2nnue_halfkahm_1024_15_32_opn_kh",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 compile_error!(
     "select a network: --features sfnn_halfkahm2_1536_15_32_k3k3, \
@@ -63,7 +63,7 @@ compile_error!(
      sfnn_halfkahm2txd_768_15_32_k3k3, \
      sfnn_ka2_2048_8_64_progress8x, sfnn_ka2_4096_8_64_progress8x, \
      nnue_kp_256x2_32_32, nnue_kp_128x2_32_32, nnue_halfkp_256x2_32_32, nnue_halfkp_128x2_32_32, nnue_halfkp_768x2_16_64, one of the synn_* shapes listed in \
-     attic-eval's Cargo.toml, hce_material_17, hce_mobility_107_57, p2nnue_halfkahm_1024_15_32_opn_kh or nagisa-v5"
+     attic-eval's Cargo.toml, hce_material_17, hce_mobility_107_57, p2nnue_halfkahm_1024_15_32_opn_kh or sfnn_halfkahm2_threat_1024_32_32_progress8"
 );
 
 // A checking build of the threat shape's update; any other shape has nothing for it to force.
@@ -94,7 +94,7 @@ compile_error!(
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!("the K-A2 SFNN shapes must be selected individually");
@@ -115,7 +115,7 @@ compile_error!("the K-A2 SFNN shapes must be selected individually");
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!("sfnn_halfkahm2_1536_15_32_k3k3 is a different network from the rest; select one");
@@ -135,7 +135,7 @@ compile_error!("sfnn_halfkahm2_1536_15_32_k3k3 is a different network from the r
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!(
@@ -156,7 +156,7 @@ compile_error!(
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!(
@@ -176,7 +176,7 @@ compile_error!(
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!(
@@ -195,7 +195,7 @@ compile_error!(
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!(
@@ -213,7 +213,7 @@ compile_error!(
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!("sfnn_halfkahm2txd_768_15_32_k3k3 is a different network from the rest; select one");
@@ -228,7 +228,7 @@ compile_error!("sfnn_halfkahm2txd_768_15_32_k3k3 is a different network from the
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!("nnue_kp_256x2_32_32 is a different network from the rest; select one");
@@ -242,7 +242,7 @@ compile_error!("nnue_kp_256x2_32_32 is a different network from the rest; select
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!("nnue_kp_128x2_32_32 is a different network from the rest; select one");
@@ -255,7 +255,7 @@ compile_error!("nnue_kp_128x2_32_32 is a different network from the rest; select
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!("nnue_halfkp_256x2_32_32 is a different network from the rest; select one");
@@ -267,7 +267,7 @@ compile_error!("nnue_halfkp_256x2_32_32 is a different network from the rest; se
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!("nnue_halfkp_128x2_32_32 is a different network from the rest; select one");
@@ -278,21 +278,30 @@ compile_error!("nnue_halfkp_128x2_32_32 is a different network from the rest; se
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )
 ))]
 compile_error!("nnue_halfkp_768x2_16_64 is a different network from the rest; select one");
 
 #[cfg(all(
     feature = "p2nnue",
-    any(feature = "sym", feature = "hce", feature = "nagisa-v5")
+    any(
+        feature = "sym",
+        feature = "hce",
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    )
 ))]
 compile_error!(
     "p2nnue_halfkahm_1024_15_32_opn_kh is a different evaluation from the rest; select one"
 );
 
-#[cfg(all(feature = "nagisa-v5", any(feature = "sym", feature = "hce")))]
-compile_error!("nagisa-v5 is a different evaluation from the rest; select one");
+#[cfg(all(
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    any(feature = "sym", feature = "hce")
+))]
+compile_error!(
+    "sfnn_halfkahm2_threat_1024_32_32_progress8 is a different evaluation from the rest; select one"
+);
 
 #[cfg(all(feature = "sym", feature = "hce"))]
 compile_error!("a Manaka shape is a different evaluation from a hand-crafted one; select one");
@@ -366,9 +375,9 @@ pub const NUM_FEATURES: usize = crate::hce::DIM;
 /// p2shogi's `HalfKA_hm(Friend)`: 45 king buckets of 1,629 rows.
 #[cfg(feature = "p2nnue")]
 pub const NUM_FEATURES: usize = 73_305;
-/// NAGISA v5's `HalfKA_hm2` transformer: the same 45 king buckets of 1,629 rows. Its
-/// 216,720 auxiliary attack rows are separate, see `crate::nagisa`.
-#[cfg(feature = "nagisa-v5")]
+/// Threat32's `HalfKA_hm2` transformer: the same 45 king buckets of 1,629 rows. Its
+/// 216,720 auxiliary attack rows are separate, see `crate::threat32`.
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 pub const NUM_FEATURES: usize = 73_305;
 
 /// Dense stacks in the file. The SFNN shapes bucket — by king rank at 1536, by
@@ -403,7 +412,7 @@ pub const THREAT_ROWS: usize = 192_640;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub const THREAT_ROWS: usize = 0;
 #[cfg(feature = "nnue_standard")]
@@ -459,7 +468,7 @@ pub const FC_0_INPUT_DIMS: usize = 2 * HIDDEN_SIZE;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub const FC_0_PADDED_INPUT_DIMS: usize = FC_0_INPUT_DIMS;
 
@@ -467,7 +476,7 @@ pub const FC_0_PADDED_INPUT_DIMS: usize = FC_0_INPUT_DIMS;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub const FC_1_OUTPUT_DIMS: usize = HIDDEN2_DIMS;
 #[cfg(feature = "sfnn")]
@@ -481,7 +490,7 @@ pub const FC_1_INPUT_DIMS: usize = HIDDEN1_DIMS;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub const FC_1_PADDED_INPUT_DIMS: usize = 32;
 
@@ -489,14 +498,14 @@ pub const FC_1_PADDED_INPUT_DIMS: usize = 32;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub const FC_2_OUTPUT_DIMS: usize = 1;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub const FC_2_INPUT_DIMS: usize = HIDDEN2_DIMS;
 // fc_2's input is fc_1's output, which is already a multiple of 32 in every
@@ -505,7 +514,7 @@ pub const FC_2_INPUT_DIMS: usize = HIDDEN2_DIMS;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub const FC_2_PADDED_INPUT_DIMS: usize = HIDDEN2_DIMS;
 
@@ -513,7 +522,7 @@ pub const FC_2_PADDED_INPUT_DIMS: usize = HIDDEN2_DIMS;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 #[derive(Clone, Debug)]
 pub struct NetHeader {
@@ -528,7 +537,7 @@ pub struct NetHeader {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 #[derive(Clone, Copy, Debug)]
 pub struct NetDims {
@@ -550,7 +559,7 @@ pub struct NetDims {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 impl NetDims {
     /// The shipped SFNN-1536 dimensions.
@@ -558,7 +567,7 @@ impl NetDims {
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     )))]
     pub const STANDARD: NetDims = NetDims {
         hidden_size: HIDDEN_SIZE,
@@ -729,7 +738,7 @@ impl NetDims {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 /// The arena [`Section`]s of one layer stack's six FC arrays.
 #[derive(Clone, Copy, Debug)]
@@ -746,7 +755,7 @@ struct StackSections {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 /// The full arena layout of one network. Recorded once, so that a NUMA replica
 /// can be rebuilt from the same sections without re-deriving anything.
@@ -769,7 +778,7 @@ struct NetLayout {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 impl NetLayout {
     /// Pack every parameter array into one 64-byte-aligned layout, in file order
@@ -808,7 +817,7 @@ impl NetLayout {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 /// One layer stack's parameter arrays, each a 64-byte-aligned view into the
 /// network's single arena.
@@ -868,7 +877,7 @@ pub struct NetworkStack {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 impl NetworkStack {
     /// fc_0's bias vector.
@@ -917,7 +926,7 @@ impl NetworkStack {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FcKernels {
@@ -938,7 +947,7 @@ pub(crate) enum FcKernels {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 impl NetworkStack {
     /// Build the six views for stack `sections` against `arena`.
@@ -1005,7 +1014,7 @@ impl NetworkStack {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 /// A loaded SFNN network.
 ///
@@ -1041,7 +1050,7 @@ pub struct NnueNetwork {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 impl NnueNetwork {
     /// Assemble a network from a filled `arena` and its `layout`, copying no
@@ -1098,7 +1107,7 @@ impl NnueNetwork {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 /// In-place builder for a [`NnueNetwork`]: allocate the arena up front, fill
 /// each parameter array through a mutable view, then [`build`](Self::build).
@@ -1114,7 +1123,7 @@ pub struct NnueNetworkBuilder {
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 impl NnueNetworkBuilder {
     /// A zeroed builder for the shipped SFNN-1536 dimensions.
@@ -1240,7 +1249,7 @@ impl std::error::Error for NnueError {
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     ))
 ))]
 mod tests {

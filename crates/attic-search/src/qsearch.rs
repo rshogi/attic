@@ -48,10 +48,10 @@ use attic_storage::{Bound, TranspositionTable, TtSlot, Value};
 
 use crate::history::{ContinuationCorrectionHistory, ContinuationHistory, CorrChannel};
 use crate::movepick::MovePicker;
-use crate::nagisa::{self, TtKey};
 use crate::root::{
     EnteringKingConfig, RootKind, RootMove, RootOutcome, declaration_win, generate_root_moves,
 };
+use crate::threat32::{self, TtKey};
 use crate::timeman::TimeManagement;
 use crate::tune::T;
 use crate::update::{
@@ -865,14 +865,14 @@ impl<'a> QSearch<'a> {
 
     /// The transposition-table key of `pos`: its Zobrist key, or in Rijin's build that key
     /// moved by `QuietDecay` once the position is far enough into a run without progress, or
-    /// in NAGISA v5's the salted 128-bit key (`nagisa_tt_key`).
+    /// in threat32's the salted 128-bit key (`threat32_tt_key`).
     #[inline(always)]
     fn tt_key(&self, pos: &Position) -> TtKey {
-        #[cfg(feature = "nagisa-v5")]
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         {
-            pos.nagisa_tt_key()
+            pos.threat32_tt_key()
         }
-        #[cfg(not(feature = "nagisa-v5"))]
+        #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
         if cfg!(feature = "rijin") {
             self.quiet_decay.key(pos.quiet_ply(), pos.key())
         } else {
@@ -1218,7 +1218,7 @@ impl<'a> QSearch<'a> {
         // port's `Position` cannot reach the TT, so the hint is issued from this
         // seam instead — every real-search `do_move` funnels through it, a few
         // nanoseconds later but well before the child probes.
-        nagisa::prefetch(self.tt, self.tt_key(post_pos), post_pos);
+        threat32::prefetch(self.tt, self.tt_key(post_pos), post_pos);
 
         // The child reads four correction slots in `correction_value`, after
         // its TT probe and evaluation. Their keys are known now, so the hints
@@ -1230,8 +1230,12 @@ impl<'a> QSearch<'a> {
         shared.correction_prefetch(post_pos.non_pawn_key(Color::White), us);
         shared.correction_prefetch(post_pos.non_pawn_key(Color::Black), us);
 
-        // NAGISA v5 derives every child eagerly from its parent (no lazy queue).
-        #[cfg(not(any(feature = "sfnn_threat", feature = "hce", feature = "nagisa-v5")))]
+        // threat32 derives every child eagerly from its parent (no lazy queue).
+        #[cfg(not(any(
+            feature = "sfnn_threat",
+            feature = "hce",
+            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+        )))]
         if delta.is_both_incremental() {
             let next = self.acc_depth + 1;
             self.acc_deltas[next] = *delta;
@@ -1304,7 +1308,7 @@ impl<'a> QSearch<'a> {
     }
 
     /// [`Self::tt_store`] at a site that stores a proven result: an immediate mate, a
-    /// declaration win, or a mated node (`TT_PROVEN_ARG`). Only NAGISA v5's table reads
+    /// declaration win, or a mated node (`TT_PROVEN_ARG`). Only threat32's table reads
     /// `proven`; it makes the TT values 31999 and -32000 proven sentinels.
     #[allow(clippy::too_many_arguments)]
     fn tt_store_proven(
@@ -1319,7 +1323,7 @@ impl<'a> QSearch<'a> {
         eval: Value,
         proven: bool,
     ) {
-        nagisa::write_at(
+        threat32::write_at(
             self.tt, slot, key, value, pv, bound, depth, mv, eval, proven,
         );
     }
@@ -1336,7 +1340,7 @@ impl<'a> QSearch<'a> {
             feature = "sym",
             feature = "hce",
             feature = "p2nnue",
-            feature = "nagisa-v5"
+            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
         ))
     ))]
     fn widen_tt_move(pos: &Position, move16: u16) -> Option<Move> {
@@ -1358,7 +1362,7 @@ impl<'a> QSearch<'a> {
             feature = "sym",
             feature = "hce",
             feature = "p2nnue",
-            feature = "nagisa-v5"
+            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
         ))
     ))]
     fn select_tt_move(legal: &[Move], move16: u16) -> Option<Move> {
@@ -1418,7 +1422,7 @@ impl<'a> QSearch<'a> {
         let pos_key = self.tt_key(pos);
         // Captured once, as the reference's `ttWriter` is; every write below
         // targets this exact slot.
-        let (found, mut tt_data, tt_slot) = nagisa::locate(self.tt, pos_key, pos);
+        let (found, mut tt_data, tt_slot) = threat32::locate(self.tt, pos_key, pos);
         // `if constexpr (!ReadTT) ttHit = false;`.
         let mut tt_hit = found && self.read_tt;
         // `ttData.move = ttHit ? to_move(ttData.move) : Move::none();`. The
@@ -1496,7 +1500,7 @@ impl<'a> QSearch<'a> {
                     // reference build.
                     unadjusted_static_eval = self.static_eval(pos);
                 }
-                best_value = nagisa::damp(
+                best_value = threat32::damp(
                     to_corrected_static_eval(
                         unadjusted_static_eval + self.optimism(pos.side_to_move()),
                         correction_value,
@@ -1538,7 +1542,7 @@ impl<'a> QSearch<'a> {
                 }
 
                 unadjusted_static_eval = self.static_eval(pos);
-                best_value = nagisa::damp(
+                best_value = threat32::damp(
                     to_corrected_static_eval(
                         unadjusted_static_eval + self.optimism(pos.side_to_move()),
                         correction_value,
@@ -1587,7 +1591,7 @@ impl<'a> QSearch<'a> {
             // `best_value` still equals the corrected static eval here: the only
             // mutation above was the `ttValue` refinement, which the reference
             // applies to `best_value` rather than to `ss->staticEval`.
-            futility_base = nagisa::damp(
+            futility_base = threat32::damp(
                 to_corrected_static_eval(
                     unadjusted_static_eval + self.optimism(pos.side_to_move()),
                     correction_value,
@@ -1615,7 +1619,7 @@ impl<'a> QSearch<'a> {
             MovePicker::new_qsearch(pos, tt_move, cont_planes, self.generate_all_legal_moves);
 
         let mut best_move = Move::none();
-        // The node's attack set (`threats_by(ALL_PIECES)`), filled the first time NAGISA v5's
+        // The node's attack set (`threats_by(ALL_PIECES)`), filled the first time threat32's
         // capture SEE asks for it.
         let mut threats_cache: Option<attic_state::Bitboard> = None;
 
@@ -1639,10 +1643,10 @@ impl<'a> QSearch<'a> {
                     if move_count > 2 {
                         continue;
                     }
-                    // `PieceValue[piece_on(to)]`, zero for a quiet target (NAGISA v5: its own
+                    // `PieceValue[piece_on(to)]`, zero for a quiet target (threat32: its own
                     // capture value plus a promotion's gain).
                     let futility_value =
-                        futility_base + nagisa::capture_gain(pos.board().get(mv.to_sq()), mv);
+                        futility_base + threat32::capture_gain(pos.board().get(mv.to_sq()), mv);
                     if futility_value <= alpha {
                         best_value = best_value.max(futility_value);
                         continue;
@@ -1658,9 +1662,9 @@ impl<'a> QSearch<'a> {
                     continue;
                 }
 
-                // Skip captures with bad SEE. NAGISA v5 moves the threshold with the capture
+                // Skip captures with bad SEE. threat32 moves the threshold with the capture
                 // history, split by whether the other side attacks `to`.
-                let see_threshold = if nagisa::ENABLED {
+                let see_threshold = if threat32::ENABLED {
                     let attacked = node_threats(&mut threats_cache, pos).test(mv.to_sq());
                     let capt_hist = match pos.board().get(mv.to_sq()) {
                         Some(v) => self.histories.capture.get_at(
@@ -1675,7 +1679,7 @@ impl<'a> QSearch<'a> {
                             attacked,
                         ),
                     };
-                    T.qs_see + capt_hist / nagisa::QS_SEE_HIST_DIV
+                    T.qs_see + capt_hist / threat32::QS_SEE_HIST_DIV
                 } else {
                     T.qs_see
                 };
@@ -2661,7 +2665,7 @@ impl QSearch<'_> {
             let m = if ply < root_pv.len() {
                 root_pv[ply]
             } else {
-                let (found, data) = nagisa::probe(self.tt, self.tt_key(&pos), &pos);
+                let (found, data) = threat32::probe(self.tt, self.tt_key(&pos), &pos);
                 if !found {
                     break;
                 }
@@ -2713,7 +2717,7 @@ impl QSearch<'_> {
             return;
         }
         let undo = pos.do_move(pv0);
-        let (found, data) = nagisa::probe(self.tt, self.tt_key(pos), pos);
+        let (found, data) = threat32::probe(self.tt, self.tt_key(pos), pos);
         // A hit may carry a score without a usable move; that falls back too.
         let tt_move = pos.to_move(data.move16).filter(|m| found && m.is_ok());
         if let Some(m) = tt_move {
@@ -2807,7 +2811,7 @@ impl QSearch<'_> {
                         self.stack[s].capture_to_attacked,
                         cap_piece,
                     );
-                    let v = T.stat_capture_pv * nagisa::capture_gain(Some(cap_piece), mv);
+                    let v = T.stat_capture_pv * threat32::capture_gain(Some(cap_piece), mv);
                     if crate::tune::YO10 {
                         (v + 124 * h) / 128
                     } else {
@@ -3097,7 +3101,7 @@ impl QSearch<'_> {
         let pos_key = self.tt_key(pos);
         // Captured once, as the reference's `ttWriter` is; every write in this
         // node targets this exact slot.
-        let (mut tt_hit, mut tt_data, tt_slot) = nagisa::locate(self.tt, pos_key, pos);
+        let (mut tt_hit, mut tt_data, tt_slot) = threat32::locate(self.tt, pos_key, pos);
         self.stack[s].tt_hit = tt_hit;
         // At the root the current PV line's move is treated as the TT move
         // whatever the probe returned, while `tt_data`'s other fields are still
@@ -3276,7 +3280,7 @@ impl QSearch<'_> {
                 } else {
                     self.static_eval(pos)
                 };
-                let corrected = nagisa::damp(
+                let corrected = threat32::damp(
                     to_corrected_static_eval(
                         unadjusted_static_eval + self.optimism(us),
                         correction_value,
@@ -3291,7 +3295,7 @@ impl QSearch<'_> {
                 };
             } else {
                 unadjusted_static_eval = self.static_eval(pos);
-                static_eval = nagisa::damp(
+                static_eval = threat32::damp(
                     to_corrected_static_eval(
                         unadjusted_static_eval + self.optimism(us),
                         correction_value,
@@ -3341,9 +3345,9 @@ impl QSearch<'_> {
         // Non-PV early TT cutoff, in check too. It runs after the hindsight
         // depth adjustment, so it judges the adjusted depth.
         // -----------------------------------------------------------------
-        // NAGISA v5: a proven entry (an immediate mate, a declaration win or a mated node)
+        // threat32: a proven entry (an immediate mate, a declaration win or a mated node)
         // cuts whatever its depth and the node type.
-        let proven_tt = tt_hit && nagisa::proven(&tt_data) && is_valid(tt_value);
+        let proven_tt = tt_hit && threat32::proven(&tt_data) && is_valid(tt_value);
         if T.tt_cut_verify
             && !pv_node
             && !excluded_move.is_ok()
@@ -3395,7 +3399,7 @@ impl QSearch<'_> {
                             && !is_decisive(tt_value) =>
                     {
                         let undo = pos.do_move(ttm);
-                        let (_, data_next, _) = nagisa::locate(self.tt, self.tt_key(pos), pos);
+                        let (_, data_next, _) = threat32::locate(self.tt, self.tt_key(pos), pos);
                         pos.undo_move(ttm, undo);
                         if !is_valid(data_next.value)
                             || (tt_value >= beta) == (-data_next.value >= beta)
@@ -3500,16 +3504,16 @@ impl QSearch<'_> {
             } else {
                 0
             };
-            // NAGISA v5: harder where the TT entry would also qualify for a singular extension.
-            let nmp_tt_bonus = if nagisa::ENABLED
+            // threat32: harder where the TT entry would also qualify for a singular extension.
+            let nmp_tt_bonus = if threat32::ENABLED
                 && tt_move.is_some()
-                && depth >= nagisa::SE_DEPTH_BASE + ttpv as i32
+                && depth >= threat32::SE_DEPTH_BASE + ttpv as i32
                 && is_valid(tt_value)
                 && !is_decisive(tt_value)
                 && bound_matches(tt_data.bound, true)
                 && tt_data.depth >= depth - 3
             {
-                nagisa::NMP_TT_BONUS
+                threat32::NMP_TT_BONUS
             } else {
                 0
             };
@@ -3547,7 +3551,7 @@ impl QSearch<'_> {
                 pos.do_null_move();
                 // A null move touches no accumulator, so it bypasses
                 // `push_accumulator`'s prefetch and needs its own here.
-                nagisa::prefetch(self.tt, self.tt_key(pos), pos);
+                threat32::prefetch(self.tt, self.tt_key(pos), pos);
                 let null_value = -self.search(
                     pos,
                     ply + 1,
@@ -3803,7 +3807,7 @@ impl QSearch<'_> {
                         let futility_value = static_eval
                             + T.capfut_base
                             + T.capfut_lmrdepth * lmr_depth
-                            + nagisa::capture_gain(victim, mv)
+                            + threat32::capture_gain(victim, mv)
                             + T.capfut_capthist * capt_hist / 1024;
                         if futility_value <= alpha {
                             continue;
@@ -3875,7 +3879,7 @@ impl QSearch<'_> {
             if !root_node
                 && Some(mv) == tt_move
                 && !excluded_move.is_ok()
-                && depth >= nagisa::SE_DEPTH_BASE + self.stack[s].tt_pv as i32
+                && depth >= threat32::SE_DEPTH_BASE + self.stack[s].tt_pv as i32
                 && is_valid(tt_value)
                 && !is_decisive(tt_value)
                 && bound_matches(tt_data.bound, true)
@@ -4381,7 +4385,7 @@ impl QSearch<'_> {
             } else {
                 (MAX_PLY - 1).min(depth + 6)
             };
-            // A mated node is a proven loss (NAGISA v5).
+            // A mated node is a proven loss (threat32).
             let proven = move_count == 0 && best_value == mated_in(ply);
             self.tt_store_proven(
                 tt_slot,
@@ -4429,7 +4433,7 @@ impl QSearch<'_> {
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     ))
 ))]
 mod tests {

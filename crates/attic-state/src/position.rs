@@ -21,11 +21,11 @@ const HAND_KINDS: [PieceKind; 7] = [
 /// Maximum look-back, in plies, for repetition detection
 /// (`MAX_REPETITION_PLY`). The walk is capped here regardless of
 /// `plies_from_null`, because looking further back is rarely productive and
-/// measurably slows the engine. NAGISA v5's native search walks 20 plies
+/// measurably slows the engine. threat32's native search walks 20 plies
 /// (its reference build passes `-DMAX_REPETITION_PLY=20`).
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 const MAX_REPETITION_PLY: i32 = 16;
-#[cfg(feature = "nagisa-v5")]
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 const MAX_REPETITION_PLY: i32 = 20;
 
 /// Classification of a repeated position (`RepetitionState`).
@@ -82,17 +82,18 @@ impl RepetitionRule {
     /// The p2shogi build overrides both with [`Self::PrecomputedAcrossRoot`]: it
     /// is built without quick draw and plays with `P2InferiorRepHistory` on.
     ///
-    /// NAGISA v5 is built with `ENABLE_QUICK_DRAW=1` unconditionally, so
-    /// `nagisa-v5` selects [`Self::QuickDraw`] whatever the other features say.
-    pub const DEFAULT: RepetitionRule = if cfg!(feature = "nagisa-v5") {
-        RepetitionRule::QuickDraw
-    } else if cfg!(feature = "p2-repetition") {
-        RepetitionRule::PrecomputedAcrossRoot
-    } else if cfg!(feature = "quick-draw") {
-        RepetitionRule::QuickDraw
-    } else {
-        RepetitionRule::Precomputed
-    };
+    /// threat32 is built with `ENABLE_QUICK_DRAW=1` unconditionally, so
+    /// `sfnn_halfkahm2_threat_1024_32_32_progress8` selects [`Self::QuickDraw`] whatever the other features say.
+    pub const DEFAULT: RepetitionRule =
+        if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") {
+            RepetitionRule::QuickDraw
+        } else if cfg!(feature = "p2-repetition") {
+            RepetitionRule::PrecomputedAcrossRoot
+        } else if cfg!(feature = "quick-draw") {
+            RepetitionRule::QuickDraw
+        } else {
+            RepetitionRule::Precomputed
+        };
 }
 
 /// `true` iff `superior` holds an equal-or-greater count of **every** hand
@@ -146,11 +147,11 @@ pub(crate) struct StateInfo {
     /// A null move leaves it as it was; the setup root starts it at 0.
     #[cfg(feature = "rijin")]
     pub quiet_ply: i32,
-    /// NAGISA v5's `StateInfo::nagisaShuffle`: `0` after a drop, a capture or
+    /// threat32's `StateInfo::nagisaShuffle`: `0` after a drop, a capture or
     /// an unpromoted pawn's move, otherwise `min(previous, 23) + 1`. A null
     /// move copies it; the setup root starts it at 0.
-    #[cfg(feature = "nagisa-v5")]
-    pub nagisa_shuffle: u8,
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    pub threat32_shuffle: u8,
     /// The run, counted in twos, of consecutive checking moves by each colour
     /// ending at this state.
     pub continuous_check: [u16; Color::COUNT],
@@ -188,11 +189,11 @@ pub struct Position {
     hand_key: u64,
     /// High 64 bits of the 128-bit `board_key` (`HASH_KEY_BITS == 128`). No
     /// side-to-move term: `Zobrist::side` is `(1, 0)`.
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     board_key_hi: u64,
     /// High 64 bits of the 128-bit `hand_key`, accumulated by wrapping
     /// addition per lane like the low half.
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     hand_key_hi: u64,
     /// Partial position key over **board pawns only** — a promoted pawn is not
     /// a pawn here, and pieces in hand never contribute. Seeded with the
@@ -249,9 +250,9 @@ impl Position {
             root: None,
             board_key: 0,
             hand_key: 0,
-            #[cfg(feature = "nagisa-v5")]
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             board_key_hi: 0,
-            #[cfg(feature = "nagisa-v5")]
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             hand_key_hi: 0,
             pawn_key: crate::key::NO_PAWNS_SEED,
             minor_piece_key: 0,
@@ -358,37 +359,39 @@ impl Position {
         self.board_key
     }
 
-    /// The full 128-bit position key of the NAGISA v5 build
+    /// The full 128-bit position key of the threat32 build
     /// (`HASH_KEY_BITS == 128`), unsalted: `hi << 64 | lo`, where
     /// `lo == self.key()` (bit 0 is the side to move) and `hi` is the
     /// reference's second key word.
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     #[inline(always)]
-    pub const fn nagisa_key128(&self) -> u128 {
+    pub const fn threat32_key128(&self) -> u128 {
         let hi = self.board_key_hi ^ self.hand_key_hi;
         ((hi as u128) << 64) | self.key() as u128
     }
 
-    /// NAGISA v5's `StateInfo::nagisaShuffle` of the current position:
+    /// threat32's `StateInfo::nagisaShuffle` of the current position:
     /// plies since the last drop, capture or unpromoted pawn move, saturating
-    /// at [`crate::nagisa::NAGISA_SHUFFLE_MAX`]; a null move keeps it, and a
+    /// at [`crate::threat32::THREAT32_SHUFFLE_MAX`]; a null move keeps it, and a
     /// freshly set-up position starts at 0.
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     #[inline(always)]
-    pub fn nagisa_shuffle(&self) -> usize {
-        self.history.last().map_or(0, |s| s.nagisa_shuffle as usize)
+    pub fn threat32_shuffle(&self) -> usize {
+        self.history
+            .last()
+            .map_or(0, |s| s.threat32_shuffle as usize)
     }
 
-    /// The NAGISA v5 transposition-table key: [`Self::nagisa_key128`] XOR the
-    /// shuffle salt selected by [`Self::nagisa_shuffle`]
+    /// The threat32 transposition-table key: [`Self::threat32_key128`] XOR the
+    /// shuffle salt selected by [`Self::threat32_shuffle`]
     /// (`pos.key() ^ nagisaShuffleKey[pos.nagisa_shuffle()]`).
     ///
     /// The low 64 bits select the cluster (bit 0 is still the side to move:
     /// every salt keeps it clear); the high 64 bits are the stored signature.
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     #[inline(always)]
-    pub fn nagisa_tt_key(&self) -> u128 {
-        self.nagisa_key128() ^ crate::nagisa::nagisa_shuffle_salt(self.nagisa_shuffle())
+    pub fn threat32_tt_key(&self) -> u128 {
+        self.threat32_key128() ^ crate::threat32::threat32_shuffle_salt(self.threat32_shuffle())
     }
 
     /// The per-state [`crate::search_movegen::CheckInfo`] of the current
@@ -460,7 +463,7 @@ impl Position {
     }
 
     /// Recompute the high words `(board_key_hi, hand_key_hi)` from scratch.
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     fn recomputed_keys_hi(&self) -> (u64, u64) {
         let mut board_key = 0u64;
         for index in 0..Square::COUNT as u8 {
@@ -528,7 +531,7 @@ impl Position {
         let (board_key, hand_key) = self.recomputed_keys();
         self.board_key = board_key;
         self.hand_key = hand_key;
-        #[cfg(feature = "nagisa-v5")]
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         {
             let (board_key_hi, hand_key_hi) = self.recomputed_keys_hi();
             self.board_key_hi = board_key_hi;
@@ -590,11 +593,11 @@ impl Position {
             self.quiet_ply() + 1
         };
 
-        // NAGISA v5's shuffle counter, judged on the board before the move like
+        // threat32's shuffle counter, judged on the board before the move like
         // `quiet_ply` (native `do_move`): `piece_on(from) & 0xf == PAWN` is an
         // unpromoted pawn of either colour.
-        #[cfg(feature = "nagisa-v5")]
-        let nagisa_shuffle = if m.is_drop()
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        let threat32_shuffle = if m.is_drop()
             || self.board.get(to).is_some()
             || self
                 .board
@@ -603,8 +606,8 @@ impl Position {
         {
             0
         } else {
-            self.nagisa_shuffle()
-                .min(crate::nagisa::NAGISA_SHUFFLE_MAX - 1) as u8
+            self.threat32_shuffle()
+                .min(crate::threat32::THREAT32_SHUFFLE_MAX - 1) as u8
                 + 1
         };
 
@@ -624,7 +627,7 @@ impl Position {
             self.hand_key = self
                 .hand_key
                 .wrapping_sub(crate::key::hand_step(mover, kind));
-            #[cfg(feature = "nagisa-v5")]
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             {
                 self.board_key_hi ^= crate::key::psq_hi(piece, to);
                 self.hand_key_hi = self
@@ -651,7 +654,7 @@ impl Position {
                 self.hand_key = self
                     .hand_key
                     .wrapping_add(crate::key::hand_step(mover, cap.kind));
-                #[cfg(feature = "nagisa-v5")]
+                #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
                 {
                     self.board_key_hi ^= crate::key::psq_hi(cap, to);
                     self.hand_key_hi = self
@@ -664,7 +667,7 @@ impl Position {
             }
             self.board_key ^= crate::key::psq(piece_before, from);
             self.board_key ^= crate::key::psq(piece_after, to);
-            #[cfg(feature = "nagisa-v5")]
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             {
                 self.board_key_hi ^= crate::key::psq_hi(piece_before, from);
                 self.board_key_hi ^= crate::key::psq_hi(piece_after, to);
@@ -746,8 +749,8 @@ impl Position {
             plies_from_null: prev_plies_from_null + 1,
             #[cfg(feature = "rijin")]
             quiet_ply,
-            #[cfg(feature = "nagisa-v5")]
-            nagisa_shuffle,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            threat32_shuffle,
             continuous_check,
             // Filled in by `store_current_repetition` below.
             repetition: 0,
@@ -774,8 +777,8 @@ impl Position {
             plies_from_null: 0,
             #[cfg(feature = "rijin")]
             quiet_ply: 0,
-            #[cfg(feature = "nagisa-v5")]
-            nagisa_shuffle: 0,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            threat32_shuffle: 0,
             continuous_check: [0; Color::COUNT],
             repetition: 0,
             repetition_times: 0,
@@ -862,9 +865,9 @@ impl Position {
         SavedKeys {
             board_key: self.board_key,
             hand_key: self.hand_key,
-            #[cfg(feature = "nagisa-v5")]
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             board_key_hi: self.board_key_hi,
-            #[cfg(feature = "nagisa-v5")]
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             hand_key_hi: self.hand_key_hi,
             pawn_key: self.pawn_key,
             minor_piece_key: self.minor_piece_key,
@@ -876,7 +879,7 @@ impl Position {
     fn set_keys(&mut self, k: SavedKeys) {
         self.board_key = k.board_key;
         self.hand_key = k.hand_key;
-        #[cfg(feature = "nagisa-v5")]
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         {
             self.board_key_hi = k.board_key_hi;
             self.hand_key_hi = k.hand_key_hi;
@@ -927,8 +930,8 @@ impl Position {
             #[cfg(feature = "rijin")]
             quiet_ply: self.quiet_ply(),
             // `do_null_move` copies the whole copied part of `StateInfo`.
-            #[cfg(feature = "nagisa-v5")]
-            nagisa_shuffle: self.nagisa_shuffle() as u8,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            threat32_shuffle: self.threat32_shuffle() as u8,
             continuous_check,
             // A state reached directly by a null move is never itself a
             // repetition.
@@ -1219,7 +1222,7 @@ impl Position {
     ///   on the backward walk decides, so there is no fourfold requirement and
     ///   no downgrade to `Draw` for a partly-perpetual cycle.
     /// - **The walk runs at query time**, over the same window, whose cap is
-    ///   `MAX_REPETITION_PLY` (16; 20 for NAGISA v5) rather than the search ply.
+    ///   `MAX_REPETITION_PLY` (16; 20 for threat32) rather than the search ply.
     fn is_repetition_quick_draw(&self) -> RepetitionState {
         let end = MAX_REPETITION_PLY.min(self.current_plies_from_null());
         // A repetition needs at least a four-ply cycle to return to the same
@@ -1310,9 +1313,9 @@ pub struct Undo {
 struct SavedKeys {
     board_key: u64,
     hand_key: u64,
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     board_key_hi: u64,
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     hand_key_hi: u64,
     pawn_key: u64,
     minor_piece_key: u64,
@@ -2054,8 +2057,8 @@ mod tests {
             plies_from_null: 0,
             #[cfg(feature = "rijin")]
             quiet_ply: 0,
-            #[cfg(feature = "nagisa-v5")]
-            nagisa_shuffle: 0,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            threat32_shuffle: 0,
             continuous_check: [0; Color::COUNT],
             repetition: 0,
             repetition_times: 0,

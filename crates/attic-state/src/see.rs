@@ -15,10 +15,10 @@
 //!   GOLDS, BISHOP, ROOK, HORSE, DRAGON, KING — ROOK before HORSE, even though
 //!   `HorseValue < RookValue`. Node-count parity depends on it.
 //!
-//! NAGISA v5 (`nagisa-v5`) replaces the first two values only — the victim on
+//! threat32 (`sfnn_halfkahm2_threat_1024_32_32_progress8`) replaces the first two values only — the victim on
 //! `to` and the first mover — with its native tables
-//! ([`crate::nagisa::nagisa_piece_value`]) and credits the mover's promotion
-//! gain ([`crate::nagisa::nagisa_promo_gain`]) to the first cutoff alone; the
+//! ([`crate::threat32::threat32_piece_value`]) and credits the mover's promotion
+//! gain ([`crate::threat32::threat32_promo_gain`]) to the first cutoff alone; the
 //! recapture loop keeps the Apery values above. See [`see_prologue`].
 
 use crate::bitboard::{
@@ -259,7 +259,7 @@ pub(crate) fn slider_blockers_at(
 /// victim / first-mover values already decide, else `Ok(swap)` to seed the
 /// recapture loop with.
 ///
-/// The standard build values both pieces with [`piece_value`]. NAGISA v5's
+/// The standard build values both pieces with [`piece_value`]. threat32's
 /// native SEE (its `0x1002da3fc` / `0x1002da468`) instead reads
 /// `NagisaCapValue[piece & 15]` for both and adds the moving piece's
 /// `NagisaPromoGain` to the victim for a promotion:
@@ -279,7 +279,7 @@ pub(crate) fn see_prologue(
     threshold: i32,
 ) -> Result<i32, bool> {
     let drop = m.is_drop();
-    #[cfg(not(feature = "nagisa-v5"))]
+    #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
     {
         let victim_value = match board.get(m.to_sq()) {
             Some(p) => piece_value(p),
@@ -304,24 +304,24 @@ pub(crate) fn see_prologue(
         }
         Ok(swap)
     }
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     {
-        use crate::nagisa::{nagisa_capture_value, nagisa_piece_value, nagisa_promo_gain};
+        use crate::threat32::{threat32_capture_value, threat32_piece_value, threat32_promo_gain};
         let _ = mover;
-        let victim_value = board.get(m.to_sq()).map_or(0, nagisa_piece_value);
+        let victim_value = board.get(m.to_sq()).map_or(0, threat32_piece_value);
         let (from_value, promo) = if drop {
-            (nagisa_capture_value(m.dropped_piece_kind()), 0)
+            (threat32_capture_value(m.dropped_piece_kind()), 0)
         } else {
             let p = board
                 .get(m.from_sq())
                 .expect("see_ge: board move has no piece on `from`");
             // A promoting piece is still unpromoted on `from`.
             let promo = if m.is_promote() {
-                nagisa_promo_gain(p.kind)
+                threat32_promo_gain(p.kind)
             } else {
                 0
             };
-            (nagisa_piece_value(p), promo)
+            (threat32_piece_value(p), promo)
         };
         let swap = victim_value + promo - threshold;
         if swap < 0 {

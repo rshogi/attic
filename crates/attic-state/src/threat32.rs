@@ -1,30 +1,30 @@
-//! NAGISA v5 (KifuLens) native-search constants: the 25 shuffle salts of the
+//! threat32 (KifuLens) native-search constants: the 25 shuffle salts of the
 //! 128-bit TT key and the capture / promotion value tables its SEE and move
 //! ordering read.
 //!
-//! The values are copied verbatim from the YaneuraOu 10.00beta NAGISA v5 port
+//! The values are copied verbatim from the YaneuraOu 10.00beta threat32 port
 //! (`nagisa_shuffle_salts.h`, `NagisaCapValue` / `NagisaPromoGain` in
 //! `position.cpp` / `movepick.cpp`). They are plain data, so they are compiled
-//! into every build; only the `nagisa-v5` feature makes [`crate::Position`]
-//! use them (`nagisa_tt_key`, `nagisa_shuffle`, `see_ge`).
+//! into every build; only the `sfnn_halfkahm2_threat_1024_32_32_progress8` feature makes [`crate::Position`]
+//! use them (`threat32_tt_key`, `threat32_shuffle`, `see_ge`).
 
 use crate::piece::{Piece, PieceKind};
 
-#[cfg(all(test, feature = "nagisa-v5"))]
+#[cfg(all(test, feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 mod golden;
 
 /// Number of shuffle salts: `StateInfo::nagisaShuffle` runs `0..=24`.
-pub const NAGISA_SHUFFLE_SALT_COUNT: usize = 25;
+pub const THREAT32_SHUFFLE_SALT_COUNT: usize = 25;
 
 /// Highest shuffle count: a quiet non-pawn move adds one to
 /// `min(previous, 23)`, so the count saturates here.
-pub const NAGISA_SHUFFLE_MAX: usize = NAGISA_SHUFFLE_SALT_COUNT - 1;
+pub const THREAT32_SHUFFLE_MAX: usize = THREAT32_SHUFFLE_SALT_COUNT - 1;
 
 /// `(lo, hi)` salt XORed into the 128-bit position key by the shuffle count:
 /// `lo` into the cluster-index half, `hi` into the stored signature. Entry 0
 /// is `(0, 0)`, and every `lo` has bit 0 clear so the side-to-move bit of the
 /// index survives.
-pub const NAGISA_SHUFFLE_SALTS: [(u64, u64); NAGISA_SHUFFLE_SALT_COUNT] = [
+pub const THREAT32_SHUFFLE_SALTS: [(u64, u64); THREAT32_SHUFFLE_SALT_COUNT] = [
     (0x0000000000000000, 0x0000000000000000), // 0
     (0x93df8bf1fe548ea8, 0x9ca1345009fa5ce2), // 1
     (0x9ad8d2e61bce8b26, 0xbd86ee965a0ec1a6), // 2
@@ -53,13 +53,13 @@ pub const NAGISA_SHUFFLE_SALTS: [(u64, u64); NAGISA_SHUFFLE_SALT_COUNT] = [
 ];
 
 /// The salt for `shuffle` as a `u128` (`hi << 64 | lo`), ready to XOR into a
-/// `Position::nagisa_key128`-shaped key.
+/// `Position::threat32_key128`-shaped key.
 ///
 /// # Panics
-/// Panics if `shuffle > NAGISA_SHUFFLE_MAX`.
+/// Panics if `shuffle > THREAT32_SHUFFLE_MAX`.
 #[inline(always)]
-pub const fn nagisa_shuffle_salt(shuffle: usize) -> u128 {
-    let (lo, hi) = NAGISA_SHUFFLE_SALTS[shuffle];
+pub const fn threat32_shuffle_salt(shuffle: usize) -> u128 {
+    let (lo, hi) = THREAT32_SHUFFLE_SALTS[shuffle];
     ((hi as u128) << 64) | lo as u128
 }
 
@@ -67,14 +67,14 @@ pub const fn nagisa_shuffle_salt(shuffle: usize) -> u128 {
 /// (`0` none, `1..=8` `PAWN..KING` in the reference order
 /// `PAWN, LANCE, KNIGHT, SILVER, BISHOP, ROOK, GOLD, KING`, `9..=14` the
 /// promoted `PAWN..ROOK`, `15` unused).
-const NAGISA_CAP_VALUE: [i32; 16] = [
+const THREAT32_CAP_VALUE: [i32; 16] = [
     0, 90, 315, 405, 495, 855, 990, 683, 15000, 263, 312, 376, 573, 945, 1395, 0,
 ];
 
 /// `NagisaPromoGain[8]`, indexed by the reference `Piece & 7` of the
 /// (unpromoted) moving piece: pawn 173, lance 72, knight 40, silver 38, all
 /// others 0.
-const NAGISA_PROMO_GAIN: [i32; 8] = [0, 173, 72, 40, 38, 0, 0, 0];
+const THREAT32_PROMO_GAIN: [i32; 8] = [0, 173, 72, 40, 38, 0, 0, 0];
 
 /// Reference `PieceType` (`1..=8`) of `kind`.
 const fn ref_piece_type(kind: PieceKind) -> usize {
@@ -90,35 +90,35 @@ const fn ref_piece_type(kind: PieceKind) -> usize {
     }
 }
 
-/// NAGISA v5's capture value of an **unpromoted** `kind`
+/// threat32's capture value of an **unpromoted** `kind`
 /// (`NagisaCapValue[kind]`): pawn 90, lance 315, knight 405, silver 495,
 /// gold 683, bishop 855, rook 990, king 15000. For a board piece that may be
-/// promoted use [`nagisa_piece_value`].
+/// promoted use [`threat32_piece_value`].
 #[inline(always)]
-pub const fn nagisa_capture_value(kind: PieceKind) -> i32 {
-    NAGISA_CAP_VALUE[ref_piece_type(kind)]
+pub const fn threat32_capture_value(kind: PieceKind) -> i32 {
+    THREAT32_CAP_VALUE[ref_piece_type(kind)]
 }
 
-/// NAGISA v5's capture value of a board `piece`, promoted ones included
+/// threat32's capture value of a board `piece`, promoted ones included
 /// (`NagisaCapValue[piece & 15]`): promoted pawn 263, lance 312, knight 376,
 /// silver 573, horse 945, dragon 1395. A promoted gold / king does not exist
 /// and maps to the unpromoted value.
 #[inline(always)]
-pub const fn nagisa_piece_value(piece: Piece) -> i32 {
+pub const fn threat32_piece_value(piece: Piece) -> i32 {
     let t = ref_piece_type(piece.kind);
     if piece.promoted && t <= 6 {
-        NAGISA_CAP_VALUE[t + 8]
+        THREAT32_CAP_VALUE[t + 8]
     } else {
-        NAGISA_CAP_VALUE[t]
+        THREAT32_CAP_VALUE[t]
     }
 }
 
-/// NAGISA v5's promotion gain of an unpromoted `kind`
+/// threat32's promotion gain of an unpromoted `kind`
 /// (`NagisaPromoGain[kind & 7]`): pawn 173, lance 72, knight 40, silver 38;
 /// bishop, rook, gold and king 0.
 #[inline(always)]
-pub const fn nagisa_promo_gain(kind: PieceKind) -> i32 {
-    NAGISA_PROMO_GAIN[ref_piece_type(kind) & 7]
+pub const fn threat32_promo_gain(kind: PieceKind) -> i32 {
+    THREAT32_PROMO_GAIN[ref_piece_type(kind) & 7]
 }
 
 #[cfg(test)]
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn salts_match_the_reference_digest() {
         let mut h: u64 = 0xcbf29ce484222325;
-        for (lo, hi) in NAGISA_SHUFFLE_SALTS {
+        for (lo, hi) in THREAT32_SHUFFLE_SALTS {
             for b in lo.to_le_bytes().into_iter().chain(hi.to_le_bytes()) {
                 h ^= b as u64;
                 h = h.wrapping_mul(0x100000001b3);
@@ -153,10 +153,10 @@ mod tests {
 
     #[test]
     fn salts_keep_the_side_bit_and_entry_zero_is_identity() {
-        assert_eq!(nagisa_shuffle_salt(0), 0);
-        for (i, (lo, hi)) in NAGISA_SHUFFLE_SALTS.into_iter().enumerate() {
+        assert_eq!(threat32_shuffle_salt(0), 0);
+        for (i, (lo, hi)) in THREAT32_SHUFFLE_SALTS.into_iter().enumerate() {
             assert_eq!(lo & 1, 0, "salt {i} would flip the side-to-move bit");
-            let s = nagisa_shuffle_salt(i);
+            let s = threat32_shuffle_salt(i);
             assert_eq!(s as u64, lo);
             assert_eq!((s >> 64) as u64, hi);
         }
@@ -166,9 +166,9 @@ mod tests {
     fn capture_values_match_the_reference_table() {
         let want = [90, 315, 405, 495, 683, 855, 990, 15000];
         for (kind, v) in ALL.into_iter().zip(want) {
-            assert_eq!(nagisa_capture_value(kind), v, "{kind:?}");
+            assert_eq!(threat32_capture_value(kind), v, "{kind:?}");
             assert_eq!(
-                nagisa_piece_value(Piece::new(kind, Color::White)),
+                threat32_piece_value(Piece::new(kind, Color::White)),
                 v,
                 "{kind:?}"
             );
@@ -183,7 +183,7 @@ mod tests {
         ];
         for (kind, v) in promoted {
             let p = Piece::promoted(kind, Color::Black).unwrap();
-            assert_eq!(nagisa_piece_value(p), v, "+{kind:?}");
+            assert_eq!(threat32_piece_value(p), v, "+{kind:?}");
         }
     }
 
@@ -191,7 +191,7 @@ mod tests {
     fn promo_gains_match_the_reference_table() {
         let want = [173, 72, 40, 38, 0, 0, 0, 0];
         for (kind, v) in ALL.into_iter().zip(want) {
-            assert_eq!(nagisa_promo_gain(kind), v, "{kind:?}");
+            assert_eq!(threat32_promo_gain(kind), v, "{kind:?}");
         }
     }
 }

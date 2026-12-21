@@ -53,7 +53,7 @@ const fn fixed(name: &'static str, size: u64) -> Spec {
     }
 }
 
-/// Every section of the NAGISA v5 bundle and its exact size (accumulator width 1024,
+/// Every section of the Threat32 bundle and its exact size (accumulator width 1024,
 /// 73305 primary / 216720 auxiliary rows, 8 networks of 35204 bytes, 81 squares).
 pub(super) const REQUIRED: [Spec; 10] = [
     // Same 16 MiB cap as the Python packer.

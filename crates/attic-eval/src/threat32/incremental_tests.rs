@@ -5,7 +5,7 @@
 //! filled, each by a pure function of its row number, so a row reads the same whenever
 //! it is filled. Some columns take full-range values so the sums wrap.
 //!
-//! With `ATTIC_NAGISA_V5_MODEL` set (an `EvalDir` or its `nn.bin`), the same walks run
+//! With `ATTIC_THREAT32_MODEL` set (an `EvalDir` or its `nn.bin`), the same walks run
 //! on the real model too; run that in release mode.
 
 use attic_state::{Move, Position, STARTPOS_SFEN, format_sfen, parse_sfen, parse_usi_move};
@@ -15,7 +15,7 @@ use super::incremental::{MAX_ATTACKS, State, Stats, Status, difference};
 use super::model::{
     ATTACK_CLASSES, AUX_ROWS, Dense, Model, NETWORKS, PIECE_DIMS, PRIMARY_ROWS, SQ_NB, WIDTH,
 };
-use super::{NagisaNetwork, evaluate, evaluate_with};
+use super::{Threat32Network, evaluate, evaluate_with};
 
 #[path = "incremental_progress_tests.rs"]
 mod progress;
@@ -35,7 +35,7 @@ fn small(x: u64, span: u64) -> i64 {
     (mix(x) % (2 * span + 1)) as i64 - span as i64
 }
 
-fn synthetic() -> NagisaNetwork {
+fn synthetic() -> Threat32Network {
     let dense = |b: u64| Dense {
         b0: std::array::from_fn(|o| small(b << 20 | o as u64, 2000) as i32),
         w0: (0..32 * WIDTH)
@@ -69,7 +69,7 @@ fn synthetic() -> NagisaNetwork {
             .collect(),
         attack_class: std::array::from_fn(|c| (c % ATTACK_CLASSES) as i32),
     };
-    NagisaNetwork {
+    Threat32Network {
         model,
         packed: false,
     }
@@ -85,7 +85,7 @@ fn weight(row: u64, col: usize, span: u64) -> i64 {
 }
 
 /// Fills every row `pos` uses (idempotent: a row's values depend only on its number).
-fn prime(net: &mut NagisaNetwork, pos: &Position) {
+fn prime(net: &mut Threat32Network, pos: &Position) {
     let mut st = Box::new(State::EMPTY);
     if !st.build_lists(&net.model, pos) {
         return;
@@ -123,7 +123,7 @@ fn assert_same(got: &State, want: &State, what: &str) {
     }
 }
 
-fn refreshed(net: &NagisaNetwork, pos: &Position) -> Accumulator {
+fn refreshed(net: &Threat32Network, pos: &Position) -> Accumulator {
     let mut acc = Accumulator::new();
     acc.refresh(net, pos);
     acc
@@ -135,7 +135,7 @@ fn usi(pos: &Position, mv: &str) -> Move {
 
 /// The derive's statistics for `mv` from `pos`, after checking the child against a
 /// rebuild and the oracle.
-fn derive_one(net: &mut NagisaNetwork, pos: &mut Position, mv: Move) -> Stats {
+fn derive_one(net: &mut Threat32Network, pos: &mut Position, mv: Move) -> Stats {
     prime(net, pos);
     let parent = refreshed(net, pos);
     let undo = pos.do_move(mv);
@@ -205,7 +205,7 @@ fn the_difference_is_a_multiset_one() {
 /// A random walk from `sfen` through the search's own entry points: every child derived
 /// eagerly from its parent, checked against a rebuild and the oracle; null moves read
 /// through the parent's accumulator; unmakes drop back to an untouched parent.
-fn walk(net: &mut NagisaNetwork, sfen: &str, seed: u64, plies: usize, synthetic: bool) -> usize {
+fn walk(net: &mut Threat32Network, sfen: &str, seed: u64, plies: usize, synthetic: bool) -> usize {
     let mut pos = parse_sfen(sfen).unwrap();
     if synthetic {
         prime(net, &pos);
@@ -333,8 +333,8 @@ fn invalid_and_empty_parents_rebuild() {
 
 #[test]
 fn the_real_model_matches_the_oracle_along_random_walks() {
-    let Some(path) = std::env::var_os("ATTIC_NAGISA_V5_MODEL") else {
-        eprintln!("ATTIC_NAGISA_V5_MODEL is not set; skipped");
+    let Some(path) = std::env::var_os("ATTIC_THREAT32_MODEL") else {
+        eprintln!("ATTIC_THREAT32_MODEL is not set; skipped");
         return;
     };
     let path = std::path::PathBuf::from(path);

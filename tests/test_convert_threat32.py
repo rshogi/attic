@@ -1,4 +1,4 @@
-"""Tests for scripts/convert_nagisa_v5.py (run: python3 -m unittest tests/test_convert_nagisa_v5.py)."""
+"""Tests for scripts/convert_threat32.py (run: python3 -m unittest tests/test_convert_threat32.py)."""
 
 import hashlib
 import importlib.util
@@ -11,9 +11,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("convert_nagisa_v5", ROOT / "scripts" / "convert_nagisa_v5.py")
+spec = importlib.util.spec_from_file_location("convert_threat32", ROOT / "scripts" / "convert_threat32.py")
 cv = importlib.util.module_from_spec(spec)
-sys.modules["convert_nagisa_v5"] = cv
+sys.modules["convert_threat32"] = cv
 spec.loader.exec_module(cv)
 
 DIMS = cv.Dims(primary_rows=5, aux_rows=3)
@@ -71,7 +71,7 @@ class ConverterTest(unittest.TestCase):
         self.assertEqual(
             arch,
             b"ModelType=SFNNWithoutPsqt;Features=HalfKA_hm2(Friend)[5->1024x2],Threat=3,"
-            b"Network=NAGISA_V5_1024_32_32{LayerStack=8}",
+            b"Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8{LayerStack=8}",
         )
         ver, fhash, n = struct.unpack_from("<III", data)
         self.assertEqual((ver, fhash, n), (0x7AF32F16, 0x5F134AB8 ^ 0x3556474E, len(arch)))
@@ -104,8 +104,8 @@ class ConverterTest(unittest.TestCase):
         self.assertEqual((out.parent / "progress.bin").read_bytes(), files["king-piece-float32.bin"])
 
     def test_real_dimensions_size(self):
-        self.assertEqual(cv.expected_size(cv.Dims()), 372_333_773)
-        self.assertEqual(len(cv.header(cv.Dims())), 141)
+        self.assertEqual(cv.expected_size(cv.Dims()), 372_333_796)
+        self.assertEqual(len(cv.header(cv.Dims())), 164)
 
     def test_rows_are_actually_rewritten(self):
         net = pattern(35204, 9)
@@ -279,14 +279,14 @@ class ConverterTest(unittest.TestCase):
         self.assertFalse((self.root / "cli").exists())
 
     @unittest.skipUnless(
-        os.environ.get("NAGISA_SRC") and os.environ.get("NAGISA_OUT"),
-        "set NAGISA_SRC and NAGISA_OUT to check a real conversion",
+        os.environ.get("THREAT32_SRC") and os.environ.get("THREAT32_OUT"),
+        "set THREAT32_SRC and THREAT32_OUT to check a real conversion",
     )
     def test_real_bundle(self):
-        src, out = Path(os.environ["NAGISA_SRC"]), Path(os.environ["NAGISA_OUT"])
+        src, out = Path(os.environ["THREAT32_SRC"]), Path(os.environ["THREAT32_OUT"])
         paths = cv.check_bundle(src, cv.Dims())
         self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(["nn.bin", *cv.SIDECARS]))
-        self.assertEqual((out / "nn.bin").stat().st_size, 372_333_773)
+        self.assertEqual((out / "nn.bin").stat().st_size, 372_333_796)
         cv.verify_output(out / "nn.bin", paths, cv.Dims())
         for target, source in cv.SIDECARS.items():
             self.assertEqual((out / target).read_bytes(), paths[source].read_bytes(), target)

@@ -50,13 +50,13 @@ pub const PAWN_HISTORY_BASE_SIZE: usize = 8192;
 
 /// Number of correction-history slots per thread. One slot holds both side-to-move
 /// rows, so this is the reference `CORRHIST_BASE_SIZE` (which counts the key's
-/// side-to-move bit) divided by two: `2 * 65536 / 2` upstream; NAGISA v5 uses 18
+/// side-to-move bit) divided by two: `2 * 65536 / 2` upstream; threat32 uses 18
 /// index bits (`4 * 65536`), i.e. `2^17` slots.
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 pub const CORRHIST_BASE_SIZE: usize = 65536;
-/// NAGISA v5 correction history: `CORRHIST_BASE_SIZE = 4 * UINT_16_HISTORY_SIZE`
+/// threat32 correction history: `CORRHIST_BASE_SIZE = 4 * UINT_16_HISTORY_SIZE`
 /// (2^18 entries including the side-to-move bit), i.e. 2^17 slots here.
-#[cfg(feature = "nagisa-v5")]
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 pub const CORRHIST_BASE_SIZE: usize = 131072;
 
 /// The reference `StatsEntry::operator<<` gravity update: clamp `bonus` to
@@ -949,12 +949,12 @@ mod shared_tests {
         }
     }
 
-    /// NAGISA v5 correction history has 18 index bits: 2^17 slots x 2 side-to-move
+    /// threat32 correction history has 18 index bits: 2^17 slots x 2 side-to-move
     /// rows per thread (`CORRHIST_BASE_SIZE = 4 * UINT_16_HISTORY_SIZE`).
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn nagisa_correction_has_18_index_bits() {
+    fn threat32_correction_has_18_index_bits() {
         let sh = SharedHistories::new(1);
         assert_eq!(sh.correction_slots() * Color::COUNT, 1 << 18);
         let c = SharedHistories::new(2);

@@ -1,13 +1,13 @@
-//! NAGISA v5's raw static evaluation against the reference engine's, exactly.
+//! Threat32's raw static evaluation against the reference engine's, exactly.
 //!
 //! Gated on two environment variables, because the model is ~370 MB and the oracle is
 //! taken from a local reference build; neither is in the repository:
 //!
-//! * `ATTIC_NAGISA_V5_MODEL` (required): the `EvalDir` holding `nn.bin`, or the
+//! * `ATTIC_THREAT32_MODEL` (required): the `EvalDir` holding `nn.bin`, or the
 //!   `nn.bin` path itself. Either layout: the NNUE `nn.bin` with its four sidecars
 //!   (`progress.bin`, `aux-bases.bin`, `aux-relations.bin`, `piece-attack-map.bin`), or
 //!   the legacy NAGISA-NNBIN container. Without it the test prints a notice and passes.
-//! * `ATTIC_NAGISA_V5_EVAL` (optional): a JSONL oracle, one object a line with `sfen`
+//! * `ATTIC_THREAT32_EVAL` (optional): a JSONL oracle, one object a line with `sfen`
 //!   (`<board> <side> <hand> <ply>`, optionally prefixed by `sfen `) and `native`, the
 //!   reference's static evaluation from the side to move. Other fields (`index`,
 //!   `port`, which may be `null`, `equal`) are ignored. Without it the 21,884 positions
@@ -17,22 +17,22 @@
 //! Run in release mode; a debug build is very slow on this model:
 //!
 //! ```text
-//! ATTIC_NAGISA_V5_MODEL=/path/to/eval-dir \
-//! ATTIC_NAGISA_V5_EVAL=/path/to/eval-21884.jsonl \
-//!   cargo test --release -p attic-eval --no-default-features --features nagisa-v5 \
-//!   --test nagisa_v5_parity -- --nocapture
+//! ATTIC_THREAT32_MODEL=/path/to/eval-dir \
+//! ATTIC_THREAT32_EVAL=/path/to/eval-21884.jsonl \
+//!   cargo test --release -p attic-eval --no-default-features --features sfnn_halfkahm2_threat_1024_32_32_progress8 \
+//!   --test threat32_parity -- --nocapture
 //! ```
 
-#![cfg(feature = "nagisa-v5")]
+#![cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 
 use std::path::{Path, PathBuf};
 
-use attic_eval::nagisa::layer_stack_index;
+use attic_eval::threat32::layer_stack_index;
 use attic_eval::{NnueNetwork, evaluate, load_network_with_warnings};
 use attic_state::parse_sfen;
 
 fn model_path() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("ATTIC_NAGISA_V5_MODEL")?);
+    let path = PathBuf::from(std::env::var_os("ATTIC_THREAT32_MODEL")?);
     Some(if path.is_dir() {
         path.join("nn.bin")
     } else {
@@ -42,9 +42,9 @@ fn model_path() -> Option<PathBuf> {
 
 /// `(label, sfen, expected)` for every line of the corpus.
 fn corpus() -> (String, Vec<(String, String, Option<i32>)>) {
-    match std::env::var_os("ATTIC_NAGISA_V5_EVAL") {
+    match std::env::var_os("ATTIC_THREAT32_EVAL") {
         Some(path) => {
-            let text = std::fs::read_to_string(&path).expect("read ATTIC_NAGISA_V5_EVAL");
+            let text = std::fs::read_to_string(&path).expect("read ATTIC_THREAT32_EVAL");
             let rows = text
                 .lines()
                 .filter(|l| !l.trim().is_empty())
@@ -87,11 +87,11 @@ fn strip(sfen: &str) -> &str {
 #[test]
 fn static_eval_matches_the_reference() {
     let Some(model) = model_path() else {
-        eprintln!("ATTIC_NAGISA_V5_MODEL is not set; skipping NAGISA v5 parity");
+        eprintln!("ATTIC_THREAT32_MODEL is not set; skipping Threat32 parity");
         return;
     };
     let (net, warnings): (NnueNetwork, _) =
-        load_network_with_warnings(&model).expect("load the NAGISA v5 model");
+        load_network_with_warnings(&model).expect("load the Threat32 model");
     for w in &warnings {
         eprintln!("warning: {w}");
     }
@@ -118,7 +118,7 @@ fn static_eval_matches_the_reference() {
         }
     }
 
-    eprintln!("NAGISA v5 parity: {source}");
+    eprintln!("Threat32 parity: {source}");
     eprintln!(
         "  lines {}, accepted SFENs {accepted}, rejected {rejected}, compared {compared}, \
          matched {}, mismatched {mismatched}",

@@ -13,11 +13,11 @@
 //! side-to-move is OR-ed into cluster-index bit 0, so fixing `hi` **and**
 //! `side` keeps a family of keys in one cluster while the fragment varies.
 //!
-//! Under `nagisa-v5` a cluster is 64 bytes, so `resize(1)` holds 2¹⁴ clusters
+//! Under `sfnn_halfkahm2_threat_1024_32_32_progress8` a cluster is 64 bytes, so `resize(1)` holds 2¹⁴ clusters
 //! and the pre-side index is `key >> 50`: a fixed `hi` and `side` still share
 //! one cluster, and the full key (not 21 bits of it) is the stored signature.
 //! Tests that depend on the default layout's three-entry clusters or 21-bit
-//! tags are gated off there; `tt_nagisa.rs` holds their NAGISA counterparts.
+//! tags are gated off there; `tt_threat32.rs` holds their threat32 counterparts.
 
 use attic_storage::{Bound, DEPTH_NONE, TTData, TranspositionTable};
 
@@ -29,7 +29,7 @@ fn key(hi: u64, frag: u16) -> u64 {
 }
 
 /// Clusters per MiB: `2²⁰ / sizeof(Cluster)`.
-const CLUSTERS_PER_MB: usize = if cfg!(feature = "nagisa-v5") {
+const CLUSTERS_PER_MB: usize = if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") {
     16_384
 } else {
     32_768
@@ -150,7 +150,7 @@ fn miss_on_wrong_key() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 fn replacement_evicts_lowest_priority_entry() {
     // Fill one three-entry cluster, all written at generation 0 so every
     // relative_age is 0 and replace_priority == depth8 == depth − DEPTH_NONE.
@@ -189,7 +189,7 @@ fn replacement_evicts_lowest_priority_entry() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 fn generation_aging_lowers_replacement_priority() {
     // A deep-but-old entry loses to a shallow-but-fresh one once enough
     // generations pass, because replace_priority = depth8 − 8·relative_age.
@@ -260,7 +260,10 @@ fn save_preserves_move_when_new_move_absent() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
-#[cfg(not(any(feature = "tt-v940", feature = "nagisa-v5")))]
+#[cfg(not(any(
+    feature = "tt-v940",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+)))]
 fn tags_are_the_low_21_key_bits() {
     let mut tt = TranspositionTable::new();
     tt.resize(1);
@@ -771,7 +774,7 @@ fn miss_sentinel() -> TTData {
         depth: DEPTH_NONE,
         bound: Bound::None,
         is_pv: false,
-        #[cfg(feature = "nagisa-v5")]
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         proven: false,
     }
 }

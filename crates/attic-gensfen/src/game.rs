@@ -18,7 +18,7 @@ mod encode;
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     ))
 ))]
 mod dedup_tests;
@@ -685,7 +685,7 @@ mod resignation_tests {
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     ))
 ))]
 mod resumed_budget_tests {
@@ -870,7 +870,7 @@ mod resumed_budget_tests {
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "nagisa-v5"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     ))
 ))]
 mod played_ending_tests {

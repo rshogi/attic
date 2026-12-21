@@ -15,12 +15,12 @@ use attic_state::{Move, Position};
 pub mod book;
 pub mod history;
 pub mod movepick;
-mod nagisa;
-#[cfg(all(test, feature = "nagisa-v5"))]
-mod nagisa_incremental_tests;
 pub mod qsearch;
 pub mod rijin;
 pub mod root;
+mod threat32;
+#[cfg(all(test, feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+mod threat32_incremental_tests;
 pub mod timeman;
 pub mod tune;
 pub mod update;

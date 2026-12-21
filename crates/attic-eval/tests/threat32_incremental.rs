@@ -1,4 +1,4 @@
-//! NAGISA v5: an accumulator carried down a line of moves must evaluate exactly as a full
+//! Threat32: an accumulator carried down a line of moves must evaluate exactly as a full
 //! evaluation of the position it reaches.
 //!
 //! Every ply of a deterministic pseudo-random game is derived with
@@ -10,20 +10,20 @@
 //! moving (including across the mirror line), a piece leaving a slider's line, null moves
 //! (the side changes, the board does not), siblings derived from one parent, and undo.
 //!
-//! Gated on `ATTIC_NAGISA_V5_MODEL` (the `EvalDir` holding `nn.bin`, or the file itself);
-//! without it the test prints a notice and passes. `ATTIC_NAGISA_V5_PLIES` (default 120)
+//! Gated on `ATTIC_THREAT32_MODEL` (the `EvalDir` holding `nn.bin`, or the file itself);
+//! without it the test prints a notice and passes. `ATTIC_THREAT32_PLIES` (default 120)
 //! is the number of plies per game. Run in release mode:
 //!
 //! ```text
-//! ATTIC_NAGISA_V5_MODEL=/path/to/eval-dir \
-//!   cargo test --release -p attic-eval --no-default-features --features nagisa-v5 \
-//!   --test nagisa_incremental -- --nocapture
+//! ATTIC_THREAT32_MODEL=/path/to/eval-dir \
+//!   cargo test --release -p attic-eval --no-default-features --features sfnn_halfkahm2_threat_1024_32_32_progress8 \
+//!   --test threat32_incremental -- --nocapture
 //! ```
 //!
-//! While the accumulator carries nothing (`nagisa/api.rs`), every comparison is trivially
+//! While the accumulator carries nothing (`threat32/api.rs`), every comparison is trivially
 //! true, so with the model set the test fails if the accumulator is zero-sized.
 
-#![cfg(feature = "nagisa-v5")]
+#![cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 
 use std::path::PathBuf;
 
@@ -50,7 +50,7 @@ const STARTS: &[&str] = &[
 ];
 
 fn model_path() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("ATTIC_NAGISA_V5_MODEL")?);
+    let path = PathBuf::from(std::env::var_os("ATTIC_THREAT32_MODEL")?);
     Some(if path.is_dir() {
         path.join("nn.bin")
     } else {
@@ -335,11 +335,11 @@ impl Run<'_> {
 #[test]
 fn derived_accumulators_evaluate_as_the_full_evaluation() {
     let Some(model) = model_path() else {
-        eprintln!("ATTIC_NAGISA_V5_MODEL is not set; skipping the NAGISA v5 incremental test");
+        eprintln!("ATTIC_THREAT32_MODEL is not set; skipping the Threat32 incremental test");
         return;
     };
-    let net = load_network(&model).expect("load the NAGISA v5 model");
-    let plies = std::env::var("ATTIC_NAGISA_V5_PLIES")
+    let net = load_network(&model).expect("load the Threat32 model");
+    let plies = std::env::var("ATTIC_THREAT32_PLIES")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(120);
@@ -354,11 +354,11 @@ fn derived_accumulators_evaluate_as_the_full_evaluation() {
         }
     }
     let c = &run.cov;
-    eprintln!("NAGISA v5 incremental coverage: {c:?}");
+    eprintln!("Threat32 incremental coverage: {c:?}");
     assert_ne!(
         size_of::<Accumulator>(),
         0,
-        "the NAGISA v5 accumulator is still the zero-sized stub: parity proves nothing"
+        "the Threat32 accumulator is still the zero-sized stub: parity proves nothing"
     );
     assert!(c.plies > 1000, "too few plies: {c:?}");
     assert!(

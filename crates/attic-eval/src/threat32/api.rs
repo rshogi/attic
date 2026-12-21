@@ -1,4 +1,4 @@
-//! What the search carries down the tree: NAGISA v5's accumulator, derived eagerly from
+//! What the search carries down the tree: Threat32's accumulator, derived eagerly from
 //! the parent at every move (see [`super::incremental`]).
 //!
 //! There is no deferred derive. [`MoveDelta`] carries nothing and is never "both
@@ -9,7 +9,7 @@
 
 use attic_state::{Color, Move, Position};
 
-use super::NagisaNetwork;
+use super::Threat32Network;
 use super::incremental::State;
 
 /// The per-ply accumulator: both perspectives' sums with the row lists they came from.
@@ -39,13 +39,13 @@ impl Accumulator {
     }
 
     /// Rebuilds both perspectives from `pos`.
-    pub fn refresh(&mut self, net: &NagisaNetwork, pos: &Position) {
+    pub fn refresh(&mut self, net: &Threat32Network, pos: &Position) {
         self.state.refresh(&net.model, pos);
     }
 
     /// The accumulator after `mv`, derived from `self` (the accumulator of `pos`).
     /// `pos` is moved and moved back, and comes back unchanged; `self` is not touched.
-    pub fn update_after_move(&self, net: &NagisaNetwork, pos: &mut Position, mv: Move) -> Self {
+    pub fn update_after_move(&self, net: &Threat32Network, pos: &mut Position, mv: Move) -> Self {
         let undo = pos.do_move(mv);
         let mut next = Accumulator::new();
         State::derive(&self.state, &mut next.state, &net.model, pos);
@@ -59,7 +59,7 @@ impl Accumulator {
     pub fn derive_into_cached(
         src: &Accumulator,
         dst: &mut Accumulator,
-        net: &NagisaNetwork,
+        net: &Threat32Network,
         post_pos: &Position,
         _delta: &MoveDelta,
         _cache: &mut FinnyCache,
@@ -73,10 +73,10 @@ impl Accumulator {
     pub fn derive_incremental(
         _src: &Accumulator,
         _dst: &mut Accumulator,
-        _net: &NagisaNetwork,
+        _net: &Threat32Network,
         _delta: &MoveDelta,
     ) {
-        unreachable!("NAGISA v5 never queues a lazy accumulator delta");
+        unreachable!("Threat32 never queues a lazy accumulator delta");
     }
 }
 

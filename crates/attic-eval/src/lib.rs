@@ -4,7 +4,7 @@
 //!
 //! It also carries two evaluators that are not NNUE, selected by shape like the
 //! rest: `manaka` for the `synn_*` shapes and `hce` for the hand-crafted ones.
-//! Neither loads an `nn.bin`. `p2nnue` (p2shogi v9) and `nagisa` (NAGISA v5) are
+//! Neither loads an `nn.bin`. `p2nnue` (p2shogi v9) and `threat32` are
 //! ports of those engines' own evaluators, each with its own file format.
 //!
 //! It may import State and Storage, never Protocol or Search.
@@ -19,7 +19,7 @@ mod aligned;
     feature = "hce",
     feature = "sym_token",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 mod features;
 mod scale;
@@ -42,42 +42,42 @@ pub mod threat_txd;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 mod finny;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 mod loader;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 mod network;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub mod progress;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 mod simd;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 mod transformer;
 
@@ -90,8 +90,8 @@ pub mod hce;
 #[cfg(feature = "p2nnue")]
 pub mod p2nnue;
 
-#[cfg(feature = "nagisa-v5")]
-pub mod nagisa;
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+pub mod threat32;
 
 // Under a Manaka shape these are what the search binds to. The names are
 // NNUE's because the search is written against them and the two evaluators
@@ -112,11 +112,11 @@ pub use hce::{
     evaluate_with, load_network, load_network_with_warnings,
 };
 
-// NAGISA v5's evaluation, behind the same names again. Nothing is incremental, so the
-// accumulator and the deltas carry nothing, as for the hand-crafted shapes.
-#[cfg(feature = "nagisa-v5")]
-pub use nagisa::{
-    Accumulator, FinnyCache, MoveDelta, NagisaNetwork as NnueNetwork, PerspectiveDelta, evaluate,
+// Threat32's evaluation, behind the same names again. Its accumulator is derived eagerly
+// from the parent at every move (see `threat32::incremental`); the deltas carry nothing.
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+pub use threat32::{
+    Accumulator, FinnyCache, MoveDelta, PerspectiveDelta, Threat32Network as NnueNetwork, evaluate,
     evaluate_with, load_network, load_network_with_warnings,
 };
 
@@ -137,7 +137,7 @@ pub use aligned::Aligned64;
     feature = "hce",
     feature = "sym_token",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub use features::{
     FeatureIndex, MAX_ACTIVE_FEATURES, active_features, active_features_both, requires_full_refresh,
@@ -162,21 +162,21 @@ pub use features::FEATURE_DIMENSION;
     feature = "hce",
     feature = "sym_token",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub use features::{MoveDelta, PerspectiveDelta};
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub use finny::FinnyCache;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub use loader::{load_network, load_network_with_dims, load_network_with_warnings};
 #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
@@ -187,14 +187,14 @@ pub use network::evaluate_with_txd_rows;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub use network::{evaluate, evaluate_with, layer_stack_index};
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub use simd::{Backend, active_backend};
 #[cfg(feature = "sym_token")]
@@ -203,14 +203,14 @@ pub use tokens::{MoveDelta, PerspectiveDelta};
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub use transformer::{Accumulator, FT_OUTPUT_DIMS};
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub use types::{
     FC_0_INPUT_DIMS, FC_0_OUTPUT_DIMS, FC_0_PADDED_INPUT_DIMS, FC_1_INPUT_DIMS, FC_1_OUTPUT_DIMS,

@@ -11,7 +11,7 @@ use attic_state::{Color, Position, parse_sfen, parse_usi_move};
 
 use super::super::incremental::{State, Status};
 use super::super::model::PIECE_DIMS;
-use super::super::{NagisaNetwork, evaluate, evaluate_with, layer_stack_index};
+use super::super::{Threat32Network, evaluate, evaluate_with, layer_stack_index};
 use super::{prime, refreshed, synthetic};
 
 const BIG: f32 = 16_777_216.0;
@@ -24,7 +24,7 @@ const PAWN: (usize, usize) = (1, 20);
 const LANCE: (usize, usize) = (39, 44);
 
 /// A model whose king-piece table holds only the four terms, for `pos`'s king squares.
-fn with_terms(pos: &Position) -> NagisaNetwork {
+fn with_terms(pos: &Position) -> Threat32Network {
     let mut net = synthetic();
     let bk = pos.king_square(Color::Black).unwrap().index() as usize;
     let wi = 80 - pos.king_square(Color::White).unwrap().index() as usize;

@@ -17,7 +17,7 @@
 //! `hand[c][pr]`). 10.00beta fixes the first two keys at 1 and 0, skips
 //! those draws and reserves the low bit of every remaining key for the turn.
 //!
-//! NAGISA v5 (`nagisa-v5`) builds the reference with `HASH_KEY_BITS == 128`:
+//! threat32 (`sfnn_halfkahm2_threat_1024_32_32_progress8`) builds the reference with `HASH_KEY_BITS == 128`:
 //! `SET_HASH` then keeps the *second* of the four draws as the high word, so
 //! every psq / hand key has a high half too ([`psq_hi`], [`hand_step_hi`]).
 //! `side` and `zero` are `(1, 0)` and `(0, 0)`, so the high half carries no
@@ -187,7 +187,7 @@ static ZOBRIST: Zobrist = build();
 
 /// The high 64 bits of the 128-bit Zobrist keys (`HASH_KEY_BITS == 128`),
 /// indexed exactly like [`Zobrist::psq`] / [`Zobrist::hand`].
-#[cfg(feature = "nagisa-v5")]
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 struct ZobristHi {
     psq: [[u64; Square::COUNT]; PIECE_CODES],
     hand: [[u64; PieceKind::COUNT]; Color::COUNT],
@@ -195,8 +195,8 @@ struct ZobristHi {
 
 /// Replays [`build`]'s draw sequence, keeping each `set_rand`'s second word.
 /// `side` / `noPawns` are not drawn in the 10.00beta stream this feature
-/// requires (`nagisa-v5` implies `yo10`).
-#[cfg(feature = "nagisa-v5")]
+/// requires (`sfnn_halfkahm2_threat_1024_32_32_progress8` implies `yo10`).
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 const fn build_hi() -> ZobristHi {
     let mut psq = [[0u64; Square::COUNT]; PIECE_CODES];
     let mut hand = [[0u64; PieceKind::COUNT]; Color::COUNT];
@@ -235,18 +235,18 @@ const fn build_hi() -> ZobristHi {
     ZobristHi { psq, hand }
 }
 
-#[cfg(feature = "nagisa-v5")]
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 static ZOBRIST_HI: ZobristHi = build_hi();
 
 /// High word of [`psq`] (128-bit keys only).
-#[cfg(feature = "nagisa-v5")]
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 #[inline(always)]
 pub(crate) fn psq_hi(piece: Piece, sq: Square) -> u64 {
     ZOBRIST_HI.psq[piece_code(piece)][sq.index() as usize]
 }
 
 /// High word of [`hand_step`] (128-bit keys only).
-#[cfg(feature = "nagisa-v5")]
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 #[inline(always)]
 pub(crate) fn hand_step_hi(color: Color, kind: PieceKind) -> u64 {
     ZOBRIST_HI.hand[color.index()][kind.index()]
