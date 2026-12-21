@@ -6,7 +6,7 @@
 
 use attic_state::{Position, STARTPOS_SFEN, format_sfen, parse_sfen};
 
-use super::super::incremental::{State, Status};
+use super::super::incremental::{State, Status, sorted_rows};
 use super::super::model::{Model, WIDTH};
 use super::super::simd::{GROUPS, scalar};
 use super::super::{Threat32Network, evaluate, layer_stack_index};
@@ -16,10 +16,11 @@ use super::{CROWDED, mix, prime, refreshed, synthetic};
 /// sums against a scalar rebuild.
 fn scalar_score(model: &Model, state: &State, pos: &Position, bucket: usize) -> i32 {
     let bias: &[i16; WIDTH] = model.bias.as_slice().try_into().unwrap();
-    for p in 0..2 {
+    let all = sorted_rows(model, pos).expect("a valid position");
+    for (p, (primary, attacks)) in all.iter().enumerate() {
         let rows = super::super::simd::Delta {
-            add_primary: state.primary[p].as_slice(),
-            add_aux: state.attacks[p].as_slice(),
+            add_primary: primary,
+            add_aux: attacks,
             ..Default::default()
         };
         let mut want = [0i16; WIDTH];

@@ -34,12 +34,13 @@
 //! `128 -> 1` with a shortcut from the first layer), and the result is divided by 28.
 //!
 //! The reference rebuilds everything at every evaluation; so does [`evaluate`], which
-//! stays the oracle. The search instead carries an [`Accumulator`] derived eagerly from
-//! the parent at every move, by the multiset difference of its transformer and attack
-//! row lists (see [`incremental`]), with the `f32` progress sum recomputed in the
-//! reference's order. [`evaluate_with`] reads it.
+//! stays the oracle. The search instead carries an [`Accumulator`] derived from an
+//! ancestor's when its node evaluates, by the rows the squares that changed between the
+//! two positions bring in and take out (see [`incremental`] and [`dirty`]), with the
+//! `f32` progress sum recomputed in the reference's order. [`evaluate_with`] reads it.
 
 mod api;
+mod dirty;
 mod eval;
 mod finny;
 mod incremental;
@@ -53,6 +54,7 @@ mod nnue_single_tests;
 #[cfg(test)]
 mod nnue_tests;
 mod simd;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 

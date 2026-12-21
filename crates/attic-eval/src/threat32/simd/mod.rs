@@ -174,6 +174,19 @@ pub(super) fn update(dst: &mut [i16; WIDTH], src: &[i16; WIDTH], model: &Model, 
     }
 }
 
+/// Starts loading the first columns of every row of `d`, so that a later [`update`]
+/// with the same rows finds them on the way. A hint only: rows past their table are
+/// harmless here (the update checks them). Does nothing off `x86_64` with AVX2.
+#[inline]
+pub(super) fn prefetch(model: &Model, d: &Delta) {
+    cfg_select! {
+        all(target_arch = "x86_64", target_feature = "avx2") => {
+            avx2::prefetch_chunk(model.primary.as_ptr(), model.auxiliary.as_ptr(), d, 0);
+        }
+        _ => { let _ = (model, d); }
+    }
+}
+
 /// The pairwise clipped products of both perspectives (`first`'s accumulator, then
 /// `second`'s) and their non-zero groups: `((clamp(a, 0, 127) * clamp(b, 0, 127)) >> 7)`
 /// of each column `i < 512` and its partner `i + 512`.

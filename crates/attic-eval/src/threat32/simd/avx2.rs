@@ -25,7 +25,11 @@ pub(super) unsafe fn update(
 ) {
     let (out, inp) = (dst.as_mut_ptr(), src.as_ptr());
     let (p16, p8) = (primary.as_ptr(), aux.as_ptr());
+    prefetch_chunk(p16, p8, d, 0);
     for c in (0..WIDTH).step_by(CHUNK) {
+        if c + CHUNK < WIDTH {
+            prefetch_chunk(p16, p8, d, c + CHUNK);
+        }
         let mut acc = [_mm256_setzero_si256(); REGS];
         // SAFETY (every block below): `c + CHUNK <= WIDTH`, so each access stays inside
         // `src`, `dst` or a row of `WIDTH` columns, which the caller guarantees is
@@ -63,6 +67,30 @@ pub(super) unsafe fn update(
             for (k, a) in acc.iter().enumerate() {
                 _mm256_storeu_si256(out.add(c + 16 * k).cast(), *a);
             }
+        }
+    }
+}
+
+/// Asks for the `CHUNK` columns from `c` of every row of `d` (four cache lines of a
+/// transformer row, two of an auxiliary one), so that the rows, which are rarely
+/// cached (the tables are hundreds of megabytes), arrive while other work runs: the
+/// chunk before is summed, or (from [`super::prefetch`]) the caller computes something
+/// else. A prefetch reads nothing and cannot fault, and the addresses are formed with
+/// wrapping arithmetic, so any row number is safe here.
+#[inline(always)]
+pub(super) fn prefetch_chunk(p16: *const i16, p8: *const i8, d: &Delta, c: usize) {
+    for &r in d.add_primary.iter().chain(d.sub_primary) {
+        let row = p16.wrapping_add(r as usize * WIDTH + c).cast::<i8>();
+        for line in 0..CHUNK * 2 / 64 {
+            // SAFETY: a prefetch is a hint: it neither reads into the program nor faults.
+            unsafe { _mm_prefetch::<_MM_HINT_T0>(row.wrapping_add(64 * line)) };
+        }
+    }
+    for &r in d.add_aux.iter().chain(d.sub_aux) {
+        let row = p8.wrapping_add(r as usize * WIDTH + c);
+        for line in 0..CHUNK / 64 {
+            // SAFETY: as above.
+            unsafe { _mm_prefetch::<_MM_HINT_T0>(row.wrapping_add(64 * line)) };
         }
     }
 }

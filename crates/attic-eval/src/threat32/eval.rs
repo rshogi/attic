@@ -40,7 +40,7 @@ const E_KING: usize = F_KING + SQ_NB;
 
 /// `kpp_board_index` by YaneuraOu piece code: `(fb, fw)`, the plane of the piece seen
 /// from Black and from White. Promoted minors fold onto gold.
-const BOARD_INDEX: [(u16, u16); 32] = {
+pub(super) const BOARD_INDEX: [(u16, u16); 32] = {
     const P: [(u16, u16); 15] = [
         (0, 0),       // NO_PIECE
         (90, 171),    // pawn
@@ -71,7 +71,7 @@ const BOARD_INDEX: [(u16, u16); 32] = {
 /// `kpp_hand_index[BLACK]` in YaneuraOu's `PieceType` order (pawn, lance, knight,
 /// silver, bishop, rook, gold), with the kind Attic's hand counts it by. A held piece's
 /// BonaPiece is the base plus how many of it came before; White swaps the pair.
-const HAND_INDEX: [(PieceKind, u16, u16); 7] = [
+pub(super) const HAND_INDEX: [(PieceKind, u16, u16); 7] = [
     (PieceKind::Pawn, 1, 20),
     (PieceKind::Lance, 39, 44),
     (PieceKind::Knight, 49, 54),

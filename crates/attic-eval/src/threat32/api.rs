@@ -17,8 +17,9 @@ use super::Threat32Network;
 use super::finny::Finny;
 use super::incremental::State;
 
-/// The per-ply accumulator: both perspectives' sums with the row lists they came from.
-/// Boxed (about 7.5 KiB), so building or returning one puts little on the stack.
+/// The per-ply accumulator: both perspectives' sums with a snapshot of the position
+/// they stand for. Boxed (about 4.2 KiB), so building or returning one puts little on
+/// the stack.
 #[derive(Debug, Clone)]
 pub struct Accumulator {
     state: Box<State>,
@@ -59,8 +60,8 @@ impl Accumulator {
     }
 
     /// Writes the accumulator of `post_pos` into `dst`, by difference from `src` (the
-    /// parent's, or any ancestor's: the derive diffs the two positions' row lists, not
-    /// a move). `src` is not touched. A perspective
+    /// parent's, or any ancestor's: the derive reads the difference of the two
+    /// positions, not a move). `src` is not touched. A perspective
     /// whose own king moved, or every perspective of an invalid or empty `src`, is
     /// reached through `cache` instead: by difference from the last sum it holds for
     /// that king square, or rebuilt from the bias.
@@ -97,7 +98,7 @@ impl Accumulator {
 /// The search worker's cache of rebuilt perspectives, one per (perspective, own king
 /// square): a perspective whose own king moved is reached from the cached one by
 /// difference instead of being rebuilt from the bias (see [`super::finny`]). Empty
-/// until the first such derive, then about 550 KiB.
+/// until the first such derive, then about 350 KiB.
 #[derive(Clone, Default)]
 pub struct FinnyCache(Finny);
 
@@ -142,7 +143,7 @@ impl MoveDelta {
         false
     }
 
-    /// Always `None`: the derive diffs row lists built from the position.
+    /// Always `None`: the derive reads the difference of two positions.
     pub fn half(&self, _perspective: Color) -> Option<&PerspectiveDelta> {
         None
     }

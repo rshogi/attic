@@ -513,7 +513,7 @@ pub struct QSearch<'a> {
     /// nothing (no ply writes an entry shallower than itself, so every live entry
     /// still names a live, materialized ancestor). [`Self::static_eval`] derives
     /// the current slot straight from that ancestor and the live position — the
-    /// derive diffs row lists, so any ancestor is as good a source as the parent —
+    /// derive diffs two positions, so any ancestor is as good a source as the parent —
     /// and records the slot as its own. A node pruned before it evaluates never
     /// derives at all.
     #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]

@@ -3,7 +3,7 @@
 //! evaluates only some of the nodes it visits. Every evaluation must equal a full
 //! `evaluate` of the position, including the ones the walk is built to reach: a node
 //! derived from an ancestor several plies up (the plies between never evaluated), and a
-//! node popped back to before it was ever materialized.
+//! node popped back to before it was ever materialized, and a board with a second king.
 //!
 //! Gated on `ATTIC_THREAT32_MODEL` (the `EvalDir` holding `nn.bin`, or the file itself);
 //! without it the test prints a notice and passes.
@@ -22,6 +22,8 @@ const FIXTURES: &[&str] = &[
     "2k6/9/4+R4/8P/9/1n7/9/9/6K2 b B2Pgp 1",
     "l7l/1r1sg2k1/2nppgsp1/p1p3p1p/1p2N4/2P1P1P2/PPSP1PB1P/3GG1SR1/LN2K3L b BNPp 1",
     "3gk4/9/4p4/9/4r4/9/4P4/9/4K1B2 w RBG2S2N2L7Pgsnlp 1",
+    // Two Black kings: the features skip every king, as attacker and as target.
+    "4k4/9/4r4/3p5/4K4/3P5/4L4/9/4K4 b G 1",
 ];
 
 /// xorshift64: deterministic, so a failure reproduces.
