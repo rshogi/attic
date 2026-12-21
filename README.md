@@ -27,8 +27,8 @@ cargo build --release -p attic --no-default-features --features nnue_kp_256x2_32
 
 ## ブラウザ / Node.js 向け WebAssembly
 
-`wasm-v*` タグの [GitHub Release](https://github.com/rshogi/attic/releases) に、
-評価構成ごとの npm tarball を公開します。評価ファイルは別途必要です。
+`v*` タグの [GitHub Release](https://github.com/rshogi/attic/releases) に、
+ネイティブ版とあわせて評価構成ごとの npm tarball を公開します。評価ファイルは別途必要です。
 ブラウザでは SharedArrayBuffer を利用するため、COOP `same-origin` と
 COEP `require-corp` を付けた環境で JS と WASM を配信してください。
 

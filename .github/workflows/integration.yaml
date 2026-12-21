@@ -311,3 +311,47 @@ jobs:
         with:
           key: ${{ matrix.name }}
       - run: cargo test --workspace ${{ matrix.args }}
+
+  # Browser / Node.js WebAssembly (`wasm32-unknown-emscripten`). `scripts/build-wasm.sh`
+  # sets its own `RUSTFLAGS` (atomics, bulk memory, SIMD128); the job also clears the
+  # workflow's x86-64-v3 pin above so it cannot leak into a wasm32 build. HCE reads no
+  # file and runs the USI smoke test; the other rows build and pack one shape from each
+  # evaluator family (NNUE HalfKP, Rijin, p2shogi, threat32). Every shipped shape is
+  # built in `deployment.yaml`.
+  wasm:
+    name: wasm (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [hce, halfkp128, rijin, p2shogi, threat32]
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # rustup reads rust-toolchain.toml, so `rust-src` and the target are added to the
+      # pinned toolchain, the one `-Z build-std` rebuilds the standard library with.
+      - uses: ./.github/actions/setup-rust
+      - name: Install Emscripten and the Rust target
+        run: |
+          git clone --depth 1 --branch 7.0.1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 7.0.1
+          "$RUNNER_TEMP/emsdk/emsdk" activate 7.0.1
+          rustup component add rust-src
+          rustup target add wasm32-unknown-emscripten
+      - name: Build the package and run the USI smoke test
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          scripts/build-wasm.sh "$VARIANT"
+          if [ "$VARIANT" = hce ]; then
+            node tests/wasm/smoke.mjs "$PWD/dist/wasm/hce/engine.mjs"
+          else
+            mkdir -p dist/packages
+            npm pack "./dist/wasm/$VARIANT" --pack-destination dist/packages
+          fi
