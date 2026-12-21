@@ -439,6 +439,9 @@ impl Accumulator {
         ];
         let (chunks, _) = out.as_chunks_mut::<HIDDEN_SIZE>();
         for (half, chunk) in halves.iter().zip(chunks) {
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            crate::simd::wasm_post_ft::clamp_i16_to_u7(&half[..], chunk);
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
             for (slot, &sum) in chunk.iter_mut().zip(half.iter()) {
                 *slot = sum.clamp(0, 127) as u8;
             }

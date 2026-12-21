@@ -42,6 +42,9 @@ pub mod avx2;
 pub mod avx2_post_ft;
 #[allow(dead_code)]
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub mod wasm_ft;
+#[allow(dead_code)]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub mod wasm_post_ft;
 
 // Excluded under `sfnn_halfkahm2_2304_15_64_progress8ek`, the two 1024 shapes
@@ -260,13 +263,26 @@ pub mod transformer_kernel {
     }
 }
 
-/// The portable arm: neither AVX-512 nor AVX2.
-#[cfg(not(all(
-    target_arch = "x86_64",
-    any(
-        all(target_feature = "avx512f", target_feature = "avx512bw"),
-        target_feature = "avx2"
-    )
+/// The WebAssembly SIMD128 arm.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub mod transformer_kernel {
+    #[cfg(feature = "sfnn_threat")]
+    pub use super::scalar::apply_threat_rows;
+    pub use super::wasm_ft::{
+        add_features, add_sub_features, add_sub_sub_features, derive_features, sub_features,
+    };
+}
+
+/// The portable arm: neither AVX-512, AVX2, nor WASM SIMD128.
+#[cfg(not(any(
+    all(
+        target_arch = "x86_64",
+        any(
+            all(target_feature = "avx512f", target_feature = "avx512bw"),
+            target_feature = "avx2"
+        )
+    ),
+    all(target_arch = "wasm32", target_feature = "simd128")
 )))]
 pub mod transformer_kernel {
     #[cfg(feature = "sfnn_threat")]
@@ -500,7 +516,7 @@ pub mod post_ft_kernel {
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub mod post_ft_kernel {
     #[allow(unused_imports)]
-    pub use super::scalar_post_ft::{affine, sqr_clipped_relu};
+    pub use super::scalar_post_ft::affine;
     #[cfg(feature = "sfnn_threat")]
     pub use super::wasm_post_ft::ewm_one_perspective_file_scale;
     #[cfg(feature = "sfnn_txd")]
@@ -508,6 +524,7 @@ pub mod post_ft_kernel {
     #[allow(unused_imports)]
     pub use super::wasm_post_ft::{
         affine_u7, affine_u7_sparse, affine_u7_wide, clipped_relu, ewm_one_perspective,
+        sqr_clipped_relu,
     };
 }
 
