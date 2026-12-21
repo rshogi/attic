@@ -312,7 +312,7 @@ fn negative_depth_runs_no_iteration() {
     let s = go_summaries(&out);
     assert_eq!(s.len(), 1, "one search in:\n{out}");
     assert_eq!(
-        s[0], "info depth 1 multipv 1 score cp 0 nodes 0 hashfull 0 pv 1g1f\nbestmove 1g1f",
+        s[0], "info depth 1 multipv 1 score cp 0 nodes 0 pv 1g1f\nbestmove 1g1f",
         "go depth -3 must not search:\n{out}"
     );
 }
