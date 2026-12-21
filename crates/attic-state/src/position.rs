@@ -152,6 +152,9 @@ pub(crate) struct StateInfo {
     /// move copies it; the setup root starts it at 0.
     #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     pub threat32_shuffle: u8,
+    // 同一手番の2〜20手前を6ビットずつ格納する。
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    repetition_tags: u64,
     /// The run, counted in twos, of consecutive checking moves by each colour
     /// ending at this state.
     pub continuous_check: [u16; Color::COUNT],
@@ -751,6 +754,8 @@ impl Position {
             quiet_ply,
             #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             threat32_shuffle,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            repetition_tags: self.next_repetition_tags(),
             continuous_check,
             // Filled in by `store_current_repetition` below.
             repetition: 0,
@@ -767,6 +772,14 @@ impl Position {
         undo
     }
 
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[inline]
+    fn next_repetition_tags(&self) -> u64 {
+        self.state_back(1).map_or(0, |prev| {
+            (prev.repetition_tags << 6) | ((prev.board_key >> 8) & 63)
+        })
+    }
+
     /// The setup-root `StateInfo`, the `set()`-equivalent initial state.
     fn root_state(&self) -> StateInfo {
         StateInfo {
@@ -779,6 +792,8 @@ impl Position {
             quiet_ply: 0,
             #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             threat32_shuffle: 0,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            repetition_tags: 0,
             continuous_check: [0; Color::COUNT],
             repetition: 0,
             repetition_times: 0,
@@ -932,6 +947,8 @@ impl Position {
             // `do_null_move` copies the whole copied part of `StateInfo`.
             #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             threat32_shuffle: self.threat32_shuffle() as u8,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            repetition_tags: 0,
             continuous_check,
             // A state reached directly by a null move is never itself a
             // repetition.
@@ -1229,6 +1246,18 @@ impl Position {
         // position with the same side to move.
         if end < 4 {
             return RepetitionState::None;
+        }
+
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        {
+            // 各6ビットのどれかが一致し得る場合だけ、従来どおり履歴全体を照合する。
+            // 借りが隣の桁へ伝わり余計に候補が立っても、最初の一致は必ず残る。
+            const ONES: u64 = ((1u64 << 60) - 1) / 63;
+            let tags = self.history.last().unwrap().repetition_tags;
+            let x = tags ^ (ONES * ((self.board_key >> 8) & 63));
+            if x.wrapping_sub(ONES) & !x & (ONES << 5) == 0 {
+                return RepetitionState::None;
+            }
         }
 
         let stm = self.side_to_move;
@@ -2059,6 +2088,8 @@ mod tests {
             quiet_ply: 0,
             #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             threat32_shuffle: 0,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            repetition_tags: 0,
             continuous_check: [0; Color::COUNT],
             repetition: 0,
             repetition_times: 0,
@@ -2329,6 +2360,16 @@ mod tests {
             s.plies_from_null = idx as i32 + 1;
         }
         p.root = Some(root);
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        for i in 1..p.history.len() {
+            let prev = if i == 1 {
+                p.root.as_ref().unwrap()
+            } else {
+                &p.history[i - 2]
+            };
+            p.history[i].repetition_tags =
+                (prev.repetition_tags << 6) | ((prev.board_key >> 8) & 63);
+        }
         #[cfg(not(feature = "quick-draw"))]
         p.store_current_repetition();
         p
