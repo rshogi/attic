@@ -29,6 +29,7 @@ const MAX_CHANGED: u32 = 12;
 
 /// One cached perspective: its sum and the position it was built for.
 #[derive(Clone)]
+#[repr(C, align(64))]
 struct Entry {
     acc: [i16; WIDTH],
     snapshot: Snapshot,

@@ -34,6 +34,7 @@ fn with_terms(pos: &Position) -> Threat32Network {
     table[wi * PIECE_DIMS + PAWN.1] = TERMS[1];
     table[bk * PIECE_DIMS + LANCE.0] = TERMS[2];
     table[wi * PIECE_DIMS + LANCE.1] = TERMS[3];
+    net.model.prepare_progress();
     prime(&mut net, pos);
     net
 }
@@ -82,4 +83,26 @@ fn a_derive_sums_progress_in_the_canonical_order() {
     assert_eq!(again.progress.to_bits(), (-0.5f32).to_bits());
     assert_eq!(layer_stack_index(&net, &pos), Some(3));
     assert_eq!(evaluate_with(&net, &child, &pos), evaluate(&net, &pos));
+}
+
+#[test]
+fn progress_fallback_at_each_boundary() {
+    let pos = parse_sfen("4k4/9/9/9/9/9/9/9/4K4 b P 1").unwrap();
+    let mut net = synthetic();
+    let bk = pos.king_square(Color::Black).unwrap().index() as usize;
+    let wi = 80 - pos.king_square(Color::White).unwrap().index() as usize;
+    let m = &mut net.model;
+    m.king_piece.fill(0.0);
+    for t in super::super::eval::THRESHOLDS {
+        for off in [-1e-7, 0.0, 1e-7] {
+            m.king_piece[bk * PIECE_DIMS + PAWN.0] = t * 0.5;
+            m.king_piece[wi * PIECE_DIMS + PAWN.1] = t * 0.5 + off;
+            m.prepare_progress();
+            assert!(!m.units.is_empty());
+            let mut state = Box::new(State::EMPTY);
+            state.refresh(m, &pos);
+            let exact = state.snapshot.progress(m, state.kings);
+            assert_eq!(state.progress.to_bits(), exact.to_bits());
+        }
+    }
 }
