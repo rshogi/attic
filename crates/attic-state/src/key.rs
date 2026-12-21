@@ -16,6 +16,15 @@
 //! order (`side`, `noPawns`, `psq[pc][sq]` over `Piece() × SQ`, then
 //! `hand[c][pr]`). 10.00beta fixes the first two keys at 1 and 0, skips
 //! those draws and reserves the low bit of every remaining key for the turn.
+//!
+//! NAGISA v5 (`nagisa-v5`) builds the reference with `HASH_KEY_BITS == 128`:
+//! `SET_HASH` then keeps the *second* of the four draws as the high word, so
+//! every psq / hand key has a high half too ([`psq_hi`], [`hand_step_hi`]).
+//! `side` and `zero` are `(1, 0)` and `(0, 0)`, so the high half carries no
+//! side-to-move term. The high words compose exactly as the low ones do (XOR
+//! for the board, per-lane wrapping addition for the hands), and the low 64
+//! bits are unchanged, so [`crate::position::Position::key`] and every
+//! history index stay the 64-bit values they were.
 
 use crate::color::Color;
 use crate::piece::{Piece, PieceKind};
@@ -46,11 +55,19 @@ const fn rand64(s: u64) -> (u64, u64) {
 /// the 64-bit key config discards the other three, but all four still advance
 /// the stream.
 const fn set_rand(s: u64) -> (u64, u64) {
+    let (s, lo, _) = set_rand2(s);
+    (s, lo)
+}
+
+/// [`set_rand`] that also returns the second draw, which `SET_HASH` keeps as
+/// the high word in the 128-bit key config: `(next_state, low, high)`. Only
+/// the first draw is shifted for the turn bit; the second is stored verbatim.
+const fn set_rand2(s: u64) -> (u64, u64, u64) {
     let (s, v) = rand64(s);
+    let (s, hi) = rand64(s);
     let (s, _) = rand64(s);
     let (s, _) = rand64(s);
-    let (s, _) = rand64(s);
-    (s, if cfg!(feature = "yo10") { v << 1 } else { v })
+    (s, if cfg!(feature = "yo10") { v << 1 } else { v }, hi)
 }
 
 /// Map a reference `Piece` code to this port's [`piece_code`] slot, or `None`
@@ -167,6 +184,73 @@ const fn build() -> Zobrist {
 }
 
 static ZOBRIST: Zobrist = build();
+
+/// The high 64 bits of the 128-bit Zobrist keys (`HASH_KEY_BITS == 128`),
+/// indexed exactly like [`Zobrist::psq`] / [`Zobrist::hand`].
+#[cfg(feature = "nagisa-v5")]
+struct ZobristHi {
+    psq: [[u64; Square::COUNT]; PIECE_CODES],
+    hand: [[u64; PieceKind::COUNT]; Color::COUNT],
+}
+
+/// Replays [`build`]'s draw sequence, keeping each `set_rand`'s second word.
+/// `side` / `noPawns` are not drawn in the 10.00beta stream this feature
+/// requires (`nagisa-v5` implies `yo10`).
+#[cfg(feature = "nagisa-v5")]
+const fn build_hi() -> ZobristHi {
+    let mut psq = [[0u64; Square::COUNT]; PIECE_CODES];
+    let mut hand = [[0u64; PieceKind::COUNT]; Color::COUNT];
+    let mut s = REF_SEED;
+    if !cfg!(feature = "yo10") {
+        let (next, _, _) = set_rand2(s);
+        let (next, _, _) = set_rand2(next);
+        s = next;
+    }
+    let mut pc = 1;
+    while pc <= 31 {
+        let mut sq = 0;
+        while sq < Square::COUNT {
+            let r = set_rand2(s);
+            s = r.0;
+            if let Some(slot) = ref_code_to_slot(pc) {
+                psq[slot][sq] = r.2;
+            }
+            sq += 1;
+        }
+        pc += 1;
+    }
+    let mut c = 0;
+    while c < Color::COUNT {
+        let mut pr = 1;
+        while pr <= 7 {
+            let r = set_rand2(s);
+            s = r.0;
+            if let Some(kind) = ref_kind_to_index(pr) {
+                hand[c][kind] = r.2;
+            }
+            pr += 1;
+        }
+        c += 1;
+    }
+    ZobristHi { psq, hand }
+}
+
+#[cfg(feature = "nagisa-v5")]
+static ZOBRIST_HI: ZobristHi = build_hi();
+
+/// High word of [`psq`] (128-bit keys only).
+#[cfg(feature = "nagisa-v5")]
+#[inline(always)]
+pub(crate) fn psq_hi(piece: Piece, sq: Square) -> u64 {
+    ZOBRIST_HI.psq[piece_code(piece)][sq.index() as usize]
+}
+
+/// High word of [`hand_step`] (128-bit keys only).
+#[cfg(feature = "nagisa-v5")]
+#[inline(always)]
+pub(crate) fn hand_step_hi(color: Color, kind: PieceKind) -> u64 {
+    ZOBRIST_HI.hand[color.index()][kind.index()]
+}
 
 /// Compile-time copy of the `noPawns` seed, for the `const` contexts
 /// ([`crate::position::Position::empty`]) that cannot read the `static`

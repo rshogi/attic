@@ -1,5 +1,7 @@
 # パフォーマンス
 
+> **注**: 以下の計測値と図は Attic 9.96.1 / 9.96.0 のものです。v10.0.0（10.00beta 互換の探索）の値ではなく、当時のまま残しています。9.96.1 のバイナリは [v9.96.1 のリリース](https://github.com/rshogi/attic/releases/tag/v9.96.1) にあります。
+
 - CPU は Intel Core Ultra 7 265KF の P コア1つ（論理 CPU 7）
 - スレッド数 1、置換表 16 MiB、定跡無効
 - 同一局面を各ビルドで10回計測
@@ -44,4 +46,4 @@ AMD EPYC 7742（Zen2、`target-cpu=znver2`、12 局面 × `go nodes 1000000`・1
 
 ## 互換性
 
-[21,884局面の照合結果](compatibility.md#avx2)
+[21,884局面の照合結果（9.96.1 時点）](compatibility.md#avx2)、[10.00beta 互換の照合結果](yaneuraou-10.md#照合結果)

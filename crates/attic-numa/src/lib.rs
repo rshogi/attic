@@ -1179,6 +1179,7 @@ mod tests {
         cfg.bind_current_thread_to_numa_node(5);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn execute_on_numa_node_runs_closure_bound() {
         // Built from the currently allowed CPUs so the bind inside

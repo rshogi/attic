@@ -1,0 +1,132 @@
+//! What the search carries down the tree: NAGISA v5's accumulator, derived eagerly from
+//! the parent at every move (see [`super::incremental`]).
+//!
+//! There is no deferred derive. [`MoveDelta`] carries nothing and is never "both
+//! incremental", so the search's lazy queue is never used for this shape; every child is
+//! built by [`Accumulator::derive_into_cached`] from its parent and the position after
+//! the move. A null move touches no accumulator: the sums do not depend on the side to
+//! move, which the evaluation reads from the live position.
+
+use attic_state::{Color, Move, Position};
+
+use super::NagisaNetwork;
+use super::incremental::State;
+
+/// The per-ply accumulator: both perspectives' sums with the row lists they came from.
+/// Boxed (about 7.5 KiB), so building or returning one puts little on the stack.
+#[derive(Debug, Clone)]
+pub struct Accumulator {
+    state: Box<State>,
+}
+
+impl Default for Accumulator {
+    fn default() -> Self {
+        Accumulator::new()
+    }
+}
+
+impl Accumulator {
+    /// An accumulator that stands for no position yet; evaluating through it reads the
+    /// position from scratch.
+    pub fn new() -> Self {
+        Accumulator {
+            state: Box::new(State::EMPTY),
+        }
+    }
+
+    pub(super) fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Rebuilds both perspectives from `pos`.
+    pub fn refresh(&mut self, net: &NagisaNetwork, pos: &Position) {
+        self.state.refresh(&net.model, pos);
+    }
+
+    /// The accumulator after `mv`, derived from `self` (the accumulator of `pos`).
+    /// `pos` is moved and moved back, and comes back unchanged; `self` is not touched.
+    pub fn update_after_move(&self, net: &NagisaNetwork, pos: &mut Position, mv: Move) -> Self {
+        let undo = pos.do_move(mv);
+        let mut next = Accumulator::new();
+        State::derive(&self.state, &mut next.state, &net.model, pos);
+        pos.undo_move(mv, undo);
+        next
+    }
+
+    /// Writes the accumulator of `post_pos` (the position after the move) into `dst`,
+    /// by difference from `src` (the parent's). `src` is not touched; an invalid or
+    /// empty `src` makes it a rebuild.
+    pub fn derive_into_cached(
+        src: &Accumulator,
+        dst: &mut Accumulator,
+        net: &NagisaNetwork,
+        post_pos: &Position,
+        _delta: &MoveDelta,
+        _cache: &mut FinnyCache,
+    ) {
+        State::derive(&src.state, &mut dst.state, &net.model, post_pos);
+    }
+
+    /// The lazy derive. Never reached: [`MoveDelta::is_both_incremental`] is always
+    /// `false`, so the search derives eagerly through [`Self::derive_into_cached`].
+    #[inline]
+    pub fn derive_incremental(
+        _src: &Accumulator,
+        _dst: &mut Accumulator,
+        _net: &NagisaNetwork,
+        _delta: &MoveDelta,
+    ) {
+        unreachable!("NAGISA v5 never queues a lazy accumulator delta");
+    }
+}
+
+/// Where NNUE keeps its king-bucket refresh cache; a king move here rebuilds from the
+/// bias, so there is nothing to cache.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FinnyCache;
+
+impl FinnyCache {
+    pub fn new() -> Self {
+        FinnyCache
+    }
+}
+
+/// The add/sub feature delta a move induces. The derive reads the post-move position
+/// instead, so it carries none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PerspectiveDelta;
+
+impl PerspectiveDelta {
+    pub fn removed(&self) -> &[u32] {
+        &[]
+    }
+
+    pub fn added(&self) -> &[u32] {
+        &[]
+    }
+}
+
+/// As [`PerspectiveDelta`], for both sides at once.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MoveDelta;
+
+impl MoveDelta {
+    /// Empty sentinel delta.
+    pub const EMPTY: MoveDelta = MoveDelta;
+
+    /// Always `false`: every child is derived eagerly, never queued.
+    #[inline]
+    pub fn is_both_incremental(&self) -> bool {
+        false
+    }
+
+    /// Always `None`: the derive diffs row lists built from the position.
+    pub fn half(&self, _perspective: Color) -> Option<&PerspectiveDelta> {
+        None
+    }
+
+    /// Reads neither the position nor the move.
+    pub fn from_move(_pos: &Position, _mv: Move) -> MoveDelta {
+        MoveDelta
+    }
+}

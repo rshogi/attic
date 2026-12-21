@@ -1,0 +1,14 @@
+# 20-ply cycle (black rook period 5, white rook period 2): detected only with a 20-ply window
+L lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1 | 2h3h 8b7b 3h4h 7b8b 4h5h 8b7b 5h6h 7b8b 6h2h 8b7b 2h3h 7b8b 3h4h 8b7b 4h5h 7b8b 5h6h 8b7b 6h2h 7b8b see
+# 10-ply cycle, interrupted by a null move, then a pawn push
+L lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1 | 7g7f 3c3d 2h3h 8b7b 3h4h 7b6b 4h2h 6b8b 2h3h 8b7b 3h4h 7b6b 4h2h 6b8b null 8b7b 2h3h undo undo undo 5g5f
+# captures, promotions, drops
+L lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1 | 7g7f 3c3d 8h2b+ 3a2b B*4e 2b3c see 4e3d 3c3d see
+L l7l/1r1sg2k1/2nppgsp1/p1p3p1p/1p2N4/2P1P1P2/PPSP1PB1P/3GG1SR1/LN2K3L b BNPp 1 | see 5e4c+ see
+L 4k4/3P3+PL/2N2PR2/1L2BNS2/4N4/9/9/9/4K4 b - 1 | see
+L 4k4/9/4r4/9/9/9/4K3B/9/9 b RG2gs2n3p 1 | see
+R 160 lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1
+R 160 lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1
+R 160 l7l/1r1sg2k1/2nppgsp1/p1p3p1p/1p2N4/2P1P1P2/PPSP1PB1P/3GG1SR1/LN2K3L b BNPp 1
+R 160 ln1g3nl/1r1s1kg2/p2pppspp/2p3p2/1p5P1/2P1P1P2/PPSP1P2P/2G1G2R1/LN2KBSNL w Bb 30
+R 160 4k4/3P3+PL/2N2PR2/1L2BNS2/4N4/9/9/9/4K4 b G2Sr2b2g4l2n10p 1

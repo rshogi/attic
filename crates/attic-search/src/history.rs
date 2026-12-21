@@ -48,8 +48,16 @@ pub const TT_MOVE_HISTORY_D: i32 = 8192;
 /// (`PAWN_HISTORY_BASE_SIZE`).
 pub const PAWN_HISTORY_BASE_SIZE: usize = 8192;
 
-/// Number of correction-history slots (`CORRHIST_BASE_SIZE`).
+/// Number of correction-history slots per thread. One slot holds both side-to-move
+/// rows, so this is the reference `CORRHIST_BASE_SIZE` (which counts the key's
+/// side-to-move bit) divided by two: `2 * 65536 / 2` upstream; NAGISA v5 uses 18
+/// index bits (`4 * 65536`), i.e. `2^17` slots.
+#[cfg(not(feature = "nagisa-v5"))]
 pub const CORRHIST_BASE_SIZE: usize = 65536;
+/// NAGISA v5 correction history: `CORRHIST_BASE_SIZE = 4 * UINT_16_HISTORY_SIZE`
+/// (2^18 entries including the side-to-move bit), i.e. 2^17 slots here.
+#[cfg(feature = "nagisa-v5")]
+pub const CORRHIST_BASE_SIZE: usize = 131072;
 
 /// The reference `StatsEntry::operator<<` gravity update: clamp `bonus` to
 /// `[-d, d]`, then `entry += clamped − entry·|clamped|/d` in integer
@@ -941,6 +949,18 @@ mod shared_tests {
         }
     }
 
+    /// NAGISA v5 correction history has 18 index bits: 2^17 slots x 2 side-to-move
+    /// rows per thread (`CORRHIST_BASE_SIZE = 4 * UINT_16_HISTORY_SIZE`).
+    #[cfg(feature = "nagisa-v5")]
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn nagisa_correction_has_18_index_bits() {
+        let sh = SharedHistories::new(1);
+        assert_eq!(sh.correction_slots() * Color::COUNT, 1 << 18);
+        let c = SharedHistories::new(2);
+        assert_eq!(c.correction_slots() * Color::COUNT, 2 << 18);
+    }
+
     /// The `thread_count` power-of-two assert.
     #[test]
     #[should_panic(expected = "power of two")]
@@ -1015,7 +1035,7 @@ mod shared_tests {
     #[cfg_attr(miri, ignore)]
     fn correction_mask_widens_with_thread_count() {
         let key_a = 0u64;
-        let key_b = (CORRHIST_BASE_SIZE as u64) << crate::tune::YO10 as u32; // 65536
+        let key_b = (CORRHIST_BASE_SIZE as u64) << crate::tune::YO10 as u32; // one base size of slots
 
         let one = SharedHistories::new(1);
         let b_before = one.correction_get(key_b, Color::Black, CorrChannel::Pawn);
@@ -1023,7 +1043,7 @@ mod shared_tests {
         assert_ne!(
             one.correction_get(key_b, Color::Black, CorrChannel::Pawn),
             b_before,
-            "thread_count 1: correction keys 0 and 65536 share a slot"
+            "thread_count 1: correction keys 0 and one base size apart share a slot"
         );
 
         let two = SharedHistories::new(2);
@@ -1036,7 +1056,7 @@ mod shared_tests {
         assert_eq!(
             two.correction_get(key_b, Color::Black, CorrChannel::Pawn),
             b_before,
-            "thread_count 2: correction keys 0 and 65536 are in distinct slots"
+            "thread_count 2: correction keys 0 and one base size apart are in distinct slots"
         );
     }
 

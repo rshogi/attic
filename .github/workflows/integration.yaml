@@ -5,6 +5,9 @@ on:
   push:
     branches: [main, master, develop]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -36,12 +39,17 @@ env:
 # The network shape is a build-time feature and exactly one must be selected
 # (`attic-eval` refuses to compile with none or two), so `--all-features` can
 # neither build nor test anything. Each job below runs once per shape instead.
-# `args` is what follows `cargo <verb>` to pick it; the fourteenth entry is the
-# build that must match YaneuraOu node for node (`ref_check_time` moves the
-# time checks to where the reference's are), which turns off the defaults.
-# The list is written out in each job on purpose: it is the same fourteen
-# entries three times, and kept that way rather than behind a YAML anchor so that
-# no workflow parser has to support one for CI to start at all.
+# `args` is what follows `cargo <verb>` to pick it; the `yaneuraou-parity` entry
+# is the build that must match YaneuraOu node for node (`ref_check_time` moves
+# the time checks to where the reference's are), which turns off the defaults.
+# The list is written out in each job on purpose: it is the same entries three
+# times, and kept that way rather than behind a YAML anchor so that no workflow
+# parser has to support one for CI to start at all.
+#
+# Every shape builds the YaneuraOu 10.00beta search without naming `yo10`: the
+# shape implies it, so these rows cover 10.00beta. Rijin and p2shogi are the
+# exceptions and keep their own engines' search (`yo10` cannot be combined with
+# either).
 #
 # The Manaka shapes are the eight `synn` ones, and only two of them are rows here:
 # each row builds the whole workspace and, in `test`, allocates a synthetic pair
@@ -57,7 +65,8 @@ env:
 # Nothing here has a network file: the tests that read one skip with a notice
 # when it is absent, so a green run says the code builds and its self-contained
 # tests pass, not that the shape evaluates correctly. Two groups are the
-# exception. The `synn` shapes build a network in memory and run it against a
+# exception.
+# The `synn` shapes build a network in memory and run it against a
 # forward pass written from the definition, and against its own file format
 # (`manaka/tests.rs`), though never against a trained one. The two hce shapes
 # read no file at all: `hce_golden` runs in full and holds their feature vectors
@@ -68,7 +77,7 @@ jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: cargo fmt --all --check
 
@@ -97,6 +106,8 @@ jobs:
             args: --features sfnn_halfkahm2txd_768_15_32_k3k3
           - name: p2nnue-1024-opn-kh
             args: --features p2nnue_halfkahm_1024_15_32_opn_kh
+          - name: nagisa-v5
+            args: --features nagisa-v5
           - name: nnue-kp
             args: --features nnue_kp_256x2_32_32
           - name: nnue-halfkp
@@ -116,7 +127,7 @@ jobs:
           - name: yaneuraou-parity
             args: --no-default-features --features nnue_kp_256x2_32_32,ref_check_time
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@v2
         with:
@@ -147,7 +158,7 @@ jobs:
   synn-shapes:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@v2
         with:
@@ -185,7 +196,7 @@ jobs:
           - name: synn-token-pair16-m8-f2
             shape: synn_token_128x2_32_32_pair16_m8_f2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@v2
         with:
@@ -219,6 +230,8 @@ jobs:
             args: --features sfnn_halfkahm2txd_768_15_32_k3k3
           - name: p2nnue-1024-opn-kh
             args: --features p2nnue_halfkahm_1024_15_32_opn_kh
+          - name: nagisa-v5
+            args: --features nagisa-v5
           - name: nnue-kp
             args: --features nnue_kp_256x2_32_32
           - name: nnue-halfkp
@@ -238,7 +251,7 @@ jobs:
           - name: yaneuraou-parity
             args: --no-default-features --features nnue_kp_256x2_32_32,ref_check_time
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@v2
         with:
@@ -271,6 +284,8 @@ jobs:
             args: --features sfnn_halfkahm2txd_768_15_32_k3k3
           - name: p2nnue-1024-opn-kh
             args: --features p2nnue_halfkahm_1024_15_32_opn_kh
+          - name: nagisa-v5
+            args: --features nagisa-v5
           - name: nnue-kp
             args: --features nnue_kp_256x2_32_32
           - name: nnue-halfkp
@@ -290,7 +305,7 @@ jobs:
           - name: yaneuraou-parity
             args: --no-default-features --features nnue_kp_256x2_32_32,ref_check_time
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@v2
         with:

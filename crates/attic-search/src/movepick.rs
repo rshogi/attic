@@ -63,7 +63,7 @@ use std::hint::select_unpredictable;
 use std::sync::atomic::{AtomicI16, Ordering};
 
 use attic_state::board::{PATTERN_COUNT, pat};
-use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Position, piece_value};
+use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Piece, Position, piece_value};
 
 use crate::history::{LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_TO_LEN, move16_index, piece_to_index};
 use crate::tune::T;
@@ -309,6 +309,42 @@ fn insertion_partial(a: &mut [ExtMove], limit: i32) {
     }
 }
 
+/// The captured-piece value used by `score<CAPTURES>` / `score<EVASIONS>`.
+///
+/// Standard builds use `Eval::PieceValue`. NAGISA v5 replaces it with the
+/// native search table `NagisaCapValue[captured & 15]`
+/// (`{0,90,315,405,495,855,990,683,15000,263,312,376,573,945,1395,0}`), indexed
+/// by the reference piece code: unpromoted pieces come from
+/// `attic_state::nagisa_capture_value`, promoted ones (not representable by a
+/// bare `PieceKind`) from the table's promoted half.
+#[cfg(not(feature = "nagisa-v5"))]
+#[inline(always)]
+fn victim_value(victim: Piece) -> i32 {
+    piece_value(victim)
+}
+
+/// See the non-NAGISA [`victim_value`].
+#[cfg(feature = "nagisa-v5")]
+#[inline(always)]
+pub(crate) fn victim_value(victim: Piece) -> i32 {
+    use attic_state::PieceKind::*;
+    if victim.promoted {
+        // `NagisaCapValue[9..=14]`: pro pawn/lance/knight/silver, horse, dragon.
+        match victim.kind {
+            Pawn => 263,
+            Lance => 312,
+            Knight => 376,
+            Silver => 573,
+            Bishop => 945,
+            Rook => 1395,
+            // Promoted gold/king do not exist; fall back to the unpromoted entry.
+            Gold | King => attic_state::nagisa_capture_value(victim.kind),
+        }
+    } else {
+        attic_state::nagisa_capture_value(victim.kind)
+    }
+}
+
 /// `score<CAPTURES>` for a single capture.
 ///
 /// The moving-piece index is the reference's `moved_piece(m)`, which aliases
@@ -325,7 +361,7 @@ fn score_capture(pos: &Position, m: Move, hist: &WorkerHistories, threats: Bitbo
     // In Q8, summed and then truncated once, as the reference does; in Rijin's build
     // the history is split by whether the other side attacks `to` (`ENG_YP2`).
     (256 * hist.capture.get_at(moved, to, threats.test(to), victim)
-        + T.mp_capture_pv_q8 * piece_value(victim))
+        + T.mp_capture_pv_q8 * victim_value(victim))
         / 256
 }
 
@@ -339,7 +375,7 @@ fn score_evasion(pos: &Position, m: Move, hist: &WorkerHistories, cont_plane0: u
         pos.board().get(to)
     };
     if let Some(v) = victim {
-        piece_value(v) + (1 << 28)
+        victim_value(v) + (1 << 28)
     } else {
         let us = pos.side_to_move();
         // Indexed by the after-promotion piece, as in [`score_capture`]; for a

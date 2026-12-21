@@ -4,7 +4,8 @@
 //!
 //! It also carries two evaluators that are not NNUE, selected by shape like the
 //! rest: `manaka` for the `synn_*` shapes and `hce` for the hand-crafted ones.
-//! Neither loads an `nn.bin`.
+//! Neither loads an `nn.bin`. `p2nnue` (p2shogi v9) and `nagisa` (NAGISA v5) are
+//! ports of those engines' own evaluators, each with its own file format.
 //!
 //! It may import State and Storage, never Protocol or Search.
 
@@ -14,7 +15,12 @@ mod aligned;
 // this module to hand them. Manaka's own token space is numbered in a space
 // that is not BonaPiece's either, and takes `tokens` in its place: the two
 // modules offer the search the same names.
-#[cfg(not(any(feature = "hce", feature = "sym_token", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "hce",
+    feature = "sym_token",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 mod features;
 mod scale;
 #[cfg(feature = "sym_token")]
@@ -32,17 +38,47 @@ pub mod threat;
 #[cfg(feature = "sfnn_txd")]
 pub mod threat_txd;
 
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 mod finny;
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 mod loader;
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 mod network;
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 pub mod progress;
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 mod simd;
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 mod transformer;
 
 #[cfg(feature = "sym")]
@@ -53,6 +89,9 @@ pub mod hce;
 
 #[cfg(feature = "p2nnue")]
 pub mod p2nnue;
+
+#[cfg(feature = "nagisa-v5")]
+pub mod nagisa;
 
 // Under a Manaka shape these are what the search binds to. The names are
 // NNUE's because the search is written against them and the two evaluators
@@ -73,6 +112,14 @@ pub use hce::{
     evaluate_with, load_network, load_network_with_warnings,
 };
 
+// NAGISA v5's evaluation, behind the same names again. Nothing is incremental, so the
+// accumulator and the deltas carry nothing, as for the hand-crafted shapes.
+#[cfg(feature = "nagisa-v5")]
+pub use nagisa::{
+    Accumulator, FinnyCache, MoveDelta, NagisaNetwork as NnueNetwork, PerspectiveDelta, evaluate,
+    evaluate_with, load_network, load_network_with_warnings,
+};
+
 // p2shogi v9's evaluation, behind the same names again.
 #[cfg(feature = "p2nnue")]
 pub use p2nnue::{
@@ -86,7 +133,12 @@ compile_error!(
 );
 
 pub use aligned::Aligned64;
-#[cfg(not(any(feature = "hce", feature = "sym_token", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "hce",
+    feature = "sym_token",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 pub use features::{
     FeatureIndex, MAX_ACTIVE_FEATURES, active_features, active_features_both, requires_full_refresh,
 };
@@ -106,25 +158,60 @@ pub use types::{NUM_FEATURES, NnueError};
 #[cfg(feature = "sfnn")]
 pub use features::FEATURE_DIMENSION;
 
-#[cfg(not(any(feature = "hce", feature = "sym_token", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "hce",
+    feature = "sym_token",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 pub use features::{MoveDelta, PerspectiveDelta};
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 pub use finny::FinnyCache;
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 pub use loader::{load_network, load_network_with_dims, load_network_with_warnings};
 #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
 pub use network::SCORE_LIMIT;
 #[cfg(feature = "sfnn_txd")]
 pub use network::evaluate_with_txd_rows;
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 pub use network::{evaluate, evaluate_with, layer_stack_index};
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 pub use simd::{Backend, active_backend};
 #[cfg(feature = "sym_token")]
 pub use tokens::{MoveDelta, PerspectiveDelta};
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 pub use transformer::{Accumulator, FT_OUTPUT_DIMS};
-#[cfg(not(any(feature = "sym", feature = "hce", feature = "p2nnue")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "nagisa-v5"
+)))]
 pub use types::{
     FC_0_INPUT_DIMS, FC_0_OUTPUT_DIMS, FC_0_PADDED_INPUT_DIMS, FC_1_INPUT_DIMS, FC_1_OUTPUT_DIMS,
     FC_1_PADDED_INPUT_DIMS, FC_2_INPUT_DIMS, FC_2_OUTPUT_DIMS, FC_2_PADDED_INPUT_DIMS, HIDDEN_SIZE,
