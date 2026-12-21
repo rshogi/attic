@@ -68,6 +68,12 @@ pub struct Accumulator {
     /// refresh or a derive.
     #[cfg(feature = "sfnn_threat")]
     threats: [ThreatList; Color::COUNT],
+    /// Whether [`Self::threats`] are the lists of the position the accumulator was last
+    /// built for: set by a refresh, an eager derive and [`Self::sync_threats`], cleared by
+    /// [`Self::derive_incremental`], which leaves the source's lists in place. A sync of a
+    /// current accumulator then has nothing to scan.
+    #[cfg(feature = "sfnn_threat")]
+    threats_current: bool,
 }
 
 impl Accumulator {
@@ -80,10 +86,14 @@ impl Accumulator {
             ],
             #[cfg(feature = "sfnn_threat")]
             threats: [ThreatList::EMPTY; Color::COUNT],
+            #[cfg(feature = "sfnn_threat")]
+            threats_current: false,
         }
     }
 
-    /// The threat rows `color`'s half was built from.
+    /// The threat rows `color`'s half was built from. After [`Self::derive_incremental`]
+    /// these are still the source's rows, not the position's, until
+    /// [`Self::sync_threats`] brings them up to date.
     #[cfg(feature = "sfnn_threat")]
     pub fn threat_list(&self, color: Color) -> &ThreatList {
         &self.threats[color.index()]
@@ -119,6 +129,10 @@ impl Accumulator {
                 self.threats[i] = lists[i];
                 add_threat_list(&mut self.perspectives[i], net, &lists[i]);
             }
+        }
+        #[cfg(feature = "sfnn_threat")]
+        {
+            self.threats_current = true;
         }
     }
 
@@ -195,6 +209,10 @@ impl Accumulator {
         }
 
         pos.undo_move(mv, undo);
+        #[cfg(feature = "sfnn_threat")]
+        {
+            next.threats_current = true;
+        }
         next
     }
 
@@ -218,6 +236,10 @@ impl Accumulator {
     ) {
         #[cfg(feature = "sfnn_threat")]
         let lists = build_lists(post_pos);
+        #[cfg(feature = "sfnn_threat")]
+        {
+            dst.threats_current = true;
+        }
         for color in [Color::Black, Color::White] {
             let i = color.index();
             match delta.half(color) {
@@ -287,6 +309,10 @@ impl Accumulator {
         }
         #[cfg(feature = "sfnn_threat")]
         let lists = build_lists(post_pos);
+        #[cfg(feature = "sfnn_threat")]
+        {
+            dst.threats_current = true;
+        }
         for color in [Color::Black, Color::White] {
             let i = color.index();
             match delta.half(color) {
@@ -348,17 +374,81 @@ impl Accumulator {
         }
     }
 
-    /// Placeholder for `sfnn_threat` (never called because threat accumulators
-    /// update eagerly against `post_pos`).
+    /// The threat shape's lazy derive: the HalfKA part of both halves from `delta`, and the
+    /// threat part carried over unchanged from `src`, list and all.
+    ///
+    /// `dst` is then not current for its position: its threat rows are still `src`'s. What
+    /// holds is that each half is the HalfKA sum of the position plus the rows of the list it
+    /// keeps, which is all [`Self::sync_threats`] and the derives need, since they diff
+    /// against the kept list whichever position it came from. Wrapping `i16` addition makes
+    /// the order in which rows come and go irrelevant, so the halves end up bit-identical to
+    /// the eager update once synced.
     #[cfg(feature = "sfnn_threat")]
     #[inline]
     pub fn derive_incremental(
-        _src: &Accumulator,
-        _dst: &mut Accumulator,
-        _net: &NnueNetwork,
-        _delta: &MoveDelta,
+        src: &Accumulator,
+        dst: &mut Accumulator,
+        net: &NnueNetwork,
+        delta: &MoveDelta,
     ) {
-        unreachable!("sfnn_threat updates eagerly in push_accumulator");
+        for color in [Color::Black, Color::White] {
+            let i = color.index();
+            let pd = delta
+                .half(color)
+                .expect("derive_incremental requires incremental halves");
+            transformer_kernel::derive_features(
+                &mut dst.perspectives[i],
+                &src.perspectives[i],
+                &net.ft_weights,
+                pd.added(),
+                pd.removed(),
+            );
+            dst.threats[i].copy_live_from(&src.threats[i]);
+        }
+        dst.threats_current = false;
+    }
+
+    /// Bring the threat part of both halves to the rows of `pos`: diff the kept lists
+    /// against `pos`'s and apply what changed. After it the accumulator is exactly
+    /// [`Self::refresh`] on `pos`, provided `pos` is the position the accumulator was last
+    /// built for, by a refresh, an eager derive or a [`Self::derive_incremental`] chain (or
+    /// that position with the turn passed, which has the same lists).
+    ///
+    /// Free on an accumulator whose lists are already that position's: nothing is
+    /// enumerated unless a [`Self::derive_incremental`] has left an older list in place.
+    ///
+    /// # Panics
+    /// Panics if `pos` is missing either king.
+    #[cfg(feature = "sfnn_threat")]
+    pub fn sync_threats(&mut self, net: &NnueNetwork, pos: &Position) {
+        if self.threats_current {
+            debug_assert!(
+                build_lists(pos) == self.threats,
+                "the kept lists are not pos's"
+            );
+            return;
+        }
+        self.threats_current = true;
+        let lists = build_lists(pos);
+        let mut diff = ThreatDiff::new();
+        for ((half, kept), list) in self
+            .perspectives
+            .iter_mut()
+            .zip(&mut self.threats)
+            .zip(&lists)
+        {
+            diff.between(kept, list);
+            if diff.removed().is_empty() && diff.added().is_empty() {
+                continue;
+            }
+            transformer_kernel::apply_threat_rows(
+                half,
+                &net.threat_weights,
+                diff.removed(),
+                diff.added(),
+            );
+            kept.copy_live_from(list);
+        }
     }
 
     /// Pack the accumulator into `out`, the byte input buffer for L1, as the
@@ -1335,6 +1425,101 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The lazy path the search takes for the threat shape: a chain of
+    /// [`Accumulator::derive_incremental`] steps (HalfKA only, the threat list carried over),
+    /// eager derives taken from such a stale slot, and [`Accumulator::sync_threats`] at
+    /// random plies, each synced slot held against a refresh, along random games on a
+    /// full-size network with pseudo-random weights.
+    #[cfg(feature = "sfnn_threat")]
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn lazy_threat_derives_synced_equal_a_refresh() {
+        use crate::finny::FinnyCache;
+        use crate::types::NetDims;
+
+        let header = NetHeader {
+            version: 0,
+            hash: 0,
+            arch_id: "synthetic".to_string(),
+        };
+        let mut b = NnueNetworkBuilder::with_dims(header, [0u8; 32], &NetDims::SIRIUS_THREAT1024);
+        for (i, w) in b.ft_biases_mut().iter_mut().enumerate() {
+            *w = (i as i16 % 97) - 48;
+        }
+        for (i, w) in b.ft_weights_mut().iter_mut().enumerate() {
+            *w = ((i as u32).wrapping_mul(2_654_435_761) >> 21) as i16 - 1024;
+        }
+        for (i, w) in b.threat_weights_mut().iter_mut().enumerate() {
+            *w = ((i as u32).wrapping_mul(2_246_822_519) >> 24) as u8 as i8;
+        }
+        let net = b.build();
+
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut cache = FinnyCache::new();
+        let (mut lazy, mut eager_from_stale, mut synced) = (0, 0, 0);
+        for start in [
+            STARTPOS,
+            "l3k3l/9/p3p3p/9/9/9/P3P3P/9/L3K3L b R2B3G4S4N 1",
+            "4k4/9/4r4/9/9/9/4B4/9/4K4 b RG2gs2n3p 1",
+            "l7l/1r1sg2k1/2nppgsp1/p1p3p1p/1p2N4/2P1P1P2/PPSP1PB1P/3GG1SR1/LN2K3L b BNPp 1",
+        ] {
+            for _ in 0..6 {
+                let mut pos = parse_sfen(start).unwrap();
+                let mut acc = Accumulator::new();
+                acc.refresh(&net, &pos);
+                let mut stale = false;
+                for _ in 0..80 {
+                    let mut moves = Vec::new();
+                    pos.generate_legal_all(&mut moves);
+                    if moves.is_empty() {
+                        break;
+                    }
+                    let mv = moves[(next() % moves.len() as u64) as usize];
+                    let delta = MoveDelta::from_move(&pos, mv);
+                    let _ = pos.do_move(mv);
+                    let mut child = Accumulator::new();
+                    if delta.is_both_incremental() && next() % 3 != 0 {
+                        Accumulator::derive_incremental(&acc, &mut child, &net, &delta);
+                        lazy += 1;
+                        stale = true;
+                    } else {
+                        Accumulator::derive_into_cached(
+                            &acc, &mut child, &net, &pos, &delta, &mut cache,
+                        );
+                        eager_from_stale += usize::from(stale);
+                        stale = false;
+                    }
+                    if next() % 2 == 0 {
+                        child.sync_threats(&net, &pos);
+                        stale = false;
+                        synced += 1;
+                        let mut want = Accumulator::new();
+                        want.refresh(&net, &pos);
+                        for color in [Color::Black, Color::White] {
+                            assert_eq!(child.perspective(color), want.perspective(color));
+                            assert_eq!(child.threat_list(color), want.threat_list(color));
+                        }
+                    }
+                    acc = child;
+                }
+            }
+        }
+        eprintln!(
+            "lazy {lazy}, eager from a stale slot {eager_from_stale}, synced {synced}, threat rows {}",
+            net.threat_weights.len() / HIDDEN_SIZE
+        );
+        assert!(
+            lazy > 100 && eager_from_stale > 10 && synced > 100,
+            "{lazy} {eager_from_stale} {synced}"
+        );
     }
 
     /// The threat shape's transform, laid out like the others but at the file's scale:
