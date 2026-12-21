@@ -57,11 +57,12 @@
 use std::io::Read;
 use std::path::Path;
 
+use attic_storage::Zeroable;
 use sha2::{Digest, Sha256};
 
 use super::model::{
-    ATTACK_CLASSES, AUX_ROWS, Dense, Model, NETWORKS, PIECE_DIMS, PRIMARY_ROWS, SQ_NB, WIDTH,
-    read_bounded,
+    ATTACK_CLASSES, AUX_ROWS, Dense, Model, NETWORKS, PIECE_DIMS, PRIMARY_ROWS, SQ_NB, Table,
+    WIDTH, read_bounded,
 };
 use crate::types::NnueError;
 
@@ -166,6 +167,27 @@ impl<R: Read> Le<R> {
                 .map_err(|_| invalid(format!("nn.bin ends inside {what}")))?;
             out.extend(buf.as_chunks::<N>().0.iter().map(|&c| conv(c)));
             left -= n;
+        }
+        Ok(out)
+    }
+
+    /// [`Self::array`], straight into a large-page table.
+    fn table<T: Zeroable + Copy, const N: usize>(
+        &mut self,
+        count: usize,
+        what: &str,
+        conv: fn([u8; N]) -> T,
+    ) -> Result<Table<T>, NnueError> {
+        let mut out = Table::zeroed(count);
+        let mut chunk = vec![0u8; (1 << 16) * N];
+        for part in out.chunks_mut(1 << 16) {
+            let buf = &mut chunk[..part.len() * N];
+            self.inner
+                .read_exact(buf)
+                .map_err(|_| invalid(format!("nn.bin ends inside {what}")))?;
+            for (o, &c) in part.iter_mut().zip(buf.as_chunks::<N>().0) {
+                *o = conv(c);
+            }
         }
         Ok(out)
     }
@@ -332,18 +354,19 @@ fn read_network<R: Read>(r: &mut Le<R>, arch: &str) -> Result<Model, NnueError> 
     }
     r.expect(FT_HASH, "transformer hash")?;
     let bias = r.array(WIDTH, "the transformer bias", i16::from_le_bytes)?;
-    let primary = r.array(
+    let primary = r.table(
         PRIMARY_ROWS * WIDTH,
         "the HalfKA_hm2 rows",
         i16::from_le_bytes,
     )?;
-    let auxiliary = r.array(AUX_ROWS * WIDTH, "the auxiliary rows", |[b]: [u8; 1]| {
+    let auxiliary = r.table(AUX_ROWS * WIDTH, "the auxiliary rows", |[b]: [u8; 1]| {
         b as i8
     })?;
     let networks = (0..NETWORKS)
         .map(|i| read_stack(r, i))
         .collect::<Result<_, _>>()?;
     Ok(Model {
+        id: super::model::next_model_id(),
         bias,
         primary,
         auxiliary,

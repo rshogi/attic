@@ -15,8 +15,10 @@
 //! refreshed once and every child is derived from its parent. `attic-eval`
 //! guarantees that is bit-identical to a from-scratch refresh, and a debug-only
 //! assertion in [`QSearch::static_eval`] re-checks the identity at every
-//! evaluation point. Deriving eagerly on `do_move` rather than lazily on first
-//! evaluation is behaviourally identical and skips the deferral bookkeeping.
+//! evaluation point. Whether a child is derived eagerly on `do_move` or lazily on
+//! first evaluation is behaviourally identical: most shapes queue a non-king
+//! move's delta, and threat32 defers every derive to the node's evaluation,
+//! diffing from the nearest materialized ancestor.
 //!
 //! # History tables
 //!
@@ -480,10 +482,11 @@ pub struct QSearch<'a> {
     stack: Box<[SearchStackCell; STACK_LEN]>,
 
     /// This worker's private differential-NNUE accumulator stack.
-    /// `acc_stack[acc_depth]` is always the accumulator for the position the
-    /// current node is searching: seeded once with a full refresh at the root,
-    /// then derived one child at a time from its parent on every `do_move`
-    /// (pushed) and discarded on `undo_move` (popped). A null move touches no
+    /// `acc_stack[acc_depth]` is the accumulator for the position the current
+    /// node is searching once [`Self::ensure_accumulator`] has materialized it:
+    /// seeded once with a full refresh at the root, then derived from an
+    /// ancestor for every `do_move` (pushed, possibly deferred until the node
+    /// evaluates) and discarded on `undo_move` (popped). A null move touches no
     /// pieces, so the child reuses the parent slot without a push. Each Lazy-SMP
     /// worker owns its own stack — never shared — so the six search evaluation
     /// sites read it through [`attic_eval::evaluate_with`] instead of rebuilding
@@ -499,15 +502,28 @@ pub struct QSearch<'a> {
     /// materialized. Pending incremental deltas for `(acc_computed_depth + 1)..=acc_depth`
     /// sit in [`Self::acc_deltas`] and are applied lazily only when
     /// [`Self::static_eval`] (or a king-move rebuild) needs them.
+    #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
     acc_computed_depth: usize,
     /// Pending per-ply incremental deltas for lazy accumulator evaluation.
+    #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
     acc_deltas: Box<[MoveDelta; ACC_LEN]>,
+    /// threat32's lazy materialization: `acc_nearest_valid[d]` is the deepest
+    /// depth `<= d` on the current path whose [`Self::acc_stack`] slot holds that
+    /// ply's accumulator. A push only copies its parent's entry; a pop touches
+    /// nothing (no ply writes an entry shallower than itself, so every live entry
+    /// still names a live, materialized ancestor). [`Self::static_eval`] derives
+    /// the current slot straight from that ancestor and the live position — the
+    /// derive diffs two positions, so any ancestor is as good a source as the parent —
+    /// and records the slot as its own. A node pruned before it evaluates never
+    /// derives at all.
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    acc_nearest_valid: [u16; ACC_LEN],
     /// This worker's private finny table: one cached refreshed
     /// accumulator half per (perspective, own-king square), so a `do_move` whose
     /// own king moved diffs against that cached half instead of summing all 40
     /// feature columns from the FT biases. Value-invariant — see
     /// [`Accumulator::derive_into_cached`]. Allocated once per worker (~0.5 MiB
-    /// of entries on large pages) and never touched off the `push_accumulator`
+    /// of entries on large pages) and never touched off the accumulator derive
     /// path; never shared between Lazy-SMP workers, so it needs no
     /// synchronisation.
     finny: FinnyCache,
@@ -766,8 +782,12 @@ impl<'a> QSearch<'a> {
                 .map_err(|_| ())
                 .expect("ACC_LEN slots collected"),
             acc_depth: 0,
+            #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
             acc_computed_depth: 0,
+            #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
             acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            acc_nearest_valid: [0; ACC_LEN],
             finny: FinnyCache::new(),
             verify_accumulator: false,
             histories,
@@ -1129,8 +1149,9 @@ impl<'a> QSearch<'a> {
     }
 
     /// Materialize any pending lazy accumulator deltas up to `self.acc_depth`.
+    #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
     #[inline]
-    fn ensure_accumulator(&mut self) {
+    fn ensure_accumulator(&mut self, _pos: &Position) {
         let target = self.acc_depth;
         let mut d = self.acc_computed_depth;
         if d < target {
@@ -1142,6 +1163,30 @@ impl<'a> QSearch<'a> {
                 d += 1;
             }
             self.acc_computed_depth = target;
+        }
+    }
+
+    /// Materialize the current node's accumulator, which `pos` (the live
+    /// position, or it with the turn passed) stands for: derived straight from
+    /// its nearest materialized ancestor (see [`Self::acc_nearest_valid`]),
+    /// however many plies up that is. The intermediate slots stay unmaterialized;
+    /// each is derived the same way if its own node ever evaluates.
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[inline]
+    fn ensure_accumulator(&mut self, pos: &Position) {
+        let target = self.acc_depth;
+        let src = usize::from(self.acc_nearest_valid[target]);
+        if src < target {
+            let (parent_slots, child_slots) = self.acc_stack.split_at_mut(target);
+            Accumulator::derive_into_cached(
+                &parent_slots[src],
+                &mut child_slots[0],
+                self.net,
+                pos,
+                &MoveDelta::EMPTY,
+                &mut self.finny,
+            );
+            self.acc_nearest_valid[target] = target as u16;
         }
     }
 
@@ -1169,12 +1214,12 @@ impl<'a> QSearch<'a> {
             let mut rows = attic_eval::threat_txd::ThreatRows::new();
             attic_eval::threat_txd::collect(pos, &mut rows);
             attic_eval::threat_txd::prefetch_rows(self.net, &rows);
-            self.ensure_accumulator();
+            self.ensure_accumulator(pos);
             attic_eval::evaluate_with_txd_rows(self.net, self.acc(), pos, &rows)
         };
         #[cfg(not(feature = "sfnn_txd"))]
         let value = {
-            self.ensure_accumulator();
+            self.ensure_accumulator(pos);
             evaluate_with(self.net, self.acc(), pos)
         };
         if self.verify_accumulator {
@@ -1201,9 +1246,22 @@ impl<'a> QSearch<'a> {
     #[inline]
     fn seed_accumulator(&mut self, pos: &Position) {
         let net = self.net;
-        self.acc_depth = 0;
-        self.acc_computed_depth = 0;
+        self.reset_accumulator_depth();
         self.acc_stack[0].refresh(net, pos);
+    }
+
+    /// Return to the root slot `0`, which must hold the root's accumulator.
+    #[inline]
+    fn reset_accumulator_depth(&mut self) {
+        self.acc_depth = 0;
+        #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+        {
+            self.acc_computed_depth = 0;
+        }
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        {
+            self.acc_nearest_valid[0] = 0;
+        }
     }
 
     /// Record or derive the child accumulator and advance the depth, mirroring
@@ -1211,6 +1269,8 @@ impl<'a> QSearch<'a> {
     /// moves) and the shape does not keep threat lists inside the accumulator,
     /// the delta is queued lazily and only applied if [`Self::static_eval`] is
     /// actually reached (skipping HalfKA work on TT cutoffs, checks, etc.).
+    /// threat32 defers every child the same way (see
+    /// [`Self::acc_nearest_valid`]).
     #[inline]
     fn push_accumulator(&mut self, post_pos: &Position, delta: &MoveDelta) {
         // The reference prefetches the child's TT cluster inside
@@ -1230,33 +1290,43 @@ impl<'a> QSearch<'a> {
         shared.correction_prefetch(post_pos.non_pawn_key(Color::White), us);
         shared.correction_prefetch(post_pos.non_pawn_key(Color::Black), us);
 
-        // threat32 derives every child eagerly from its parent (no lazy queue).
-        #[cfg(not(any(
-            feature = "sfnn_threat",
-            feature = "hce",
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
-        )))]
-        if delta.is_both_incremental() {
+        // threat32 derives nothing here: the child inherits its parent's nearest
+        // materialized ancestor and is derived from it only if it evaluates
+        // (`ensure_accumulator`). Its derive reads the position, not the delta.
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        {
+            let _ = delta;
             let next = self.acc_depth + 1;
-            self.acc_deltas[next] = *delta;
+            self.acc_nearest_valid[next] = self.acc_nearest_valid[self.acc_depth];
             self.acc_depth = next;
-            return;
         }
 
-        self.ensure_accumulator();
-        let net = self.net;
-        let d = self.acc_depth;
-        let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
-        Accumulator::derive_into_cached(
-            &parent_slots[d],
-            &mut child_slots[0],
-            net,
-            post_pos,
-            delta,
-            &mut self.finny,
-        );
-        self.acc_depth = d + 1;
-        self.acc_computed_depth = d + 1;
+        #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+        {
+            #[cfg(not(any(feature = "sfnn_threat", feature = "hce")))]
+            if delta.is_both_incremental() {
+                let next = self.acc_depth + 1;
+                self.acc_deltas[next] = *delta;
+                self.acc_depth = next;
+                return;
+            }
+
+            // Materializes the parent slot (`post_pos` is unused off threat32).
+            self.ensure_accumulator(post_pos);
+            let net = self.net;
+            let d = self.acc_depth;
+            let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
+            Accumulator::derive_into_cached(
+                &parent_slots[d],
+                &mut child_slots[0],
+                net,
+                post_pos,
+                delta,
+                &mut self.finny,
+            );
+            self.acc_depth = d + 1;
+            self.acc_computed_depth = d + 1;
+        }
     }
 
     /// Pop the child accumulator, mirroring an `undo_move`.
@@ -1265,6 +1335,7 @@ impl<'a> QSearch<'a> {
     #[inline]
     fn pop_accumulator(&mut self) {
         self.acc_depth -= 1;
+        #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
         if self.acc_computed_depth > self.acc_depth {
             self.acc_computed_depth = self.acc_depth;
         }
@@ -2076,8 +2147,7 @@ impl QSearch<'_> {
                     self.root_depth = root_depth;
                     self.root_delta = (beta - alpha).max(1);
                     // Slot 0 still holds the root refresh seeded above.
-                    self.acc_depth = 0;
-                    self.acc_computed_depth = 0;
+                    self.reset_accumulator_depth();
                     best_value = self.search(
                         &mut work,
                         0,
@@ -6263,3 +6333,7 @@ mod tests {
         assert_eq!(rm.pv, vec![best, candidate]);
     }
 }
+
+#[cfg(all(test, feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+#[path = "threat32_lazy_acc_tests.rs"]
+mod threat32_lazy_acc_tests;

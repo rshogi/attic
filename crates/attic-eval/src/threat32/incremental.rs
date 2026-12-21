@@ -1,33 +1,41 @@
 //! Threat32's accumulator, kept incrementally along the search path.
 //!
 //! The reference rebuilds everything at every evaluation; [`super::eval`] still does,
-//! and stays the oracle. This module reaches the same two `i16` sums by difference,
-//! the way Attic's Sirius threat shape keeps its threat rows: every state holds, per
-//! perspective, the sorted list of transformer rows (`HalfKA_hm2`) and the sorted list
-//! of auxiliary rows (one per attack between two non-king pieces) its sum was built
-//! from. A child is derived eagerly from its parent and the post-move position: both
-//! lists are rebuilt from the position, and the multiset difference of each against the
-//! parent's is subtracted from and added to a copy of the parent's sums.
+//! and stays the oracle. This module reaches the same two `i16` sums by difference.
+//! A state holds its sums and a [`Snapshot`] of the position they were built for (the
+//! piece on every square and both hands), and nothing else: no row lists. A child is
+//! derived from an ancestor (its parent, or one several plies up when the search
+//! deferred the plies between) and its own position: the two snapshots name the squares
+//! that changed, and [`super::dirty`] lists exactly the rows those squares bring in and
+//! take out, which one pass of [`super::simd::update`] applies to a copy of the
+//! ancestor's sums.
 //!
 //! The sums wrap, as the reference's do, and wrapping addition is associative and
 //! commutative, so a derived sum is bit for bit a rebuilt one whatever the order of the
-//! rows. The progress sum is `f32`, and is not: it is recomputed from the position in
-//! the reference's order (the canonical piece list, before any list is sorted) on every
-//! derive, never carried by difference.
+//! rows. The progress sum is `f32`, and is not: it is recomputed from the snapshot in
+//! the reference's order on every derive, never carried by difference.
 //!
-//! A perspective is rebuilt from the bias instead when its own king has moved (every
-//! transformer row is keyed by that square, and the auxiliary rows by its mirror side)
-//! or the parent is not a valid state (fresh, or one the reference evaluates to zero).
+//! A perspective is rebuilt instead when its own king has moved (every transformer row
+//! is keyed by that square, and the auxiliary rows by its mirror side), the parent is
+//! not a valid state (fresh, or one the reference evaluates to zero), or too much
+//! changed for the difference to be worth listing. The search passes a cache
+//! ([`super::finny`]) that turns most such rebuilds into a difference from the last sum
+//! built with the king on the same square.
 //!
-//! The attack list has no cap. A position can hold far more attacks than Sirius's 128
-//! (`k8/9/1+P+P+P+P+P+P2/.../1GGGG+R+R2/8K b 2B 1` has 170), but every non-king piece
-//! reaches at most eight occupied squares (a dragon or horse: four ray ends and four
-//! steps) and there are at most [`NON_KING`] of them, so [`MAX_ATTACKS`] = 304 holds all.
+//! A rebuild lists every row, and the auxiliary list has no cap: a position can hold far
+//! more attacks than Sirius's 128 (`k8/9/1+P+P+P+P+P+P2/.../1GGGG+R+R2/8K b 2B 1` has
+//! 170), but every non-king piece reaches at most eight occupied squares (a dragon or
+//! horse: four ray ends and four steps) and there are at most [`NON_KING`] of them, so
+//! [`MAX_ATTACKS`] = 304 holds all.
 
-use attic_state::{Color, PieceKind, Position};
+use attic_state::Position;
 
-use super::eval::{attacks_of, inv, piece_code, piece_list, primary_index, score};
-use super::model::{AUX_ROWS, Model, PIECE_DIMS, SQ_NB, WIDTH};
+use super::dirty::{Dirty, Fail, MAX_CHANGED, attacks_by_code};
+use super::eval::{primary_index, score};
+use super::finny::Finny;
+use super::model::{AUX_ROWS, Model, SQ_NB, WIDTH};
+use super::simd::{self, Delta};
+use super::snapshot::{Snapshot, board_bona, king_bona, kings_of, own_king};
 
 /// Non-king pieces the reference's piece list has room for (`PIECE_NUMBER_KING`).
 pub(super) const NON_KING: usize = 38;
@@ -35,31 +43,6 @@ pub(super) const NON_KING: usize = 38;
 pub(super) const MAX_PRIMARY: usize = NON_KING + 2;
 /// Attacks a position can have: eight occupied squares reached by each non-king piece.
 pub(super) const MAX_ATTACKS: usize = NON_KING * 8;
-
-/// A fixed-capacity list of row numbers, sorted once it is complete.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Rows<const N: usize> {
-    len: usize,
-    rows: [u32; N],
-}
-
-impl<const N: usize> Rows<N> {
-    const EMPTY: Rows<N> = Rows {
-        len: 0,
-        rows: [0; N],
-    };
-
-    #[inline]
-    pub(super) fn as_slice(&self) -> &[u32] {
-        &self.rows[..self.len]
-    }
-
-    #[inline]
-    fn push(&mut self, row: u32) {
-        self.rows[self.len] = row;
-        self.len += 1;
-    }
-}
 
 /// What a state's sums stand for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,28 +52,30 @@ pub(super) enum Status {
     /// A position the reference evaluates to zero (a king missing, more than 38
     /// non-king pieces, an auxiliary row out of range).
     Invalid,
-    /// The sums, lists and progress of the position it was built for.
+    /// The sums, snapshot and progress of the position it was built for.
     Valid,
 }
 
-/// The accumulator's contents. Boxed by [`super::Accumulator`]; about 7.5 KiB.
+/// The accumulator's contents. Boxed by [`super::Accumulator`]; about 4.2 KiB.
 #[derive(Clone, Debug)]
 pub(super) struct State {
     pub(super) status: Status,
+    /// The [`Model::id`] the sums were built from.
+    pub(super) model_id: u64,
     /// Each perspective's own king square: Black's, then White's (not inverted).
     pub(super) kings: [usize; 2],
     /// The reference's progress sum, in its order.
     pub(super) progress: f32,
     /// Black's sum, then White's.
     pub(super) accs: [[i16; WIDTH]; 2],
-    pub(super) primary: [Rows<MAX_PRIMARY>; 2],
-    pub(super) attacks: [Rows<MAX_ATTACKS>; 2],
+    /// The position the sums were built for.
+    pub(super) snapshot: Snapshot,
 }
 
 /// How a derive reached each perspective, for the tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Stats {
-    /// The perspective was rebuilt from the bias.
+    /// The perspective was rebuilt (through the cache when there is one).
     pub(super) rebuilt: [bool; 2],
     /// Transformer rows subtracted or added.
     pub(super) primary: [usize; 2],
@@ -98,107 +83,147 @@ pub(super) struct Stats {
     pub(super) attacks: [usize; 2],
 }
 
-impl State {
-    pub(super) const EMPTY: State = State {
-        status: Status::Empty,
-        kings: [0; 2],
-        progress: 0.0,
-        accs: [[0; WIDTH]; 2],
-        primary: [Rows::EMPTY, Rows::EMPTY],
-        attacks: [Rows::EMPTY, Rows::EMPTY],
-    };
+/// Every row of a position, both perspectives, in no particular order.
+pub(super) struct Rows {
+    pub(super) primary: [[u32; MAX_PRIMARY]; 2],
+    pub(super) attacks: [[u32; MAX_ATTACKS]; 2],
+    primaries: usize,
+    attack_count: usize,
+}
 
-    /// Fills the lists, kings and progress for `pos` (not the sums). `false` where
-    /// the reference evaluates to zero.
-    pub(super) fn build_lists(&mut self, model: &Model, pos: &Position) -> bool {
-        for p in 0..2 {
-            self.primary[p].len = 0;
-            self.attacks[p].len = 0;
-        }
-        let (Some(bk), Some(wk)) = (pos.king_square(Color::Black), pos.king_square(Color::White))
-        else {
-            return false;
+impl Rows {
+    /// Lists every row of the position `snapshot` with the kings on `kings`. `None` where an auxiliary row is out of range. The snapshot
+    /// must hold at most [`NON_KING`] non-king pieces.
+    pub(super) fn of(model: &Model, snapshot: &Snapshot, kings: [usize; 2]) -> Option<Rows> {
+        let mut rows = Rows {
+            primary: [[0; MAX_PRIMARY]; 2],
+            attacks: [[0; MAX_ATTACKS]; 2],
+            primaries: 0,
+            attack_count: 0,
         };
-        let (black_king, white_king) = (bk.index() as usize, wk.index() as usize);
-        let Some((black, white, non_king, count)) = piece_list(pos) else {
-            return false;
+        let own = [own_king(kings, 0), own_king(kings, 1)];
+        let mut n = 0;
+        let mut push = |rows: &mut Rows, bona: [usize; 2]| {
+            for p in 0..2 {
+                rows.primary[p][n] = primary_index(own[p], bona[p]) as u32;
+            }
+            n += 1;
         };
-        let white_inverse = inv(white_king);
-        // The progress sum in the reference's order: piece by piece, Black's term first.
-        let mut progress = 0.0f32;
-        for i in 0..count {
-            let (bp, wp) = (usize::from(black[i]), usize::from(white[i]));
-            self.primary[0].push(primary_index(black_king, bp) as u32);
-            self.primary[1].push(primary_index(white_inverse, wp) as u32);
-            if i < non_king {
-                progress += model.king_piece[black_king * PIECE_DIMS + bp];
-                progress += model.king_piece[white_inverse * PIECE_DIMS + wp];
-            }
+        for sq in snapshot.non_king.squares() {
+            let sq = usize::from(sq.index());
+            let code = snapshot.codes[sq];
+            push(
+                &mut rows,
+                [board_bona(code, sq, 0), board_bona(code, sq, 1)],
+            );
         }
-
-        let black_shift = if black_king > 44 { 16 } else { 0 };
-        let white_shift = if white_king < 36 { 16 } else { 0 };
-        let board = pos.board();
-        let occupied = board.occupied();
-        for origin in occupied.squares() {
-            let attacker = board.get(origin).expect("occupied square");
-            if attacker.kind == PieceKind::King {
-                continue;
-            }
-            let attacker_code = piece_code(attacker);
-            let class = model.attack_class[attacker_code] as usize;
-            let rel_row = (class * SQ_NB + origin.index() as usize) * SQ_NB;
-            for destination in (attacks_of(attacker, origin, occupied) & occupied).squares() {
-                let target = board.get(destination).expect("occupied square");
-                if target.kind == PieceKind::King {
-                    continue;
+        for (c, hand) in snapshot.hands.iter().enumerate() {
+            for &(kind, f, e) in &super::eval::HAND_INDEX {
+                let (fb, fw) = if c == 0 { (f, e) } else { (e, f) };
+                for i in 0..usize::from(hand.count(kind)) {
+                    push(&mut rows, [usize::from(fb) + i, usize::from(fw) + i]);
                 }
-                let relation = model.relations[rel_row + destination.index() as usize];
-                let base = (attacker_code * 32 + piece_code(target)) * 2;
+            }
+        }
+        for (c, &k) in kings.iter().enumerate() {
+            push(&mut rows, [king_bona(c, k, 0), king_bona(c, k, 1)]);
+        }
+        rows.primaries = n;
+
+        let black_shift = if kings[0] > 44 { 16 } else { 0 };
+        let white_shift = if kings[1] < 36 { 16 } else { 0 };
+        let (occupied, pieces) = (snapshot.occupied, snapshot.non_king);
+        let mut a = 0;
+        // Every king is skipped on both ends, as the reference skips each one.
+        for origin in pieces.squares() {
+            let s = usize::from(origin.index());
+            let attacker_code = usize::from(snapshot.codes[s]);
+            let class = model.attack_class[attacker_code] as usize;
+            let rel_row = (class * SQ_NB + s) * SQ_NB;
+            let reach = attacks_by_code(snapshot.codes[s], origin, occupied);
+            for destination in (reach & pieces).squares() {
+                let t = usize::from(destination.index());
+                let relation = model.relations[rel_row + t];
+                let base = (attacker_code * 32 + usize::from(snapshot.codes[t])) * 2;
                 let b =
                     i64::from(model.bases[base]) + i64::from((relation >> black_shift) & 0xffff);
                 let w = i64::from(model.bases[base + 1])
                     - i64::from((relation >> white_shift) & 0xffff);
                 let range = 0..AUX_ROWS as i64;
                 if !range.contains(&b) || !range.contains(&w) {
-                    return false;
+                    return None;
                 }
-                self.attacks[0].push(b as u32);
-                self.attacks[1].push(w as u32);
+                rows.attacks[0][a] = b as u32;
+                rows.attacks[1][a] = w as u32;
+                a += 1;
             }
         }
-
-        for p in 0..2 {
-            let n = self.primary[p].len;
-            self.primary[p].rows[..n].sort_unstable();
-            let n = self.attacks[p].len;
-            self.attacks[p].rows[..n].sort_unstable();
-        }
-        self.kings = [black_king, white_king];
-        self.progress = progress;
-        true
+        rows.attack_count = a;
+        Some(rows)
     }
 
-    /// Perspective `p`'s sum from the bias and every row of its two lists.
-    fn rebuild(&mut self, model: &Model, p: usize) {
-        let acc = &mut self.accs[p];
-        acc.copy_from_slice(&model.bias);
-        for &row in self.primary[p].as_slice() {
-            add_primary(acc, model.primary_row(row as usize));
+    /// Perspective `p`'s transformer rows.
+    #[inline]
+    pub(super) fn primary(&self, p: usize) -> &[u32] {
+        &self.primary[p][..self.primaries]
+    }
+
+    /// Perspective `p`'s auxiliary rows.
+    #[inline]
+    pub(super) fn attacks(&self, p: usize) -> &[u32] {
+        &self.attacks[p][..self.attack_count]
+    }
+
+    /// Perspective `p`'s sum from the bias.
+    pub(super) fn rebuild(&self, model: &Model, acc: &mut [i16; WIDTH], p: usize) {
+        let bias: &[i16; WIDTH] = model.bias.as_slice().try_into().expect("the bias");
+        let rows = Delta {
+            add_primary: self.primary(p),
+            add_aux: self.attacks(p),
+            ..Delta::default()
+        };
+        simd::update(acc, bias, model, &rows);
+    }
+}
+
+impl State {
+    pub(super) const EMPTY: State = State {
+        status: Status::Empty,
+        model_id: 0,
+        kings: [0; 2],
+        progress: 0.0,
+        accs: [[0; WIDTH]; 2],
+        snapshot: Snapshot::EMPTY,
+    };
+
+    /// Reads `pos` into the snapshot and kings (not the sums, nor the progress).
+    /// `false` where the reference evaluates to zero before it reads an attack: a king
+    /// missing, or more than [`NON_KING`] non-king pieces.
+    fn observe(&mut self, model: &Model, pos: &Position) -> bool {
+        let Some(kings) = kings_of(pos) else {
+            return false;
+        };
+        if self.snapshot.observe(pos) > NON_KING {
+            return false;
         }
-        for &row in self.attacks[p].as_slice() {
-            add_aux(acc, model.aux_row(row as usize));
-        }
+        self.kings = kings;
+        self.model_id = model.id;
+        true
     }
 
     /// Builds everything for `pos` from scratch.
     pub(super) fn refresh(&mut self, model: &Model, pos: &Position) {
-        if !self.build_lists(model, pos) {
-            self.status = Status::Invalid;
+        self.status = Status::Invalid;
+        if !self.observe(model, pos) {
             return;
         }
-        self.rebuild(model, 0);
-        self.rebuild(model, 1);
+        let Some(rows) = Rows::of(model, &self.snapshot, self.kings) else {
+            return;
+        };
+        self.progress = self.snapshot.progress(model, self.kings);
+        for p in 0..2 {
+            rows.rebuild(model, &mut self.accs[p], p);
+        }
         self.status = Status::Valid;
     }
 
@@ -210,45 +235,91 @@ impl State {
         model: &Model,
         post_pos: &Position,
     ) -> Stats {
+        State::derive_with(src, dst, model, post_pos, None)
+    }
+
+    /// [`Self::derive`], a perspective whose own king moved (or whose parent is not
+    /// valid) going through `cache` when there is one instead of being rebuilt from
+    /// the bias. The sums come out the same either way.
+    ///
+    /// Whether `post_pos` is valid (every auxiliary row in range) is settled first.
+    /// When `src` is valid and neither king changed the half of the board that picks
+    /// its perspective's relation bits, every attack `post_pos` shares with `src`
+    /// names the rows it named there, which were in range, so checking the attacks the
+    /// difference adds settles it. Otherwise every attack is listed and checked.
+    pub(super) fn derive_with(
+        src: &State,
+        dst: &mut State,
+        model: &Model,
+        post_pos: &Position,
+        mut cache: Option<&mut Finny>,
+    ) -> Stats {
         let mut stats = Stats::default();
-        if !dst.build_lists(model, post_pos) {
-            dst.status = Status::Invalid;
+        dst.status = Status::Invalid;
+        if !dst.observe(model, post_pos) {
             return stats;
         }
-        dst.status = Status::Valid;
-        for p in 0..2 {
-            if src.status != Status::Valid || src.kings[p] != dst.kings[p] {
-                dst.rebuild(model, p);
-                stats.rebuilt[p] = true;
+        let board = post_pos.board();
+        let usable = src.status == Status::Valid && src.model_id == model.id;
+        let mut keep = [0, 1].map(|p| usable && src.kings[p] == dst.kings[p]);
+        let mut checked = false;
+        if usable && shifts(src.kings) == shifts(dst.kings) {
+            let mut dirty = Dirty::new();
+            match dirty.between(
+                model,
+                board,
+                &src.snapshot,
+                &dst.snapshot,
+                src.kings,
+                dst.kings,
+                keep,
+                MAX_CHANGED,
+            ) {
+                Ok(()) => {
+                    // The rows are mostly far from the cache: ask for them, and sum
+                    // the progress while they come.
+                    for p in (0..2).filter(|&p| keep[p]) {
+                        simd::prefetch(model, &dirty.delta(p));
+                    }
+                    dst.progress = dst.snapshot.progress(model, dst.kings);
+                    for p in (0..2).filter(|&p| keep[p]) {
+                        simd::update(&mut dst.accs[p], &src.accs[p], model, &dirty.delta(p));
+                        (stats.primary[p], stats.attacks[p]) = dirty.counts(p);
+                    }
+                    checked = true;
+                }
+                Err(Fail::Invalid) => return stats,
+                Err(Fail::Overflow) => keep = [false; 2],
+            }
+        } else {
+            keep = [false; 2];
+        }
+
+        let mut rows = None;
+        if !checked {
+            match Rows::of(model, &dst.snapshot, dst.kings) {
+                Some(all) => rows = Some(all),
+                None => return stats,
+            }
+            dst.progress = dst.snapshot.progress(model, dst.kings);
+        }
+        for p in (0..2).filter(|&p| !keep[p]) {
+            stats.rebuilt[p] = true;
+            if let Some(cache) = cache.as_deref_mut()
+                && cache.reach(model, board, dst, p)
+            {
+                cache.store(dst, p);
                 continue;
             }
-            let acc = &mut dst.accs[p];
-            acc.copy_from_slice(&src.accs[p]);
-            stats.primary[p] = difference(
-                src.primary[p].as_slice(),
-                dst.primary[p].as_slice(),
-                |row, add| {
-                    let w = model.primary_row(row as usize);
-                    if add {
-                        add_primary(acc, w)
-                    } else {
-                        sub_primary(acc, w)
-                    }
-                },
-            );
-            stats.attacks[p] = difference(
-                src.attacks[p].as_slice(),
-                dst.attacks[p].as_slice(),
-                |row, add| {
-                    let w = model.aux_row(row as usize);
-                    if add {
-                        add_aux(acc, w)
-                    } else {
-                        sub_aux(acc, w)
-                    }
-                },
-            );
+            let all = rows.get_or_insert_with(|| {
+                Rows::of(model, &dst.snapshot, dst.kings).expect("a valid position's rows")
+            });
+            all.rebuild(model, &mut dst.accs[p], p);
+            if let Some(cache) = cache.as_deref_mut() {
+                cache.store(dst, p);
+            }
         }
+        dst.status = Status::Valid;
         stats
     }
 
@@ -257,69 +328,36 @@ impl State {
     /// move, which is read from `pos`).
     pub(super) fn evaluate(&self, model: &Model, pos: &Position) -> i32 {
         match self.status {
-            Status::Valid => score(model, &self.accs, self.progress, pos.side_to_move()).1,
+            Status::Valid if self.model_id == model.id => {
+                score(model, &self.accs, self.progress, pos.side_to_move()).1
+            }
             Status::Invalid => 0,
-            Status::Empty => super::eval::evaluate_position(model, pos),
+            Status::Valid | Status::Empty => super::eval::evaluate_position(model, pos),
         }
     }
 }
 
-/// Walks two sorted lists and reports the multiset difference: `f(row, false)` for each
-/// row of `old` not matched in `new`, `f(row, true)` for each row of `new` not matched
-/// in `old`. Returns how many rows it reported.
-pub(super) fn difference(old: &[u32], new: &[u32], mut f: impl FnMut(u32, bool)) -> usize {
-    let (mut i, mut j, mut n) = (0, 0, 0);
-    while i < old.len() && j < new.len() {
-        match old[i].cmp(&new[j]) {
-            std::cmp::Ordering::Less => {
-                f(old[i], false);
-                i += 1;
-                n += 1;
-            }
-            std::cmp::Ordering::Greater => {
-                f(new[j], true);
-                j += 1;
-                n += 1;
-            }
-            std::cmp::Ordering::Equal => {
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    for &row in &old[i..] {
-        f(row, false);
-    }
-    for &row in &new[j..] {
-        f(row, true);
-    }
-    n + (old.len() - i) + (new.len() - j)
+/// Which half of each relation the auxiliary rows read, by king squares: Black's
+/// king on files 6 to 9, White's on files 1 to 4.
+#[inline]
+fn shifts(kings: [usize; 2]) -> [bool; 2] {
+    [kings[0] > 44, kings[1] < 36]
 }
 
-#[inline(always)]
-fn add_primary(acc: &mut [i16; WIDTH], row: &[i16]) {
-    for (a, &w) in acc.iter_mut().zip(row) {
-        *a = a.wrapping_add(w);
+/// Every row of `pos`, each perspective's sorted, or `None` where the reference
+/// evaluates to zero: what the sums of a state built for `pos` are made of.
+#[cfg(test)]
+pub(super) fn sorted_rows(model: &Model, pos: &Position) -> Option<[(Vec<u32>, Vec<u32>); 2]> {
+    let kings = kings_of(pos)?;
+    let mut snapshot = Snapshot::EMPTY;
+    if snapshot.observe(pos) > NON_KING {
+        return None;
     }
-}
-
-#[inline(always)]
-fn sub_primary(acc: &mut [i16; WIDTH], row: &[i16]) {
-    for (a, &w) in acc.iter_mut().zip(row) {
-        *a = a.wrapping_sub(w);
-    }
-}
-
-#[inline(always)]
-fn add_aux(acc: &mut [i16; WIDTH], row: &[i8]) {
-    for (a, &w) in acc.iter_mut().zip(row) {
-        *a = a.wrapping_add(i16::from(w));
-    }
-}
-
-#[inline(always)]
-fn sub_aux(acc: &mut [i16; WIDTH], row: &[i8]) {
-    for (a, &w) in acc.iter_mut().zip(row) {
-        *a = a.wrapping_sub(i16::from(w));
-    }
+    let rows = Rows::of(model, &snapshot, kings)?;
+    Some([0, 1].map(|p| {
+        let (mut primary, mut attacks) = (rows.primary(p).to_vec(), rows.attacks(p).to_vec());
+        primary.sort_unstable();
+        attacks.sort_unstable();
+        (primary, attacks)
+    }))
 }

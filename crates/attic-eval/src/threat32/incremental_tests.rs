@@ -11,14 +11,20 @@
 use attic_state::{Move, Position, STARTPOS_SFEN, format_sfen, parse_sfen, parse_usi_move};
 
 use super::api::{Accumulator, FinnyCache, MoveDelta};
-use super::incremental::{MAX_ATTACKS, State, Stats, Status, difference};
+use super::incremental::{MAX_ATTACKS, State, Stats, Status, sorted_rows};
 use super::model::{
     ATTACK_CLASSES, AUX_ROWS, Dense, Model, NETWORKS, PIECE_DIMS, PRIMARY_ROWS, SQ_NB, WIDTH,
 };
 use super::{Threat32Network, evaluate, evaluate_with};
 
+#[path = "incremental_cache_tests.rs"]
+mod cache;
+#[path = "incremental_dirty_tests.rs"]
+mod dirty;
 #[path = "incremental_progress_tests.rs"]
 mod progress;
+#[path = "incremental_scalar_tests.rs"]
+mod scalar;
 
 /// 170 attacks between non-king pieces: past Sirius's cap of 128.
 const CROWDED: &str = "k8/9/1+P+P+P+P+P+P2/1+P+P+P+P+P+P2/1+P+P+P+P+P+P2/1+L+L+L+L+N+N2/\
@@ -49,9 +55,10 @@ fn synthetic() -> Threat32Network {
         w2: std::array::from_fn(|i| small(b << 48 | i as u64, 30) as i8),
     };
     let model = Model {
+        id: super::model::next_model_id(),
         bias: (0..WIDTH).map(|c| small(c as u64 + 7, 40) as i16).collect(),
-        primary: vec![0; PRIMARY_ROWS * WIDTH],
-        auxiliary: vec![0; AUX_ROWS * WIDTH],
+        primary: super::model::Table::zeroed(PRIMARY_ROWS * WIDTH),
+        auxiliary: super::model::Table::zeroed(AUX_ROWS * WIDTH),
         networks: (0..NETWORKS as u64).map(dense).collect(),
         // Irregular mantissas, so the f32 sum depends on its order.
         king_piece: (0..SQ_NB * PIECE_DIMS)
@@ -86,18 +93,17 @@ fn weight(row: u64, col: usize, span: u64) -> i64 {
 
 /// Fills every row `pos` uses (idempotent: a row's values depend only on its number).
 fn prime(net: &mut Threat32Network, pos: &Position) {
-    let mut st = Box::new(State::EMPTY);
-    if !st.build_lists(&net.model, pos) {
+    let Some(rows) = sorted_rows(&net.model, pos) else {
         return;
-    }
+    };
     let m = &mut net.model;
-    for p in 0..2 {
-        for &r in st.primary[p].as_slice() {
+    for (primary, attacks) in &rows {
+        for &r in primary {
             for c in 0..WIDTH {
                 m.primary[r as usize * WIDTH + c] = weight(u64::from(r), c, 300) as i16;
             }
         }
-        for &r in st.attacks[p].as_slice() {
+        for &r in attacks {
             for c in 0..WIDTH {
                 m.auxiliary[r as usize * WIDTH + c] = weight(u64::from(r) | 1 << 40, c, 60) as i8;
             }
@@ -116,8 +122,7 @@ fn assert_same(got: &State, want: &State, what: &str) {
         want.progress.to_bits(),
         "{what}: progress"
     );
-    assert_eq!(got.primary, want.primary, "{what}: transformer rows");
-    assert_eq!(got.attacks, want.attacks, "{what}: attack rows");
+    assert_eq!(got.snapshot, want.snapshot, "{what}: snapshot");
     for p in 0..2 {
         assert!(got.accs[p] == want.accs[p], "{what}: perspective {p}'s sum");
     }
@@ -186,25 +191,17 @@ fn the_crowded_fixture_keeps_every_attack() {
     let acc = refreshed(&net, &pos);
     let st = acc.state();
     assert_eq!(st.status, Status::Valid);
-    for p in 0..2 {
-        assert_eq!(st.attacks[p].as_slice().len(), 170, "perspective {p}");
+    for (p, (_, attacks)) in sorted_rows(&net.model, &pos).unwrap().iter().enumerate() {
+        assert_eq!(attacks.len(), 170, "perspective {p}");
     }
     const { assert!(170 > 128 && 170 <= MAX_ATTACKS) };
     assert_eq!(evaluate_with(&net, &acc, &pos), evaluate(&net, &pos));
 }
 
-#[test]
-fn the_difference_is_a_multiset_one() {
-    let (mut gone, mut came) = (Vec::new(), Vec::new());
-    let n = difference(&[1, 2, 2, 2, 5, 9], &[2, 2, 3, 5, 5, 10], |r, add| {
-        if add { came.push(r) } else { gone.push(r) }
-    });
-    assert_eq!((gone, came, n), (vec![1, 2, 9], vec![3, 5, 10], 6));
-}
-
 /// A random walk from `sfen` through the search's own entry points: every child derived
-/// eagerly from its parent, checked against a rebuild and the oracle; null moves read
-/// through the parent's accumulator; unmakes drop back to an untouched parent.
+/// from its parent (and again from an ancestor), checked against a rebuild and the
+/// oracle; null moves read through the parent's accumulator; unmakes drop back to an
+/// untouched parent.
 fn walk(net: &mut Threat32Network, sfen: &str, seed: u64, plies: usize, synthetic: bool) -> usize {
     let mut pos = parse_sfen(sfen).unwrap();
     if synthetic {
@@ -256,6 +253,20 @@ fn walk(net: &mut Threat32Network, sfen: &str, seed: u64, plies: usize, syntheti
         both += (0..2)
             .filter(|&p| !stats.rebuilt[p] && stats.primary[p] > 0 && stats.attacks[p] > 0)
             .count();
+        // The search derives across plies it skipped: from an ancestor up to eight
+        // plies up, with and without the cache.
+        let up = (r >> 40) as usize % stack.len().min(8);
+        let ancestor = &stack[stack.len() - 1 - up].0;
+        let mut jumped = Box::new(State::EMPTY);
+        State::derive(ancestor.state(), &mut jumped, &net.model, &pos);
+        assert_same(
+            &jumped,
+            child.state(),
+            &format!("{} (jump {})", format_sfen(&pos), up + 1),
+        );
+        let mut jumped = Accumulator::new();
+        Accumulator::derive_into_cached(ancestor, &mut jumped, net, &pos, &delta, &mut cache);
+        assert_same(jumped.state(), child.state(), "jump through the cache");
         stack.push((child, mv, Some(undo)));
     }
     both
