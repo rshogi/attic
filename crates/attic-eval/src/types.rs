@@ -346,7 +346,11 @@ pub const NUM_FEATURES: usize = 73_305;
     feature = "sfnn",
     not(any(feature = "sfnn_threat", feature = "sfnn_ka2"))
 ))]
-pub const LAYER_STACKS: usize = 9;
+pub const LAYER_STACKS: usize = if cfg!(all(feature = "yo10", feature = "sfnn_progress")) {
+    8
+} else {
+    9
+};
 /// Sirius's file carries eight stacks, picked by an integer game-phase sum.
 #[cfg(any(feature = "sfnn_threat", feature = "sfnn_ka2"))]
 pub const LAYER_STACKS: usize = 8;
@@ -492,13 +496,13 @@ impl NetDims {
     /// The feature set is the same `HalfKA_hm2` as [`STANDARD`](NetDims::STANDARD),
     /// so nothing in `features.rs` changes. What differs is the transformer
     /// width (1536 -> 2304) and L2's output (32 -> 64); L1 is still 15+1 wide
-    /// and there are still nine layer stacks. Progress bucketing is external to
+    /// with eight stacks in 10.00beta and nine in 9.96. Progress bucketing is external to
     /// `nn.bin` (`NNUE_SFNN_PROGRESS_EXTERNAL`), so the read sizes here are
     /// unaffected by it.
     pub const HALFKA2304: NetDims = NetDims {
         hidden_size: 2_304,
         num_features: 73_305,
-        layer_stacks: 9,
+        layer_stacks: if cfg!(feature = "yo10") { 8 } else { 9 },
         fc_0_output: 16,
         fc_0_padded_input: 2_304,
         fc_1_output: 64,
@@ -513,7 +517,7 @@ impl NetDims {
     ///
     /// [`HALFKA2304`](NetDims::HALFKA2304) with a narrower transformer, and
     /// nothing else: `hidden_size` and, with it, `fc_0_padded_input` are the only
-    /// two numbers that move, so each of the nine layer stacks is the same
+    /// two numbers that move, so each layer stack occupies
     /// 18,824 bytes as there. Which stack a position reads is not a file-format
     /// matter — it comes from `progress.bin` and the bucket rule in
     /// [`crate::progress`] — so none of that shows up here either.
@@ -524,7 +528,7 @@ impl NetDims {
     pub const HALFKA1024: NetDims = NetDims {
         hidden_size: 1_024,
         num_features: 73_305,
-        layer_stacks: 9,
+        layer_stacks: if cfg!(feature = "yo10") { 8 } else { 9 },
         fc_0_output: 16,
         fc_0_padded_input: 1_024,
         fc_1_output: 64,
@@ -1276,7 +1280,14 @@ mod tests {
             feature = "sfnn",
             not(any(feature = "sfnn_threat", feature = "sfnn_ka2"))
         ))]
-        assert_eq!(LAYER_STACKS, 9);
+        assert_eq!(
+            LAYER_STACKS,
+            if cfg!(all(feature = "yo10", feature = "sfnn_progress")) {
+                8
+            } else {
+                9
+            }
+        );
         #[cfg(any(feature = "sfnn_threat", feature = "sfnn_ka2"))]
         assert_eq!(LAYER_STACKS, 8);
         #[cfg(feature = "nnue_standard")]

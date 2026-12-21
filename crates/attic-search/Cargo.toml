@@ -15,6 +15,7 @@ attic-storage = { path = "../attic-storage" }
 # Pass-through only; see `attic-state/Cargo.toml`. The search's own repetition
 # handling is the `RepetitionState`-to-score mapping, identical either way.
 [features]
+yo10 = ["attic-state/yo10", "attic-eval/yo10"]
 default = ["quick-draw"]
 quick-draw = ["attic-state/quick-draw", "attic-eval/quick-draw"]
 # Network selection, passed through to attic-eval. Shapes that keep their

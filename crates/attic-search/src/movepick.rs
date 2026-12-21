@@ -140,6 +140,18 @@ const BRANCHLESS_SORT_MIN_LEN: usize = 16;
 /// whose length varies) mispredict about once per element on the quiet lists
 /// the main search sorts.
 fn partial_insertion_sort(a: &mut [ExtMove], limit: i32) {
+    if crate::tune::YO10 {
+        // V10 also tests the first move against the limit.
+        let mut count = 0;
+        for i in 0..a.len() {
+            if a[i].value >= limit {
+                a.swap(count, i);
+                count += 1;
+            }
+        }
+        stable_sort_desc(&mut a[..count]);
+        return;
+    }
     if a.len() < BRANCHLESS_SORT_MIN_LEN {
         insertion_partial(a, limit);
         return;
@@ -382,7 +394,7 @@ impl<'a> QuietScorer<'a> {
             low_ply: ((ply as usize) < LOW_PLY_HISTORY_SIZE)
                 .then(|| hist.low_ply.row(ply as usize)),
             ply,
-            lesser: if cfg!(feature = "rijin") {
+            lesser: if crate::tune::RIJIN_OR_V10 {
                 crate::rijin::threat_by_lesser(&crate::rijin::threats(pos))
             } else {
                 [Bitboard::EMPTY; PATTERN_COUNT]
@@ -413,7 +425,7 @@ impl<'a> QuietScorer<'a> {
         let mut value = q8 / 256;
 
         // Rijin (`ENG_YP2`): move toward or away from an attack by a lesser piece.
-        if cfg!(feature = "rijin") {
+        if crate::tune::RIJIN_OR_V10 {
             let moved = m.moved_piece_after();
             let from_threatened = !m.is_drop() && {
                 let from = m.from_sq();
@@ -489,7 +501,7 @@ fn score_quiet(
     }
     let mut value = q8 / 256;
 
-    if cfg!(feature = "rijin") {
+    if crate::tune::RIJIN_OR_V10 {
         let lesser = crate::rijin::threat_by_lesser(&crate::rijin::threats(pos));
         let from_t = !m.is_drop()
             && lesser[pattern_of(pos.board().get(m.from_sq()).unwrap())].test(m.from_sq());
@@ -750,7 +762,7 @@ impl MovePicker {
     fn score_captures_in_place(&mut self, pos: &Position, hist: &WorkerHistories) {
         let evasion = self.kind == Kind::Evasion;
         // Rijin splits the capture history by whether the target square is attacked.
-        let threats = if cfg!(feature = "rijin") && !evasion && self.end_captures > 0 {
+        let threats = if crate::tune::RIJIN_OR_V10 && !evasion && self.end_captures > 0 {
             crate::rijin::threats(pos).all
         } else {
             Bitboard::EMPTY
@@ -1162,7 +1174,7 @@ mod twin {
                 let value = if self.kind == Kind::Evasion {
                     score_evasion(pos, m, hist, self.cont_planes[0])
                 } else {
-                    let threats = if cfg!(feature = "rijin") {
+                    let threats = if crate::tune::RIJIN_OR_V10 {
                         crate::rijin::threats(pos).all
                     } else {
                         attic_state::Bitboard::EMPTY
@@ -1361,7 +1373,21 @@ mod tests {
                 _ => -3560 * (1 + rng.below(20) as i32),
             };
             let mut expected = list.clone();
-            insertion_partial(&mut expected, limit);
+            if crate::tune::YO10 {
+                let mut end = 0;
+                for i in 0..expected.len() {
+                    let item = expected[i];
+                    if item.value >= limit {
+                        expected[i] = expected[end];
+                        let at = expected[..end].partition_point(|m| m.value >= item.value);
+                        expected.copy_within(at..end, at + 1);
+                        expected[at] = item;
+                        end += 1;
+                    }
+                }
+            } else {
+                insertion_partial(&mut expected, limit);
+            }
             let mut actual = list.clone();
             partial_insertion_sort(&mut actual, limit);
             assert_eq!(
@@ -1699,7 +1725,7 @@ mod tests {
     fn split_and_check(p: &Position, hist: &WorkerHistories, emitted: &[Move]) -> bool {
         let is_cap = |m: Move| !m.is_drop() && p.board().get(m.to_sq()).is_some();
         let first_quiet = emitted.iter().position(|&m| !is_cap(m));
-        let threats = if cfg!(feature = "rijin") {
+        let threats = if crate::tune::RIJIN_OR_V10 {
             crate::rijin::threats(p).all
         } else {
             attic_state::Bitboard::EMPTY
@@ -2069,9 +2095,12 @@ mod tests {
         // legal-only buffer this would be 7f7e, 8f8e, 9f9e.
         assert_eq!(
             &emitted[..3],
-            &["7f7e".to_string(), "9f9e".to_string(), "8f8e".to_string()],
-            "the illegal quiet's promotion swaps the last two pawns; \
-             legal-only ordering (7f7e, 8f8e, 9f9e) must fail here",
+            if crate::tune::YO10 {
+                ["8f8e", "9f9e", "7f7e"]
+            } else {
+                ["7f7e", "9f9e", "8f8e"]
+            },
+            "the pinned knight displaces the first pawn in V10 and the second in V9",
         );
     }
 

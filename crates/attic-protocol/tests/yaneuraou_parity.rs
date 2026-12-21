@@ -1,8 +1,8 @@
-//! Search parity against YaneuraOu 9.96 (KP256), through the USI front end.
+//! Search parity against YaneuraOu (KP256), through the USI front end.
 //!
 //! For every position in the fixture the engine is driven the way a GUI does it
-//! (`usinewgame`, `isready`, wait for `readyok`, `position`, `go nodes 100000`,
-//! wait for `bestmove`) and its output is compared with what YaneuraOu 9.96
+//! (`usinewgame`, `isready`, wait for `readyok`, `position`, `go nodes N`,
+//! wait for `bestmove`) and its output is compared with what YaneuraOu
 //! printed for the same position and the same options:
 //!
 //! * every `info depth` line, with `time` / `nps` / `hashfull` removed — so the
@@ -35,7 +35,8 @@
 //!   `manifest.json`). When it is absent the test prints a notice and passes,
 //!   like the other real-network tests, unless `ATTIC_REQUIRE_PARITY=1`, which
 //!   turns the absence into a failure.
-//! * The fixture: `tests/fixtures/search-yaneuraou-kp256-nodes100000/` (a subset
+//! * With `yo10`, the 10.00beta fixture uses 10,000 nodes.
+//! * The default fixture: `tests/fixtures/search-yaneuraou-kp256-nodes100000/` (a subset
 //!   of the 16,384 captured positions), or the directory in
 //!   `ATTIC_YO_FIXTURE_DIR` holding a `fixture.jsonl` and a `manifest.json` —
 //!   which is how the full set is run; see that directory's `README.md`.
@@ -53,7 +54,7 @@ use std::path::{Path, PathBuf};
 use common::{StreamHarness, bestmove_lines};
 use serde::Deserialize;
 
-/// A generous bound for one `go nodes 100000` search plus the table clear.
+/// A generous bound for one `go nodes N` search plus the table clear.
 const SEARCH_TIMEOUT_MS: u64 = 120_000;
 /// How many mismatching positions to print before summarising.
 const SHOWN_MISMATCHES: usize = 5;
@@ -81,6 +82,9 @@ fn workspace_root() -> PathBuf {
 fn fixture_dir() -> PathBuf {
     match std::env::var_os("ATTIC_YO_FIXTURE_DIR") {
         Some(d) => PathBuf::from(d),
+        None if cfg!(feature = "yo10") => {
+            workspace_root().join("tests/fixtures/search-yaneuraou-10-kp256-nodes10000")
+        }
         None => workspace_root().join("tests/fixtures/search-yaneuraou-kp256-nodes100000"),
     }
 }
@@ -182,7 +186,7 @@ fn comparison_detects_a_one_node_difference() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
-fn search_matches_yaneuraou_9_96_kp256() {
+fn search_matches_yaneuraou_kp256() {
     let nn = network_path();
     if !nn.exists() {
         let msg = format!(
@@ -193,7 +197,7 @@ fn search_matches_yaneuraou_9_96_kp256() {
             std::env::var_os("ATTIC_REQUIRE_PARITY").is_none(),
             "ATTIC_REQUIRE_PARITY is set but {msg}"
         );
-        eprintln!("skipping search_matches_yaneuraou_9_96_kp256: {msg}");
+        eprintln!("skipping search_matches_yaneuraou_kp256: {msg}");
         return;
     }
 
@@ -276,7 +280,7 @@ fn search_matches_yaneuraou_9_96_kp256() {
             .collect::<Vec<_>>()
             .join("\n");
         panic!(
-            "{} of {} positions differ from YaneuraOu 9.96 (nn.bin must be the file with sha256 {}):\n{shown}",
+            "{} of {} positions differ from YaneuraOu (nn.bin must be the file with sha256 {}):\n{shown}",
             mismatches.len(),
             records.len(),
             manifest.eval_sha256
