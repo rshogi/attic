@@ -12,6 +12,7 @@ publish = false
 # `repetition < ply` root gate — rather than the incremental `do_move`
 # precompute. `--no-default-features` restores the other variant.
 [features]
+yo10 = []
 default = ["quick-draw"]
 quick-draw = []
 # p2shogi's repetition rule (`RepetitionRule::PrecomputedAcrossRoot`), which

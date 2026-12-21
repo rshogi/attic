@@ -25,6 +25,9 @@ use crate::parser::{Command, GoLimits, MATE_UNLIMITED_MS, PositionSfen, parse_li
 
 /// The `id name` value. Major.minor (`9.96`) tracks upstream YaneuraOu
 /// compatibility; the patch digit versions Attic's own releases.
+#[cfg(feature = "yo10")]
+pub const ENGINE_NAME: &str = "Attic 10.00beta";
+#[cfg(not(feature = "yo10"))]
 pub const ENGINE_NAME: &str = "Attic 9.96.1";
 pub const ENGINE_AUTHOR: &str = "Kei Ishida <ishida.kei@gmail.com>";
 
@@ -1822,8 +1825,7 @@ fn build_position_from(sfen: &PositionSfen, moves: &[String]) -> Option<Position
     Some(pos)
 }
 
-/// Emit a bare `bestmove <mv>` for the resign / declaration-win short-circuits,
-/// which produce no `info` line. Best-effort: a broken pipe must not panic the
+/// Emit a bare `bestmove <mv>`. A broken pipe must not panic the
 /// coordinator.
 fn emit_bestmove<W: Write>(writer: &Arc<Mutex<W>>, mv: &str) {
     let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -2644,8 +2646,21 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
     // helper is dispatched, as `start_searching` exits before
     // `threads.start_searching()`.
     let root_moves = generate_root_moves(&pos, generate_all_legal_moves);
+    // 10.00beta reports a zero-node PV even when the outcome is known
+    // before the first iteration. No searched root move exists in this case.
+    let emit_terminal = |mv: &str, mate: i32| {
+        if cfg!(feature = "yo10") {
+            let time = pv_config.start_time.elapsed().as_millis().max(1);
+            let hashfull = tt.hashfull(0);
+            let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = Formatter::new(&mut *guard).info(&format!(
+                "depth 0 multipv 1 score mate {mate} nodes 0 nps 0 hashfull {hashfull} time {time} pv {mv}"
+            ));
+        }
+        emit_bestmove(&writer, mv);
+    };
     if root_moves.is_empty() {
-        emit_bestmove(&writer, "resign");
+        emit_terminal("resign", -1);
         return CoordinatedOutcome {
             histories,
             nodes: 0,
@@ -2658,9 +2673,9 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
     // must be emitted verbatim so the host plays it.
     if let Some(mv) = declaration_win(&pos, &entering_king) {
         if mv == Move::win() {
-            emit_bestmove(&writer, "win");
+            emit_terminal("win", 1);
         } else {
-            emit_bestmove(&writer, &format_usi_move(mv));
+            emit_terminal(&format_usi_move(mv), 1);
         }
         return CoordinatedOutcome {
             histories,

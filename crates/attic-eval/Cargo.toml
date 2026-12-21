@@ -14,6 +14,7 @@ attic-storage = { path = "../attic-storage" }
 # re-export the switch, or `--no-default-features` on one member would be
 # silently overridden by another.
 [features]
+yo10 = []
 default = ["quick-draw"]
 quick-draw = ["attic-state/quick-draw"]
 # Exactly one network shape must be selected; there is no default. The kernels

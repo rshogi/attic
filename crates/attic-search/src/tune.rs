@@ -7,7 +7,7 @@
 //! build is the code it would be with the numbers written in place.
 //!
 //! [`YO996`] is YaneuraOu 9.96 (`yaneuraou-search.cpp`, `movepick.cpp`), the
-//! default table. [`RIJIN`] is Rijin 1.0 (BulletOu's SPSA constants over 9.96).
+//! default table. [`V10`] selects 10.00beta at 78b7d6e7. [`RIJIN`] is Rijin 1.0 (BulletOu's SPSA constants over 9.96).
 //! [`P2V9`] is p2shogi v9: the `SPSA::*` values its `spsa_params.h` and the
 //! `release_defaults` table in `p2nnue.cpp` give it, and the 9.40-shaped
 //! formulas its search was tuned in (it is a fork of YaneuraOu 9.40), where
@@ -933,7 +933,137 @@ pub(crate) const T: &Tune = &P2V9;
 #[cfg(feature = "rijin")]
 pub(crate) const T: &Tune = &RIJIN;
 #[cfg(not(any(feature = "p2nnue", feature = "rijin")))]
-pub(crate) const T: &Tune = &YO996;
+pub(crate) const T: &Tune = if YO10 { &V10 } else { &YO996 };
+
+/// Standard YaneuraOu 10.00beta at 78b7d6e7. Forks retain their own search.
+pub(crate) const YO10: bool = cfg!(feature = "yo10");
+#[cfg(all(feature = "yo10", any(feature = "rijin", feature = "p2nnue")))]
+compile_error!("yo10 cannot be combined with rijin or p2nnue");
+
+/// Search rules shared by Rijin and upstream 10.00beta.
+pub(crate) const RIJIN_OR_V10: bool = cfg!(feature = "rijin") || YO10;
+
+#[cfg(not(any(feature = "rijin", feature = "p2nnue")))]
+pub(crate) const V10: Tune = Tune {
+    reduction_noimproving: 193,
+    reduction_base: 961,
+    lmr_pv_sub: 532,
+    lmr_ttpv_add: 958,
+    tt_quiet_bonus: (142, 0, i32::MAX),
+    tt_prev_conthist_malus: -2240,
+    corr_pcv: 14120,
+    corr_micv: 9650,
+    corr_nonpawn: 12401,
+    corr_cnt24: 8335,
+    corr_cnt6: 6237,
+    corr_cnt_none: 76511,
+    corr_upd_minor: 144,
+    corr_upd_nonpawn: 179,
+    corr_upd_c2: 124,
+    corr_upd_c6: 32,
+    corr_end_nobest: 19,
+    corr_end_scale: 1057,
+    evaldiff_lo: -48896,
+    evaldiff_hi: 45312,
+    evaldiff_main: 2560,
+    evaldiff_pawn: 3584,
+    razor_depth: 339,
+    futility_v996_mult: (45, 4, 87),
+    futility_improving: 2790,
+    futility_opp_worsening: 316,
+    futility_corr_div: 187260,
+    futility_beta_weight: 702,
+    nmp_depth_mult: 14,
+    nmp_improving: 46,
+    nmp_offset: 368,
+    probcut_margin: 242,
+    probcut_improving: 66,
+    small_probcut_margin: 404,
+    capfut_lmrdepth: 238,
+    capfut_capthist: 117,
+    capsee_depth: 173,
+    capsee_hist: 33,
+    conthist_prune: -4346,
+    quietfut_base: 152,
+    quietfut_lmr: 112,
+    quietfut_alpha: 86,
+    see_quiet: -25,
+    se_beta_base: 947,
+    se_beta_ttpv: 970,
+    se_beta_div: 1024,
+    se_corr_div: 201447,
+    se_double_pv: 191,
+    se_double_nottc: 161,
+    se_double_ttmh: 383,
+    se_double_ttmh_div: 32768,
+    se_double_ply: 37,
+    se_multicut_ttmh: (-396, 102, i32::MIN),
+    se_multicut_corr_scale: 704,
+    lmr_ttpv_base: 3188,
+    lmr_ttpv_pv: 986,
+    lmr_ttpv_gt_alpha: 889,
+    lmr_ttpv_ttdepth: 834,
+    lmr_ttpv_ttdepth_cut: 933,
+    lmr_base_offset: 696,
+    lmr_movecount: 70,
+    lmr_corr_div: 25622,
+    lmr_cutnode: 4267,
+    lmr_cutnode_nottmove: 1031,
+    lmr_ttcapture: 1057,
+    lmr_cutoff_base: 257,
+    lmr_cutoff_gt2: 1061,
+    lmr_cutoff_allnode: 1154,
+    lmr_ttmove: 1909,
+    stat_capture_pv: 973,
+    stat_main: 2236,
+    stat_c0: 1160,
+    stat_c1: 1082,
+    stat_mult: 429,
+    lmr_allnode_num: 268,
+    lmr_allnode_add: 286,
+    lmr_deeper: 58,
+    post_lmr_conthist: 1305,
+    step18_nottmove: 1244,
+    step18_th1: 5114,
+    step18_th2: 5309,
+    stat_bonus: (133, -85, 1379),
+    stat_bonus_tt: 378,
+    best_quiet_scale: 903,
+    quiet_malus_init: 1168,
+    quiet_malus_decay: 922,
+    best_capture_scale: 1423,
+    prev_conthist_malus: 704,
+    capture_malus: 1380,
+    ttmh_bonus: 948,
+    ttmh_malus: -786,
+    conthist_v996: [(1, 511), (2, 345), (3, 151), (4, 257), (6, 203)],
+    quiet_lowply: 734,
+    quiet_cont: 795,
+    quiet_pawn: (-5, 1056, 423),
+    fl_base: -235,
+    fl_stat_div: 109,
+    fl_depth_max: 431,
+    fl_movecount: 200,
+    fl_movecount_th: 8,
+    fl_eval: 152,
+    fl_eval_margin: 111,
+    fl_preveval: 153,
+    fl_preveval_margin: 64,
+    fl_scaled: (148, 83, 1217),
+    fl_cont: 286,
+    fl_main: 212,
+    fl_pawn: 329,
+    fl_capture: 847,
+    qs_futility: 316,
+    asp_mss_div: 11172,
+    asp_widen_num: 49,
+    root_main_decay: 720,
+    lowply_fill: 105,
+    init_capture: -731,
+    init_pawn: -1292,
+    init_cont: -553,
+    ..YO996
+};
 
 /// Whether this build is p2shogi's.
 pub(crate) const P2: bool = cfg!(feature = "p2nnue");

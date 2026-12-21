@@ -384,10 +384,7 @@ fn entering_king_default_declares_win_without_searching() {
     let bestmoves = bestmove_lines(&out);
     assert_eq!(bestmoves.len(), 1, "expected one bestmove in:\n{out}");
     assert_eq!(bestmoves[0], "win", "default rule must declare in:\n{out}");
-    assert!(
-        !out.lines().any(|l| l.starts_with("info depth ")),
-        "declaration shortcut must not run a search in:\n{out}"
-    );
+    assert_declaration_info(&out);
 }
 
 #[test]
@@ -458,10 +455,7 @@ fn entering_king_try_rule_declares_the_king_move() {
         .next()
         .expect("bestmove token");
     assert_eq!(best, "5b5a", "TryRule must play the king move in:\n{out}");
-    assert!(
-        !out.lines().any(|l| l.starts_with("info depth ")),
-        "the try declaration must not run a search in:\n{out}"
-    );
+    assert_declaration_info(&out);
     let p = parse_sfen(TRYABLE_SFEN).expect("try-able SFEN");
     let parsed = parse_usi_move(best, &p).expect("well-formed USI move");
     assert!(
@@ -498,10 +492,7 @@ fn entering_king_rule_in_another_case_applies_the_rule() {
         .next()
         .expect("bestmove token");
     assert_eq!(best, "5b5a", "tryrule must play the king move in:\n{out}");
-    assert!(
-        !out.lines().any(|l| l.starts_with("info depth ")),
-        "the try declaration must not run a search in:\n{out}"
-    );
+    assert_declaration_info(&out);
     assert!(
         !out.contains("combo value not found"),
         "tryrule must be accepted in:\n{out}"
@@ -546,4 +537,17 @@ fn threads4_stop_then_quit_joins_all_workers_and_exits_cleanly() {
         legal_moves(&startpos).contains(&parsed),
         "{best} is not a legal startpos move"
     );
+}
+
+fn assert_declaration_info(out: &str) {
+    let mut info = out.lines().filter(|l| l.starts_with("info depth "));
+    if cfg!(feature = "yo10") {
+        assert!(
+            info.next()
+                .unwrap()
+                .starts_with("info depth 0 multipv 1 score mate 1 nodes 0 "),
+            "{out}"
+        );
+    }
+    assert_eq!(info.next(), None, "{out}");
 }

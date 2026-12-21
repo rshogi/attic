@@ -4,6 +4,7 @@ Rust 製の [YaneuraOu](https://github.com/yaneurao/YaneuraOu) 互換探索エ�
 
 - [パフォーマンス](https://github.com/rshogi/attic/blob/master/docs/performance.md)
 - [YaneuraOu との互換性](docs/compatibility.md)
+- [YaneuraOu 10.00beta 互換ビルド（yo10）](docs/yaneuraou-10.md)
 
 ## ビルドと実行
 

@@ -170,7 +170,7 @@ pub struct CapturePieceToHistory {
 }
 
 /// Slots of the `attacked` dimension: two in Rijin's build, one in every other.
-const ATTACKED_NB: usize = if cfg!(feature = "rijin") { 2 } else { 1 };
+const ATTACKED_NB: usize = if crate::tune::RIJIN_OR_V10 { 2 } else { 1 };
 
 impl Default for CapturePieceToHistory {
     fn default() -> Self {
@@ -483,6 +483,12 @@ pub struct SharedHistories {
     continuation: ContinuationHistory,
 }
 
+// 10.00beta reserves key bit zero for the side to move. History tables
+// index the remaining bits and handle colour separately.
+fn history_index(key: u64) -> usize {
+    (key >> crate::tune::YO10 as u32) as usize
+}
+
 impl SharedHistories {
     /// Build the shared tables for a node of `thread_count` workers, applying
     /// the reference `clear()` init. `thread_count` must be a non-zero power of
@@ -569,7 +575,7 @@ impl SharedHistories {
     /// Flat index of the `channel` entry for side-to-move `color` in the slot
     /// keyed by `key`: `slot = key & corr_mask`, then `[color][channel]`.
     fn corr_index(&self, key: u64, color: Color, channel: CorrChannel) -> usize {
-        let slot = (key as usize) & self.corr_mask;
+        let slot = history_index(key) & self.corr_mask;
         (slot * Color::COUNT + color.index()) * CorrChannel::COUNT + channel.index()
     }
 
@@ -616,7 +622,7 @@ impl SharedHistories {
     /// Flat index of the `[pc][to]` entry in the plane keyed by `pawn_key`:
     /// `plane = pawn_key & pawn_mask`, then `[pc][to]`.
     fn pawn_index(&self, pawn_key: u64, pc: Piece, to: Square) -> usize {
-        let plane = (pawn_key as usize) & self.pawn_mask;
+        let plane = history_index(pawn_key) & self.pawn_mask;
         (plane * PIECE_NB + piece_code(pc)) * SQ_NB + to.index() as usize
     }
 
@@ -630,7 +636,7 @@ impl SharedHistories {
     /// [`piece_to_index`] — `pawn_get` for every move of one position, with the
     /// slot selected and bounds-checked once.
     pub fn pawn_plane(&self, pawn_key: u64) -> &[AtomicI16; PIECE_TO_LEN] {
-        let base = ((pawn_key as usize) & self.pawn_mask) * PAWN_SLOT_LEN;
+        let base = (history_index(pawn_key) & self.pawn_mask) * PAWN_SLOT_LEN;
         self.pawn[base..base + PIECE_TO_LEN]
             .try_into()
             .expect("a range of PIECE_TO_LEN entries")
@@ -805,7 +811,9 @@ pub struct TtMoveHistory {
 impl TtMoveHistory {
     /// A fresh, zero entry.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            entry: if crate::tune::YO10 { -40 } else { 0 },
+        }
     }
 
     /// The current value.
@@ -949,8 +957,8 @@ mod shared_tests {
     /// Init values: pawn `-1338`, correction `-5`, continuation `-586`, across
     /// distinct slots.
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -976,7 +984,7 @@ mod shared_tests {
     #[cfg_attr(miri, ignore)]
     fn pawn_mask_widens_with_thread_count() {
         let key_a = 0u64;
-        let key_b = PAWN_HISTORY_BASE_SIZE as u64; // 8192: equal mod 8192, differ mod 16384
+        let key_b = (PAWN_HISTORY_BASE_SIZE as u64) << crate::tune::YO10 as u32; // 8192: equal mod 8192, differ mod 16384
 
         let one = SharedHistories::new(1);
         let b_before = one.pawn_get(key_b, bp(), to());
@@ -1007,7 +1015,7 @@ mod shared_tests {
     #[cfg_attr(miri, ignore)]
     fn correction_mask_widens_with_thread_count() {
         let key_a = 0u64;
-        let key_b = CORRHIST_BASE_SIZE as u64; // 65536
+        let key_b = (CORRHIST_BASE_SIZE as u64) << crate::tune::YO10 as u32; // 65536
 
         let one = SharedHistories::new(1);
         let b_before = one.correction_get(key_b, Color::Black, CorrChannel::Pawn);
