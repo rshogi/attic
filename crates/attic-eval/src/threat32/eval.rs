@@ -13,7 +13,9 @@ use attic_state::bitboard::{
 };
 use attic_state::{Bitboard, Color, Piece, PieceKind, Position, Square};
 
-use super::model::{AUX_ROWS, Dense, Model, PIECE_DIMS, SQ_NB, WIDTH};
+use super::incremental::{MAX_ATTACKS, MAX_PRIMARY};
+use super::model::{AUX_ROWS, Model, PIECE_DIMS, SQ_NB, WIDTH};
+use super::simd::{self, Delta};
 
 /// `kThresholds`: the progress bucket is how many of these the sum reaches.
 /// Spelled as the reference spells them; each rounds to the same `f32` there.
@@ -38,7 +40,7 @@ const E_KING: usize = F_KING + SQ_NB;
 
 /// `kpp_board_index` by YaneuraOu piece code: `(fb, fw)`, the plane of the piece seen
 /// from Black and from White. Promoted minors fold onto gold.
-const BOARD_INDEX: [(u16, u16); 32] = {
+pub(super) const BOARD_INDEX: [(u16, u16); 32] = {
     const P: [(u16, u16); 15] = [
         (0, 0),       // NO_PIECE
         (90, 171),    // pawn
@@ -69,7 +71,7 @@ const BOARD_INDEX: [(u16, u16); 32] = {
 /// `kpp_hand_index[BLACK]` in YaneuraOu's `PieceType` order (pawn, lance, knight,
 /// silver, bishop, rook, gold), with the kind Attic's hand counts it by. A held piece's
 /// BonaPiece is the base plus how many of it came before; White swaps the pair.
-const HAND_INDEX: [(PieceKind, u16, u16); 7] = [
+pub(super) const HAND_INDEX: [(PieceKind, u16, u16); 7] = [
     (PieceKind::Pawn, 1, 20),
     (PieceKind::Lance, 39, 44),
     (PieceKind::Knight, 49, 54),
@@ -150,35 +152,23 @@ pub(super) fn attacks_of(piece: Piece, sq: Square, occ: Bitboard) -> Bitboard {
     }
 }
 
-#[inline(always)]
-fn add_primary(acc: &mut [i16; WIDTH], row: &[i16]) {
-    for (a, &w) in acc.iter_mut().zip(row) {
-        *a = a.wrapping_add(w);
-    }
-}
-
-#[inline(always)]
-fn add_aux(acc: &mut [i16; WIDTH], row: &[i8]) {
-    for (a, &w) in acc.iter_mut().zip(row) {
-        *a = a.wrapping_add(i16::from(w));
-    }
-}
-
 /// The piece list the reference's shim rebuilds: board pieces by square, then the
 /// hands (Black, then White), then the two kings. `None` where the reference returns
 /// `VALUE_ZERO` (more than 38 non-king pieces).
+///
+/// The board is walked through its occupied set, which [`Bitboard::squares`] yields
+/// in ascending square order: the same order as a scan of every square, so the
+/// list (and the `f32` progress sum read in its order) is unchanged.
 pub(super) fn piece_list(pos: &Position) -> Option<([u16; 40], [u16; 40], usize, usize)> {
     let (mut black, mut white) = ([0u16; 40], [0u16; 40]);
     let mut n = 0;
     let board = pos.board();
-    for sq in 0..SQ_NB {
-        let square = Square::from_index(sq as u8).expect("square < 81");
-        let Some(piece) = board.get(square) else {
-            continue;
-        };
+    for square in board.occupied().squares() {
+        let piece = board.get(square).expect("occupied square");
         if piece.kind == PieceKind::King {
             continue;
         }
+        let sq = square.index() as usize;
         if n >= NON_KING_CAPACITY {
             return None;
         }
@@ -229,20 +219,12 @@ pub(super) fn evaluate_parts(model: &Model, pos: &Position) -> Option<(usize, i3
     let white_inverse = inv(white_king);
     let (black_pieces, white_pieces, non_king, count) = piece_list(pos)?;
 
-    let mut bias = [0i16; WIDTH];
-    bias.copy_from_slice(&model.bias);
-    let mut accs = [bias, bias];
+    let mut primary = [[0u32; MAX_PRIMARY]; 2];
     let mut progress = 0.0f32;
     for i in 0..count {
         let (bp, wp) = (usize::from(black_pieces[i]), usize::from(white_pieces[i]));
-        add_primary(
-            &mut accs[0],
-            model.primary_row(primary_index(black_king, bp)),
-        );
-        add_primary(
-            &mut accs[1],
-            model.primary_row(primary_index(white_inverse, wp)),
-        );
+        primary[0][i] = primary_index(black_king, bp) as u32;
+        primary[1][i] = primary_index(white_inverse, wp) as u32;
         if i < non_king {
             progress += model.king_piece[black_king * PIECE_DIMS + bp];
             progress += model.king_piece[white_inverse * PIECE_DIMS + wp];
@@ -253,6 +235,7 @@ pub(super) fn evaluate_parts(model: &Model, pos: &Position) -> Option<(usize, i3
     let white_shift = if white_king < 36 { 16 } else { 0 };
     let board = pos.board();
     let occupied = board.occupied();
+    let (mut aux, mut attacks) = ([[0u32; MAX_ATTACKS]; 2], 0);
     for origin in occupied.squares() {
         let attacker = board.get(origin).expect("occupied square");
         if attacker.kind == PieceKind::King {
@@ -276,11 +259,22 @@ pub(super) fn evaluate_parts(model: &Model, pos: &Position) -> Option<(usize, i3
             if !range.contains(&black) || !range.contains(&white) {
                 return None;
             }
-            add_aux(&mut accs[0], model.aux_row(black as usize));
-            add_aux(&mut accs[1], model.aux_row(white as usize));
+            aux[0][attacks] = black as u32;
+            aux[1][attacks] = white as u32;
+            attacks += 1;
         }
     }
 
+    let bias: &[i16; WIDTH] = model.bias.as_slice().try_into().expect("the bias");
+    let mut accs = [[0i16; WIDTH]; 2];
+    for (p, acc) in accs.iter_mut().enumerate() {
+        let rows = Delta {
+            add_primary: &primary[p][..count],
+            add_aux: &aux[p][..attacks],
+            ..Delta::default()
+        };
+        simd::update(acc, bias, model, &rows);
+    }
     Some(score(model, &accs, progress, pos.side_to_move()))
 }
 
@@ -294,60 +288,21 @@ pub(super) fn score(
     first: Color,
 ) -> (usize, i32) {
     let bucket = THRESHOLDS.iter().filter(|&&t| progress >= t).count();
-    let mut input = [0u8; WIDTH];
-    for (perspective, color) in [first, first.flip()].into_iter().enumerate() {
-        let acc = &accs[color.index()];
-        for i in 0..WIDTH / 2 {
-            let a = i32::from(acc[i]).clamp(0, 127);
-            let b = i32::from(acc[i + WIDTH / 2]).clamp(0, 127);
-            input[perspective * WIDTH / 2 + i] = ((a * b) >> 7) as u8;
-        }
-    }
-    (bucket, neural_score(&model.networks[bucket], &input))
-}
-
-/// `dense`: 32 outputs, the weights in blocks of four inputs by 32 outputs.
-fn dense(input: &[u8], biases: &[i32; 32], weights: &[i8]) -> [i32; 32] {
-    let mut out = *biases;
-    let (groups, _) = input.as_chunks::<4>();
-    let (blocks, _) = weights.as_chunks::<128>();
-    for (group, block) in groups.iter().zip(blocks) {
-        let x = group.map(i32::from);
-        for (o, w) in out.iter_mut().zip(block.as_chunks::<4>().0) {
-            let dot = x[0] * i32::from(w[0])
-                + x[1] * i32::from(w[1])
-                + x[2] * i32::from(w[2])
-                + x[3] * i32::from(w[3]);
-            *o = o.wrapping_add(dot);
-        }
-    }
-    out
+    let input = simd::transform(&accs[first.index()], &accs[first.flip().index()]);
+    (bucket, simd::propagate(&model.networks[bucket], &input))
 }
 
 /// `activate`: each output twice, squared (`x^2 >> 19`) and linear (`x / 64`), both
 /// clipped to `[0, 127]` after the input is clipped to `[-8192, 8192]`.
+#[cfg(test)]
 pub(super) fn activate(input: &[i32; 32]) -> [u8; 64] {
-    let mut out = [0u8; 64];
-    for (i, &x) in input.iter().enumerate() {
-        let c = x.clamp(-8192, 8192);
-        out[i] = ((c * c) >> 19).min(127) as u8;
-        out[32 + i] = (c / 64).clamp(0, 127) as u8;
-    }
-    out
+    simd::activate(input)
 }
 
-/// `neural_score`: the bucket's network, a shortcut from the first layer's last two
-/// outputs, divided by 28 and clipped to `±31753`.
-pub(super) fn neural_score(net: &Dense, input: &[u8; WIDTH]) -> i32 {
-    let first = dense(input, &net.b0, &net.w0);
-    let first_active = activate(&first);
-    let second = dense(&first_active, &net.b1, &net.w1);
-    let second_active = activate(&second);
-    let mut output = net.b2.wrapping_add(first[30]).wrapping_sub(first[31]);
-    for i in 0..64 {
-        output = output
-            .wrapping_add(i32::from(first_active[i]) * i32::from(net.w2[i]))
-            .wrapping_add(i32::from(second_active[i]) * i32::from(net.w2[64 + i]));
-    }
-    (output / 28).clamp(-31_753, 31_753)
+/// `neural_score`: the bucket's network on the 1,024 clipped products (each at most
+/// 127), a shortcut from the first layer's last two outputs, divided by 28 and clipped
+/// to `±31753`.
+#[cfg(test)]
+pub(super) fn neural_score(net: &super::model::Dense, input: &[u8; WIDTH]) -> i32 {
+    simd::propagate(net, &simd::Input::from_bytes(input))
 }

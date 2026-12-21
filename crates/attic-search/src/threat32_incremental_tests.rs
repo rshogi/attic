@@ -33,6 +33,8 @@ const FIXTURES: &[&str] = &[
     "4k4/3P3+PL/2N2PR2/1L2BNS2/4N4/9/9/9/4K4 b - 1",
     "ln1g1g1nl/1ks2r3/1pppp1bpp/p3spp2/9/P1P1P1P1P/1PBPSP3/2K1G2R1/LNSG3NL b Pp 1",
     "3gk4/9/4p4/9/4r4/9/4P4/9/4K1B2 w RBG2S2N2L7Pgsnlp 1",
+    // A second Black king, which the features skip as attacker and as target.
+    "4k4/9/4r4/3p5/4K4/3P5/4L4/9/4K4 b G 1",
 ];
 
 fn load() -> Option<NnueNetwork> {

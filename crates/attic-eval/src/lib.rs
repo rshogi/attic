@@ -112,8 +112,9 @@ pub use hce::{
     evaluate_with, load_network, load_network_with_warnings,
 };
 
-// Threat32's evaluation, behind the same names again. Its accumulator is derived eagerly
-// from the parent at every move (see `threat32::incremental`); the deltas carry nothing.
+// Threat32's evaluation, behind the same names again. Its accumulator is derived from an
+// ancestor's by the two positions' difference (see `threat32::incremental`); the deltas
+// carry nothing.
 #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 pub use threat32::{
     Accumulator, FinnyCache, MoveDelta, PerspectiveDelta, Threat32Network as NnueNetwork, evaluate,

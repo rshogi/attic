@@ -7,6 +7,9 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use attic_storage::{LargePageArray, Zeroable};
 
 use crate::types::NnueError;
 
@@ -73,12 +76,77 @@ impl Dense {
     }
 }
 
+/// One of the two row tables, on large pages where the platform has them: rows are
+/// read at random from hundreds of megabytes, and with small pages nearly every row
+/// would also miss the TLB.
+pub(super) struct Table<T: Zeroable>(LargePageArray<T>);
+
+impl<T: Zeroable + Copy> Table<T> {
+    /// `len` zeros.
+    pub(super) fn zeroed(len: usize) -> Table<T> {
+        Table(LargePageArray::zeroed(len))
+    }
+
+    /// `len` values of `N` bytes each, decoded from `bytes` by `conv`.
+    pub(super) fn decode<const N: usize>(bytes: &[u8], conv: fn([u8; N]) -> T) -> Table<T> {
+        let chunks = bytes.as_chunks::<N>().0;
+        let mut table = Table::zeroed(chunks.len());
+        for (out, &c) in table.iter_mut().zip(chunks) {
+            *out = conv(c);
+        }
+        table
+    }
+
+    #[inline]
+    pub(super) fn as_slice(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T: Zeroable + Copy> Clone for Table<T> {
+    fn clone(&self) -> Self {
+        Table(LargePageArray::from_slice(&self.0))
+    }
+}
+
+impl<T: Zeroable> std::ops::Deref for Table<T> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T: Zeroable> std::ops::DerefMut for Table<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.0
+    }
+}
+
+impl<T: Zeroable + Copy> FromIterator<T> for Table<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        let values: Vec<T> = iter.into_iter().collect();
+        Table(LargePageArray::from_slice(&values))
+    }
+}
+
+static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh model identity: unique for the life of the process, never 0.
+pub(super) fn next_model_id() -> u64 {
+    NEXT_MODEL_ID.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 /// The loaded model.
 #[derive(Clone)]
 pub(super) struct Model {
+    /// Unique per loaded model, never 0; unlike an address it is never reused.
+    pub(super) id: u64,
     pub(super) bias: Vec<i16>,
-    pub(super) primary: Vec<i16>,
-    pub(super) auxiliary: Vec<i8>,
+    pub(super) primary: Table<i16>,
+    pub(super) auxiliary: Table<i8>,
     pub(super) networks: Vec<Dense>,
     pub(super) king_piece: Vec<f32>,
     pub(super) bases: Vec<i32>,
@@ -179,9 +247,10 @@ impl Model {
         ] = parts;
         let attack: Vec<i32> = i32s(attack);
         let model = Model {
+            id: next_model_id(),
             bias: i16s(bias),
-            primary: i16s(primary),
-            auxiliary: aux.iter().map(|&b| b as i8).collect(),
+            primary: Table::decode(primary, i16::from_le_bytes),
+            auxiliary: Table::decode(aux, |[b]: [u8; 1]| b as i8),
             networks: nets
                 .as_chunks::<NETWORK_BYTES>()
                 .0
@@ -263,15 +332,5 @@ impl Model {
                 .find(|(n, _)| *n == name)
                 .map(|(_, b)| b.as_slice())
         })
-    }
-
-    #[inline(always)]
-    pub(super) fn primary_row(&self, index: usize) -> &[i16] {
-        &self.primary[index * WIDTH..(index + 1) * WIDTH]
-    }
-
-    #[inline(always)]
-    pub(super) fn aux_row(&self, index: usize) -> &[i8] {
-        &self.auxiliary[index * WIDTH..(index + 1) * WIDTH]
     }
 }
