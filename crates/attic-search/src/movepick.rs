@@ -66,6 +66,7 @@ use attic_state::board::PATTERN_COUNT;
 use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Piece, Position, piece_value};
 
 use crate::history::{LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_TO_LEN, move16_index, piece_to_index};
+use crate::rijin::NodeThreats;
 use crate::tune::T;
 use crate::update::WorkerHistories;
 
@@ -141,7 +142,13 @@ const BRANCHLESS_SORT_MIN_LEN: usize = 16;
 /// the main search sorts.
 fn partial_insertion_sort(a: &mut [ExtMove], limit: i32) {
     if crate::tune::YO10 {
-        // V10 also tests the first move against the limit.
+        // V10 also tests the first move against the limit. With no limit (the capture,
+        // evasion and ProbCut lists) every element swaps with itself, so the partition
+        // is skipped.
+        if limit == i32::MIN {
+            stable_sort_desc(a);
+            return;
+        }
         let mut count = 0;
         for i in 0..a.len() {
             if a[i].value >= limit {
@@ -415,15 +422,13 @@ struct QuietScorer<'a> {
 }
 
 impl<'a> QuietScorer<'a> {
-    /// `threats` is [`crate::rijin::threats`] of `pos`, read in Rijin's and the
-    /// 10.00beta builds only (every other build may pass `None`); `None` there
-    /// computes it.
+    /// `threats` is the node's, read in Rijin's and the 10.00beta builds only.
     fn new(
         pos: &Position,
         ply: i32,
         hist: &'a WorkerHistories,
         cont_planes: [usize; 6],
-        threats: Option<&crate::rijin::Threats>,
+        threats: &mut NodeThreats,
     ) -> Self {
         let cont = hist.continuation();
         QuietScorer {
@@ -440,10 +445,7 @@ impl<'a> QuietScorer<'a> {
                 .then(|| hist.low_ply.row(ply as usize)),
             ply,
             lesser: if crate::tune::RIJIN_OR_V10 {
-                match threats {
-                    Some(t) => crate::rijin::threat_by_lesser(t),
-                    None => crate::rijin::threat_by_lesser(&crate::rijin::threats(pos)),
-                }
+                threats.lesser(pos)
             } else {
                 [Bitboard::EMPTY; PATTERN_COUNT]
             },
@@ -617,11 +619,6 @@ pub struct MovePicker {
     threshold: i32,
     /// Flat plane indices of `(ss-1-i)->continuationHistory`.
     cont_planes: [usize; 6],
-    /// [`crate::rijin::threats`] of the picker's position, in Rijin's and the
-    /// 10.00beta builds: filled by the first stage to read it (the capture
-    /// scoring or the quiet scoring) and reused by the other. The position is
-    /// the same at every stage, so the value is too.
-    threats: Option<crate::rijin::Threats>,
 
     /// The reusable per-node move buffers; see [`PickerScratch`].
     scratch: PickerScratch,
@@ -772,7 +769,6 @@ impl MovePicker {
             ply,
             threshold,
             cont_planes,
-            threats: None,
             scratch,
             skip_quiets: false,
             stage: Stage::Tt,
@@ -811,13 +807,16 @@ impl MovePicker {
     }
 
     /// Score the captures / evasions region in place against the *live* `hist`.
-    fn score_captures_in_place(&mut self, pos: &Position, hist: &WorkerHistories) {
+    fn score_captures_in_place(
+        &mut self,
+        pos: &Position,
+        hist: &WorkerHistories,
+        threats: &mut NodeThreats,
+    ) {
         let evasion = self.kind == Kind::Evasion;
         // Rijin splits the capture history by whether the target square is attacked.
         let threats = if crate::tune::RIJIN_OR_V10 && !evasion && self.end_captures > 0 {
-            self.threats
-                .get_or_insert_with(|| crate::rijin::threats(pos))
-                .all
+            threats.all(pos)
         } else {
             Bitboard::EMPTY
         };
@@ -839,7 +838,12 @@ impl MovePicker {
     /// every call pays for it and spills it — including the calls that never
     /// reach the quiet stage.
     #[inline(never)]
-    fn generate_and_sort_quiets(&mut self, pos: &Position, hist: &WorkerHistories) {
+    fn generate_and_sort_quiets(
+        &mut self,
+        pos: &Position,
+        hist: &WorkerHistories,
+        threats: &mut NodeThreats,
+    ) {
         // The **raw** generated buffer is scored and sorted, with the TT move
         // and the pseudo-legal-but-illegal quiets still in it, as the reference
         // does; both are dropped at yield time instead.
@@ -858,7 +862,7 @@ impl MovePicker {
         );
         self.end_generated = self.scratch.buf.len();
 
-        self.score_quiets_in_place(pos, hist);
+        self.score_quiets_in_place(pos, hist, threats);
         partial_insertion_sort(
             &mut self.scratch.buf[self.end_captures..self.end_generated],
             QUIET_SORT_LIMIT * self.depth,
@@ -866,19 +870,15 @@ impl MovePicker {
     }
 
     /// Score the quiets region in place against the *live* `hist`.
-    fn score_quiets_in_place(&mut self, pos: &Position, hist: &WorkerHistories) {
+    fn score_quiets_in_place(
+        &mut self,
+        pos: &Position,
+        hist: &WorkerHistories,
+        threats: &mut NodeThreats,
+    ) {
         // The board is fixed for the picker's lifetime, so one snapshot serves
         // the whole quiet region.
         let check_squares = pos.check_squares();
-        let threats = if crate::tune::RIJIN_OR_V10 {
-            Some(
-                &*self
-                    .threats
-                    .get_or_insert_with(|| crate::rijin::threats(pos)),
-            )
-        } else {
-            None
-        };
         let scorer = QuietScorer::new(pos, self.ply, hist, self.cont_planes, threats);
         for e in &mut self.scratch.buf[self.end_captures..self.end_generated] {
             e.value = scorer.score(pos, e.mv, &check_squares);
@@ -887,7 +887,23 @@ impl MovePicker {
 
     /// The next move in picker order, or `None` when exhausted. `hist` is read
     /// at each stage's entry to score that stage.
+    ///
+    /// The search passes its node's threats to [`Self::next_move_with`] instead,
+    /// so that the picker and the search compute them once between them.
     pub fn next_move(&mut self, pos: &Position, hist: &WorkerHistories) -> Option<Move> {
+        self.next_move_with(pos, hist, &mut NodeThreats::new())
+    }
+
+    /// [`Self::next_move`], reading the threats of `pos` (Rijin's and the
+    /// 10.00beta builds) from `threats`, the node's: filled by whichever reads
+    /// them first, the search or a stage of this picker or of another picker
+    /// at the same node.
+    pub fn next_move_with(
+        &mut self,
+        pos: &Position,
+        hist: &WorkerHistories,
+        threats: &mut NodeThreats,
+    ) -> Option<Move> {
         loop {
             match self.stage {
                 // The `*_TT` stages.
@@ -909,7 +925,7 @@ impl MovePicker {
                 // perturbing order.
                 Stage::CaptureInit => {
                     self.generate_capture_list(pos);
-                    self.score_captures_in_place(pos, hist);
+                    self.score_captures_in_place(pos, hist, threats);
                     partial_insertion_sort(&mut self.scratch.buf[0..self.end_captures], i32::MIN);
                     self.cur = 0;
                     self.end_bad_captures = 0;
@@ -941,7 +957,7 @@ impl MovePicker {
                 // empty when nothing was generated.
                 Stage::QuietInit => {
                     if !self.skip_quiets {
-                        self.generate_and_sort_quiets(pos, hist);
+                        self.generate_and_sort_quiets(pos, hist, threats);
                     }
                     self.cur = self.end_captures;
                     self.end_cur = self.end_generated;
@@ -991,7 +1007,7 @@ impl MovePicker {
                 // The single-list `*_INIT` stages: generate, score, full sort.
                 Stage::QcaptureInit => {
                     self.generate_capture_list(pos);
-                    self.score_captures_in_place(pos, hist);
+                    self.score_captures_in_place(pos, hist, threats);
                     partial_insertion_sort(&mut self.scratch.buf[0..self.end_captures], i32::MIN);
                     self.cur = 0;
                     self.end_cur = self.end_captures;
@@ -999,7 +1015,7 @@ impl MovePicker {
                 }
                 Stage::EvasionInit => {
                     self.generate_capture_list(pos);
-                    self.score_captures_in_place(pos, hist);
+                    self.score_captures_in_place(pos, hist, threats);
                     partial_insertion_sort(&mut self.scratch.buf[0..self.end_captures], i32::MIN);
                     self.cur = 0;
                     self.end_cur = self.end_captures;
@@ -1007,7 +1023,7 @@ impl MovePicker {
                 }
                 Stage::ProbcutInit => {
                     self.generate_capture_list(pos);
-                    self.score_captures_in_place(pos, hist);
+                    self.score_captures_in_place(pos, hist, threats);
                     partial_insertion_sort(&mut self.scratch.buf[0..self.end_captures], i32::MIN);
                     self.cur = 0;
                     self.end_cur = self.end_captures;
@@ -1513,7 +1529,8 @@ mod tests {
                 }
                 let check_squares = p.check_squares();
                 for ply in [0, 1, 2, 3, 4, 5, 7, 40] {
-                    let scorer = QuietScorer::new(&p, ply, &h, cont_planes, None);
+                    let scorer =
+                        QuietScorer::new(&p, ply, &h, cont_planes, &mut NodeThreats::new());
                     for e in &quiets {
                         assert_eq!(
                             scorer.score(&p, e.mv, &check_squares),

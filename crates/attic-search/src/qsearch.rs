@@ -51,6 +51,7 @@ use attic_storage::{Bound, TranspositionTable, TtSlot, Value};
 
 use crate::history::{ContinuationCorrectionHistory, ContinuationHistory, CorrChannel};
 use crate::movepick::MovePicker;
+use crate::rijin::NodeThreats;
 use crate::root::{
     EnteringKingConfig, RootKind, RootMove, RootOutcome, declaration_win, generate_root_moves,
 };
@@ -1747,11 +1748,11 @@ impl<'a> QSearch<'a> {
             MovePicker::new_qsearch(pos, tt_move, cont_planes, self.generate_all_legal_moves);
 
         let mut best_move = Move::none();
-        // The node's attack set (`threats_by(ALL_PIECES)`), filled the first time threat32's
-        // capture SEE asks for it.
-        let mut threats_cache: Option<attic_state::Bitboard> = None;
+        // The node's threats, shared with the picker's capture scoring: filled the first
+        // time either asks for them (threat32's capture SEE reads the attack set).
+        let mut threats = NodeThreats::new();
 
-        while let Some(mv) = mp.next_move(pos, &self.histories) {
+        while let Some(mv) = mp.next_move_with(pos, &self.histories, &mut threats) {
             // The MovePicker yields only legal moves, so the reference's
             // `if (!pos.legal(move)) continue;` is already applied.
 
@@ -1793,7 +1794,7 @@ impl<'a> QSearch<'a> {
                 // Skip captures with bad SEE. threat32 moves the threshold with the capture
                 // history, split by whether the other side attacks `to`.
                 let see_threshold = if threat32::ENABLED {
-                    let attacked = node_threats(&mut threats_cache, pos).test(mv.to_sq());
+                    let attacked = threats.all(pos).test(mv.to_sq());
                     let capt_hist = match pos.board().get(mv.to_sq()) {
                         Some(v) => self.histories.capture.get_at(
                             mv.moved_piece_after(),
@@ -2876,17 +2877,6 @@ impl QSearch<'_> {
 /// the null-move sentinel plane, index `0` in this port's flat layout.
 const NULL_MOVE_CONT_PLANE: usize = 0;
 
-/// Every square the side not to move attacks, the side to move's king seen through
-/// (`pos.threats_by(ALL_PIECES)`, Rijin's `ENG_YP2`), computed once per node as the
-/// reference's lazily filled `st->threats` is.
-#[inline]
-fn node_threats(
-    cache: &mut Option<attic_state::Bitboard>,
-    pos: &Position,
-) -> attic_state::Bitboard {
-    *cache.get_or_insert_with(|| crate::rijin::threats(pos).all)
-}
-
 impl QSearch<'_> {
     /// True iff `m` is a capture in `pos`: a non-drop landing on an occupied
     /// square.
@@ -3319,8 +3309,9 @@ impl QSearch<'_> {
         let mut unadjusted_static_eval = VALUE_NONE;
         // p2shogi probes only PV nodes, at depth 6 or more, from game ply 30.
         let mate1_gate = !T.mate1_pv_only || (pv_node && depth >= 6 && pos.ply() >= 30);
-        // The node's attack set, filled the first time Rijin's search asks for it.
-        let mut threats_cache: Option<attic_state::Bitboard> = None;
+        // The node's threats (`st->threats`), filled the first time Rijin's search or one of
+        // the node's move pickers asks for them, and shared between them.
+        let mut threats = NodeThreats::new();
         // Rijin (`ENG_YP4`) checks the declaration first, and stores a point-law win as the
         // `MOVE_WIN` marker (a try-rule move is not stored).
         if crate::tune::RIJIN_OR_V10
@@ -3770,7 +3761,7 @@ impl QSearch<'_> {
                     prob_cut_beta - static_eval,
                     self.generate_all_legal_moves,
                 );
-                while let Some(mv) = mp.next_move(pos, &self.histories) {
+                while let Some(mv) = mp.next_move_with(pos, &self.histories, &mut threats) {
                     if mv == excluded_move || !pos.is_legal(mv) {
                         continue;
                     }
@@ -3778,8 +3769,7 @@ impl QSearch<'_> {
                     self.nodes += 1;
                     if crate::tune::RIJIN_OR_V10 {
                         // ProbCut moves are all captures.
-                        self.stack[s].capture_to_attacked =
-                            node_threats(&mut threats_cache, pos).test(mv.to_sq());
+                        self.stack[s].capture_to_attacked = threats.all(pos).test(mv.to_sq());
                     }
                     let undo = pos.do_move(mv);
                     let moved = mv.moved_piece_after();
@@ -3865,7 +3855,7 @@ impl QSearch<'_> {
         // -----------------------------------------------------------------
         // Step 13. Loop through the moves.
         // -----------------------------------------------------------------
-        while let Some(mv) = mp.next_move(pos, &self.histories) {
+        while let Some(mv) = mp.next_move_with(pos, &self.histories, &mut threats) {
             if mv == excluded_move {
                 continue;
             }
@@ -3916,8 +3906,7 @@ impl QSearch<'_> {
                 if capture || gives_check {
                     let victim = pos.board().get(mv.to_sq());
                     // Rijin splits the capture history by whether `to` is attacked.
-                    let attacked = crate::tune::RIJIN_OR_V10
-                        && node_threats(&mut threats_cache, pos).test(mv.to_sq());
+                    let attacked = crate::tune::RIJIN_OR_V10 && threats.all(pos).test(mv.to_sq());
                     let capt_hist = match victim {
                         Some(v) => {
                             self.histories
@@ -4108,8 +4097,7 @@ impl QSearch<'_> {
             };
             if crate::tune::RIJIN_OR_V10 {
                 // `ss->captureToAttacked` (`ENG_YP2`): taken before the move is made.
-                self.stack[s].capture_to_attacked =
-                    capture && node_threats(&mut threats_cache, pos).test(mv.to_sq());
+                self.stack[s].capture_to_attacked = capture && threats.all(pos).test(mv.to_sq());
             }
             let undo = pos.do_move_with_check(mv, gives_check);
             self.prefetch_cont_corr(s, moved_piece, mv.to_sq());
@@ -4414,7 +4402,7 @@ impl QSearch<'_> {
                 depth
             };
             let threats = if crate::tune::RIJIN_OR_V10 {
-                node_threats(&mut threats_cache, pos)
+                threats.all(pos)
             } else {
                 attic_state::Bitboard::EMPTY
             };

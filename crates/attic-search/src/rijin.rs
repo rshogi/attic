@@ -151,6 +151,63 @@ pub fn threats(pos: &Position) -> Threats {
     Threats { by, all }
 }
 
+/// [`threats`] of one search node, computed the first time the node reads it and kept for
+/// the rest of the node.
+///
+/// The search and the move pickers it builds at a node (ProbCut's and the main or
+/// quiescence one) all read the same position, the board being restored around every move
+/// they try, so one value serves them all (the reference's lazily filled `st->threats`).
+/// Only Rijin's and the 10.00beta searches read it; every other build carries nothing.
+#[derive(Default)]
+pub struct NodeThreats {
+    #[cfg(any(feature = "rijin", feature = "yo10"))]
+    cached: Option<Threats>,
+}
+
+impl NodeThreats {
+    /// Nothing computed yet.
+    #[inline(always)]
+    pub const fn new() -> Self {
+        NodeThreats {
+            #[cfg(any(feature = "rijin", feature = "yo10"))]
+            cached: None,
+        }
+    }
+
+    /// [`threats`] of `pos`, which must be the position of every earlier call.
+    #[cfg(any(feature = "rijin", feature = "yo10"))]
+    #[inline(always)]
+    fn get(&mut self, pos: &Position) -> &Threats {
+        self.cached.get_or_insert_with(|| threats(pos))
+    }
+
+    /// Every square the side not to move attacks ([`Threats::all`]).
+    #[inline(always)]
+    pub fn all(&mut self, pos: &Position) -> Bitboard {
+        #[cfg(any(feature = "rijin", feature = "yo10"))]
+        {
+            self.get(pos).all
+        }
+        #[cfg(not(any(feature = "rijin", feature = "yo10")))]
+        {
+            threats(pos).all
+        }
+    }
+
+    /// [`threat_by_lesser`] of the node's threats.
+    #[inline(always)]
+    pub fn lesser(&mut self, pos: &Position) -> [Bitboard; PATTERN_COUNT] {
+        #[cfg(any(feature = "rijin", feature = "yo10"))]
+        {
+            threat_by_lesser(self.get(pos))
+        }
+        #[cfg(not(any(feature = "rijin", feature = "yo10")))]
+        {
+            threat_by_lesser(&threats(pos))
+        }
+    }
+}
+
 /// The side not to move's attacks of the pieces worth less than each pattern, indexed by
 /// [`pat`] (`threatByLesser`). The order by value is pawn, lance, knight, silver, gold,
 /// bishop, horse, rook, dragon, no two equal; a king has none.
