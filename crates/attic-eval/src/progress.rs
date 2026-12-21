@@ -36,9 +36,12 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use attic_state::{Color, PieceKind, Position, Square};
+use attic_state::board::pat;
+use attic_state::{Color, Piece, PieceKind, Position, Square};
 
-use crate::features::{FE_END, HAND_KINDS, board_plane, from_persp, hand_plane};
+#[cfg(test)]
+use crate::features::board_plane;
+use crate::features::{FE_END, HAND_KINDS, board_plane_const, from_persp, hand_plane};
 
 /// Squares on the board — the first axis of the coefficient table.
 const SQ_NB: usize = Square::COUNT;
@@ -69,6 +72,23 @@ const PROGRESS_ONLY_BUCKETS: usize = PROGRESS_BUCKETS - 1;
 pub struct ProgressParameters {
     weights_q16: Box<[i32]>,
 }
+
+/// `board_plane` of every [`Piece::code`] in Black's frame (`[0]`, friend = Black) and in
+/// White's (`[1]`); a king's entry is never read, the kings being masked off the board first.
+const PIECE_PLANES: [[u16; Piece::CODES]; 2] = {
+    let mut t = [[0u16; Piece::CODES]; 2];
+    let mut code = 0;
+    while code < Piece::CODES {
+        let piece = Piece::from_code(code);
+        if !matches!(piece.kind, PieceKind::King) {
+            let black = matches!(piece.color, Color::Black);
+            t[0][code] = board_plane_const(piece.kind, piece.promoted, black) as u16;
+            t[1][code] = board_plane_const(piece.kind, piece.promoted, !black) as u16;
+        }
+        code += 1;
+    }
+    t
+};
 
 impl ProgressParameters {
     /// Number of coefficients in a `progress.bin`.
@@ -107,7 +127,7 @@ impl ProgressParameters {
         })
     }
 
-    #[inline]
+    #[cfg(test)]
     fn weight(&self, sq: usize, bona: usize) -> i64 {
         debug_assert!(sq < SQ_NB && bona < FE_END);
         self.weights_q16[sq * FE_END + bona] as i64
@@ -143,33 +163,38 @@ impl ProgressParameters {
     #[inline]
     fn sum_q16(&self, pos: &Position, sq_bk: usize, sq_wk: usize) -> i64 {
         let board = pos.board();
+        // The two rows every lookup lands in: Black's king square in Black's frame, White's in
+        // White's. Sliced once so that each lookup below is one bounds-checked load.
+        let row_b = &self.weights_q16[sq_bk * FE_END..][..FE_END];
+        let row_w = &self.weights_q16[sq_wk * FE_END..][..FE_END];
+        let kings = board.pieces_pattern(Color::Black, pat::KING)
+            | board.pieces_pattern(Color::White, pat::KING);
+        let pieces = board.occupied().and_not(kings);
+        let mut slots = pieces.popcount() as usize;
         let mut sum_q16: i64 = 0;
-        let mut slots = 0usize;
 
-        for sq in board.occupied() {
+        for sq in pieces.squares() {
             let Some(piece) = board.get(sq) else {
                 continue;
             };
-            if piece.kind == PieceKind::King {
-                continue;
-            }
-            let black_code = board_plane(piece.kind, piece.promoted, piece.color == Color::Black)
-                + from_persp(sq, Color::Black).index() as usize;
-            let white_code = board_plane(piece.kind, piece.promoted, piece.color == Color::White)
-                + from_persp(sq, Color::White).index() as usize;
-            sum_q16 += self.weight(sq_bk, black_code) + self.weight(sq_wk, white_code);
-            slots += 1;
+            let code = piece.code();
+            let s = sq.index() as usize;
+            // `from_persp(sq, Black)` is `sq`, `from_persp(sq, White)` is `80 - sq`.
+            sum_q16 += row_b[PIECE_PLANES[0][code] as usize + s] as i64
+                + row_w[PIECE_PLANES[1][code] as usize + (SQ_NB - 1 - s)] as i64;
         }
 
         for hand_color in [Color::Black, Color::White] {
             let hand = pos.hand(hand_color);
             for kind in HAND_KINDS {
                 let held = hand.count(kind) as usize;
+                if held == 0 {
+                    continue;
+                }
                 let black_base = hand_plane(kind, hand_color == Color::Black);
                 let white_base = hand_plane(kind, hand_color == Color::White);
                 for i in 1..=held {
-                    sum_q16 +=
-                        self.weight(sq_bk, black_base + i) + self.weight(sq_wk, white_base + i);
+                    sum_q16 += row_b[black_base + i] as i64 + row_w[white_base + i] as i64;
                 }
                 slots += held;
             }
@@ -177,8 +202,18 @@ impl ProgressParameters {
 
         debug_assert!(slots <= PROGRESS_PIECE_SLOTS);
         let empty = (PROGRESS_PIECE_SLOTS - slots) as i64;
-        sum_q16
-            + empty * (self.weight(sq_bk, BONA_PIECE_ZERO) + self.weight(sq_wk, BONA_PIECE_ZERO))
+        sum_q16 + empty * (row_b[BONA_PIECE_ZERO] as i64 + row_w[BONA_PIECE_ZERO] as i64)
+    }
+
+    /// The progress bucket `0..8` of `pos` straight from its sum: progress `p` lands in bucket
+    /// `p * 8 / 256 = p / 32`, and `p >= 32k` exactly when the sum clears threshold `32k - 1`,
+    /// so seven comparisons give the bucket [`bucket_by_progress`] would take from
+    /// [`Self::value_0_to_255`] without the binary search over all 255 thresholds.
+    #[inline]
+    fn progress_bucket8(&self, pos: &Position) -> usize {
+        let sq_bk = king_square(pos, Color::Black).index() as usize;
+        let sq_wk = from_persp(king_square(pos, Color::White), Color::White).index() as usize;
+        bucket8_of_sum(self.sum_q16(pos, sq_bk, sq_wk))
     }
 
     /// The layer-stack index for `pos`.
@@ -194,9 +229,13 @@ impl ProgressParameters {
         if cfg!(feature = "sfnn_progress_ek") && !cfg!(feature = "yo10") {
             // The entering-king test comes first and the progress sum is only
             // taken when it fails: the sum is the expensive half.
-            bucket_progress8ek(is_mutual_entering_king(pos), || self.value_0_to_255(pos))
+            if is_mutual_entering_king(pos) {
+                PROGRESS_BUCKETS - 1
+            } else {
+                self.progress_bucket8(pos)
+            }
         } else {
-            bucket_progress8kpabs(self.value_0_to_255(pos))
+            self.progress_bucket8(pos)
         }
     }
 }
@@ -208,6 +247,24 @@ impl ProgressParameters {
 fn bucket_by_progress(progress: usize, bucket_count: usize) -> usize {
     let bucket = progress as i64 * bucket_count as i64 / PROGRESS_VALUE_COUNT;
     bucket.clamp(0, bucket_count as i64 - 1) as usize
+}
+
+/// The bucket of [`bucket_by_progress`]`(p, 8)` for the progress `p` that `sum_q16` gives,
+/// from the seven thresholds that separate the buckets.
+#[inline]
+fn bucket8_of_sum(sum_q16: i64) -> usize {
+    const _: () = assert!(PROGRESS_ONLY_BUCKETS == 8 && PROGRESS_VALUE_COUNT == 256);
+    let bounds = bucket_thresholds_q16();
+    bounds.iter().map(|&t| usize::from(t <= sum_q16)).sum()
+}
+
+/// `thresholds_q16()[32k - 1]` for `k = 1..8`: the sum at which progress reaches `32k`.
+fn bucket_thresholds_q16() -> &'static [i64; PROGRESS_ONLY_BUCKETS - 1] {
+    static BOUNDS: OnceLock<[i64; PROGRESS_ONLY_BUCKETS - 1]> = OnceLock::new();
+    BOUNDS.get_or_init(|| {
+        let t = thresholds_q16();
+        std::array::from_fn(|k| t[32 * (k + 1) - 1])
+    })
 }
 
 /// The layer-stack index under `progress8ek`.
@@ -412,6 +469,62 @@ mod tests {
 
     /// Black's king on the fifth rank and White's on the ninth: past the middle
     /// in opposite directions, which [`is_mutual_entering_king`] counts.
+    /// The seven-threshold bucket against the full progress value, at every threshold, one
+    /// either side of it, and far outside the range.
+    #[test]
+    fn bucket8_of_sum_matches_the_progress_value() {
+        let by_progress = |sum: i64| {
+            bucket_by_progress(
+                thresholds_q16().partition_point(|&t| t <= sum),
+                PROGRESS_ONLY_BUCKETS,
+            )
+        };
+        let mut sums = vec![i64::MIN / 2, i64::MAX / 2, 0];
+        for &t in thresholds_q16() {
+            sums.extend([t - 1, t, t + 1]);
+        }
+        for sum in sums {
+            assert_eq!(bucket8_of_sum(sum), by_progress(sum), "sum {sum}");
+        }
+    }
+
+    /// The bucket the search reads equals the one the progress value gives, with a table
+    /// whose sums land across all eight buckets.
+    #[test]
+    fn bucket_index_matches_the_progress_value() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let weights_q16: Vec<i32> = (0..ProgressParameters::WEIGHT_COUNT)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state as i32) >> 13
+            })
+            .collect();
+        let params = ProgressParameters {
+            weights_q16: weights_q16.into_boxed_slice(),
+        };
+        let mut seen = [false; PROGRESS_ONLY_BUCKETS];
+        let mut pos = Position::startpos();
+        let mut rng = 0x2545_f491_4f6c_dd1d_u64;
+        for _ in 0..400 {
+            let want = bucket_progress8kpabs(params.value_0_to_255(&pos));
+            assert_eq!(params.progress_bucket8(&pos), want);
+            seen[want] = true;
+            let mut legal = Vec::new();
+            pos.generate_legal_all(&mut legal);
+            if legal.is_empty() {
+                pos = Position::startpos();
+                continue;
+            }
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            pos.do_move(legal[(rng % legal.len() as u64) as usize]);
+        }
+        assert!(seen.iter().filter(|&&s| s).count() >= 3, "{seen:?}");
+    }
+
     const MUTUAL_ENTERING_KING: &str = "9/9/9/9/4K4/9/9/9/4k4 b - 1";
 
     /// A table that gives every piece slot the same weight, so the progress sum

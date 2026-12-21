@@ -1028,7 +1028,8 @@ impl NetworkStack {
 #[derive(Debug)]
 pub struct NnueNetwork {
     pub header: NetHeader,
-    /// The single backing allocation, never mutated after build.
+    /// The single backing allocation, never mutated after build except by
+    /// [`Self::reorder_ft_lanes`], which consumes the network and drops every view first.
     arena: LargePageArena,
     /// The section table, replayed to rebuild views for a replica.
     layout: NetLayout,
@@ -1053,6 +1054,115 @@ pub struct NnueNetwork {
     feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 impl NnueNetwork {
+    /// The same network with its transformer lanes renumbered: new lane pair `j` (lanes `j`
+    /// and `j + HIDDEN_SIZE / 2` of each half) is old pair `order[j]`, and each stack's fc_0
+    /// input columns follow, for both perspectives' halves of its input. The accumulator, the
+    /// element-wise multiply and fc_0 see the same numbers in another order, and fc_0 sums in
+    /// wrapping `i32`, so every evaluation is unchanged bit for bit. See [`crate::lane_order`].
+    ///
+    /// Under Rijin's shape the threat rows' columns follow as well; their pairs
+    /// (`0..HALF_WIDTH`) must stay among themselves, as the kernel adds threats to those
+    /// alone.
+    ///
+    /// # Panics
+    /// Panics unless `order` is a permutation of `0..HIDDEN_SIZE / 2` (that, under Rijin's
+    /// shape, maps the threat pairs onto themselves).
+    #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+    pub(crate) fn reorder_ft_lanes(self, order: &[usize]) -> Self {
+        const HALF: usize = HIDDEN_SIZE / 2;
+        assert_eq!(order.len(), HALF);
+        let mut seen = [false; HALF];
+        for &j in order {
+            assert!(!std::mem::replace(&mut seen[j], true), "not a permutation");
+        }
+        #[cfg(feature = "sfnn_txd")]
+        {
+            use crate::threat_txd::HALF_WIDTH;
+            assert!(
+                order[..HALF_WIDTH].iter().all(|&j| j < HALF_WIDTH),
+                "a threat pair moved out of the threat lanes"
+            );
+        }
+        // Old lane of new lane `j` within a half.
+        let lane = |j: usize| {
+            if j < HALF {
+                order[j]
+            } else {
+                HALF + order[j - HALF]
+            }
+        };
+
+        // Every view into the arena is dropped here, before the first `slice_mut`: a live
+        // `ArenaSlice` overlapping a mutable slice would break `LargePageArena::view`'s
+        // contract. `from_arena` carves fresh ones at the end.
+        let NnueNetwork {
+            header,
+            mut arena,
+            layout,
+            sha256,
+            ft_biases,
+            ft_weights,
+            #[cfg(feature = "sfnn_txd")]
+            threat_weights,
+            stacks,
+        } = self;
+        #[cfg(feature = "sfnn_txd")]
+        drop((ft_biases, ft_weights, threat_weights, stacks));
+        #[cfg(not(feature = "sfnn_txd"))]
+        drop((ft_biases, ft_weights, stacks));
+        let mut tmp = vec![0i16; HIDDEN_SIZE];
+        let mut permute = |row: &mut [i16]| {
+            tmp.copy_from_slice(row);
+            for (j, slot) in row.iter_mut().enumerate() {
+                *slot = tmp[lane(j)];
+            }
+        };
+        permute(arena.slice_mut(layout.ft_biases));
+        arena
+            .slice_mut(layout.ft_weights)
+            .as_chunks_mut::<HIDDEN_SIZE>()
+            .0
+            .iter_mut()
+            .for_each(|row| permute(row));
+        // A threat row keeps lanes `0..HALF_WIDTH` of each half, as the `THREAT_WIDTH` bytes
+        // `[first half's | second half's]`, which an AVX2 build has stored with the 8-byte
+        // swap of `permute_threat_weights_avx2` (its own inverse) applied.
+        #[cfg(feature = "sfnn_txd")]
+        {
+            use crate::threat_txd::{HALF_WIDTH, THREAT_WIDTH};
+            let threat = arena.slice_mut(layout.threat_weights);
+            #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+            crate::simd::avx2_post_ft::permute_threat_weights_avx2(threat);
+            let mut tmp = [0i8; THREAT_WIDTH];
+            for row in threat.as_chunks_mut::<THREAT_WIDTH>().0 {
+                tmp.copy_from_slice(row);
+                for (j, &old) in order[..HALF_WIDTH].iter().enumerate() {
+                    row[j] = tmp[old];
+                    row[HALF_WIDTH + j] = tmp[HALF_WIDTH + old];
+                }
+            }
+            #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+            crate::simd::avx2_post_ft::permute_threat_weights_avx2(threat);
+        }
+        // fc_0 reads `[stm half | other half]`, each `FC_0_INPUT_DIMS / 2` bytes, byte `j` of a
+        // half being lane pair `j`.
+        const _: () = assert!(FC_0_INPUT_DIMS == HIDDEN_SIZE);
+        let mut tmp = vec![0i8; FC_0_PADDED_INPUT_DIMS];
+        for stack in &layout.stacks {
+            for row in arena
+                .slice_mut(stack.fc_0_weights)
+                .as_chunks_mut::<FC_0_PADDED_INPUT_DIMS>()
+                .0
+            {
+                tmp.copy_from_slice(row);
+                for (i, slot) in row[..FC_0_INPUT_DIMS].iter_mut().enumerate() {
+                    *slot = tmp[lane(i)];
+                }
+            }
+        }
+        Self::from_arena(header, arena, layout, sha256)
+    }
+
     /// Assemble a network from a filled `arena` and its `layout`, copying no
     /// data.
     fn from_arena(
