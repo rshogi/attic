@@ -23,6 +23,7 @@ mimalloc = "0.1"
 # Pass-through only; see `attic-state/Cargo.toml`. This crate builds the shipped
 # binary, so its default is what a release gets.
 [features]
+yo10 = ["attic-protocol/yo10"]
 default = ["quick-draw"]
 quick-draw = ["attic-protocol/quick-draw", "attic-state/quick-draw"]
 # Network selection; exactly one is required. See attic-eval's features.

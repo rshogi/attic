@@ -288,7 +288,11 @@ pub fn update_continuation_histories(
             if hist.continuation().get_at(prev.cont_hist, pc, to) > 0 {
                 positive_count += 1;
             }
-            let multiplier = CMHC_MULTIPLIERS[positive_count];
+            let multiplier = if crate::tune::YO10 {
+                [95, 98, 113, 108, 123, 119][positive_count]
+            } else {
+                CMHC_MULTIPLIERS[positive_count]
+            };
             let value = bonus * weight * multiplier / 65536 + T.conthist_near * (i < 2) as i32;
             hist.continuation().update_at(prev.cont_hist, pc, to, value);
         }
@@ -368,7 +372,11 @@ pub fn update_all_stats(
     let (mm, mo, mx) = T.stat_malus;
     let mut bonus = (bm * depth + bo).min(bx)
         + T.stat_bonus_tt * (best_move == tt_move) as i32
-        + stack[ss - 1].stat_score / T.stat_bonus_prev_div;
+        + if crate::tune::YO10 {
+            38 * stack[ss - 1].stat_score / 1024
+        } else {
+            stack[ss - 1].stat_score / T.stat_bonus_prev_div
+        };
     let malus = (mm * depth + mo).min(mx);
 
     let searched = (quiets_searched.len() + captures_searched.len()) as u64;
@@ -600,8 +608,8 @@ mod tests {
     // ---- WorkerHistories init/clear under the large-page allocation -------
 
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -785,8 +793,8 @@ mod tests {
     // ---- update_continuation_histories ------------------------------------
 
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -838,8 +846,8 @@ mod tests {
     }
 
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -948,8 +956,8 @@ mod tests {
     // ---- update_quiet_histories -------------------------------------------
 
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -1004,8 +1012,8 @@ mod tests {
     }
 
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -1032,8 +1040,8 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     #[cfg(not(feature = "p2nnue"))]
-    fn quiet_histories_small_malus_keeps_the_1104_pawn_scale() {
-        // The 459 scale starts at -4; -3 still takes 1104.
+    fn quiet_histories_pawn_scale_at_threshold() {
+        let (threshold, mild, strong) = crate::tune::T.quiet_pawn;
         let pos = simple_pos();
         let ss = 7usize;
         let stack = fresh_stack(ss + 1);
@@ -1042,7 +1050,7 @@ mod tests {
         let pk = pos.pawn_key();
         let moved = mv.moved_piece_after();
         let to = mv.to_sq();
-        for (bonus, scale) in [(-3, 1104), (-4, 459)] {
+        for (bonus, scale) in [(threshold + 1, mild), (threshold, strong)] {
             let mut hist = WorkerHistories::new();
             let pawn_pre = hist.shared.pawn_get(pk, moved, to) as i16;
             update_quiet_histories(&mut hist, &pos, &stack, ss, mv, bonus);
@@ -1057,8 +1065,8 @@ mod tests {
     // ---- update_all_stats -------------------------------------------------
 
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -1107,8 +1115,8 @@ mod tests {
     }
 
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -1176,8 +1184,8 @@ mod tests {
     }
 
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -1229,8 +1237,8 @@ mod tests {
     }
 
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -1294,8 +1302,8 @@ mod tests {
     // ---- update_correction_history ----------------------------------------
 
     #[cfg_attr(
-        feature = "rijin",
-        ignore = "pins YaneuraOu 9.96's constants; Rijin's are checked by search parity"
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
     )]
     #[test]
     #[cfg_attr(miri, ignore)]

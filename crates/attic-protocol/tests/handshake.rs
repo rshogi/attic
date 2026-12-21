@@ -72,7 +72,9 @@ usiok\n";
     }
     // Rijin's build ships its release defaults: every logical core, resign at 3000, and its
     // own options last.
-    let expected = if cfg!(feature = "rijin") {
+    let expected = if cfg!(feature = "yo10") {
+        expected.replace("Attic 9.96.1", "Attic 10.00beta")
+    } else if cfg!(feature = "rijin") {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         expected
             .replace(
@@ -157,7 +159,11 @@ fn oversized_line_emits_command_too_long() {
 #[cfg_attr(miri, ignore)]
 fn full_handshake_then_setoption_then_quit() {
     let out = drive("usi\nsetoption name USI_Hash value 256\nisready\nquit\n");
-    assert!(out.starts_with("id name Attic 9.96.1\n"));
+    assert!(out.starts_with(if cfg!(feature = "yo10") {
+        "id name Attic 10.00beta\n"
+    } else {
+        "id name Attic 9.96.1\n"
+    }));
     assert!(out.contains("usiok\n"));
     assert!(!out.contains("rejected"));
     // The default `EvalDir` has no `nn.bin` for a network shape; a hand-crafted

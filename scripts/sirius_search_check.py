@@ -151,7 +151,7 @@ def positions(ref: Path, count: int) -> list[str]:
 
 
 class Engine:
-    def __init__(self, binary: str, eval_dir: str, hash_mb: int) -> None:
+    def __init__(self, binary: str, eval_dir: str, hash_mb: int, *, options: tuple[tuple[str, str], ...] = ()) -> None:
         self.proc = subprocess.Popen(
             [binary],
             stdin=subprocess.PIPE,
@@ -167,6 +167,7 @@ class Engine:
             ("Threads", "1"),
             ("USI_Hash", str(hash_mb)),
             ("PvInterval", "0"),
+            *options,
         ]:
             self.send(f"setoption name {name} value {value}")
         self.notices = self.sync()

@@ -14,6 +14,7 @@ attic-storage = { path = "../attic-storage" }
 
 # Pass-through only; see `attic-state/Cargo.toml`.
 [features]
+yo10 = ["attic-search/yo10"]
 default = ["quick-draw"]
 quick-draw = ["attic-search/quick-draw", "attic-state/quick-draw"]
 sfnn_halfkahm2_1536_15_32_k3k3 = ["attic-search/sfnn_halfkahm2_1536_15_32_k3k3"]

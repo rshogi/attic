@@ -14,7 +14,8 @@
 //! same `xorshift64*` PRNG (seed `20151225`), the same `set_rand` (four draws,
 //! keep the first — `SET_HASH` for the 64-bit key config), and the same draw
 //! order (`side`, `noPawns`, `psq[pc][sq]` over `Piece() × SQ`, then
-//! `hand[c][pr]`).
+//! `hand[c][pr]`). 10.00beta fixes the first two keys at 1 and 0, skips
+//! those draws and reserves the low bit of every remaining key for the turn.
 
 use crate::color::Color;
 use crate::piece::{Piece, PieceKind};
@@ -49,7 +50,7 @@ const fn set_rand(s: u64) -> (u64, u64) {
     let (s, _) = rand64(s);
     let (s, _) = rand64(s);
     let (s, _) = rand64(s);
-    (s, v)
+    (s, if cfg!(feature = "yo10") { v << 1 } else { v })
 }
 
 /// Map a reference `Piece` code to this port's [`piece_code`] slot, or `None`
@@ -114,14 +115,16 @@ const fn build() -> Zobrist {
     let mut hand = [[0u64; PieceKind::COUNT]; Color::COUNT];
 
     // `Zobrist::zero` is set from literal zeros (`SET_HASH`, no draw), so the
-    // first two live draws are `side` then `noPawns`.
+    // first two live draws in 9.96 are `side` then `noPawns`.
     let mut s = REF_SEED;
-    let r = set_rand(s);
-    s = r.0;
-    let side = r.1;
-    let r = set_rand(s);
-    s = r.0;
-    let no_pawns = r.1;
+    let (side, no_pawns) = if cfg!(feature = "yo10") {
+        (1, 0)
+    } else {
+        let (next, side) = set_rand(s);
+        let (next, no_pawns) = set_rand(next);
+        s = next;
+        (side, no_pawns)
+    };
 
     // `pc` runs `1..=31`; every non-zero code consumes four words per square
     // even when it never lands on a board, so the stream stays aligned with the
@@ -255,7 +258,7 @@ mod tests {
             }
         }
         assert_ne!(ZOBRIST.side, 0);
-        assert_ne!(ZOBRIST.no_pawns, 0, "noPawns must be a non-zero constant");
+        assert_eq!(ZOBRIST.no_pawns == 0, cfg!(feature = "yo10"));
     }
 
     #[test]
