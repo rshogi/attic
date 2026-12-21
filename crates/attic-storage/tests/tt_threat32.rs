@@ -430,3 +430,20 @@ fn concurrent_writers_and_readers_stay_in_bounds() {
     }
     assert!(tt.hashfull(31) > 0);
 }
+
+#[test]
+fn cluster_marks_survive_delayed_writes_and_clear() {
+    let mut tt = sized();
+    let k = key(2, 0, 0);
+    let neighbor = key(4, 0, 77);
+    for threads in [1, 2, 1] {
+        tt.clear_with_threads(threads, |_| {});
+        let (found, _, w) = tt.probe_threat32(k, 0, any);
+        assert!(!found);
+        plain(&tt, neighbor, 0, 4, 1);
+        w.write_threat32(k, 42, false, Bound::Exact, 8, 1, 17, tt.generation(), false);
+        assert!(hit(&tt, k, 0) && hit(&tt, neighbor, 0));
+        tt.clear();
+        assert!(!hit(&tt, k, 0) && !hit(&tt, neighbor, 0));
+    }
+}
