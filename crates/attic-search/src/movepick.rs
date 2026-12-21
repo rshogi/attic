@@ -62,7 +62,7 @@ use std::cell::RefCell;
 use std::hint::select_unpredictable;
 use std::sync::atomic::{AtomicI16, Ordering};
 
-use attic_state::board::{PATTERN_COUNT, pat};
+use attic_state::board::PATTERN_COUNT;
 use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Piece, Position, piece_value};
 
 use crate::history::{LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_TO_LEN, move16_index, piece_to_index};
@@ -415,7 +415,16 @@ struct QuietScorer<'a> {
 }
 
 impl<'a> QuietScorer<'a> {
-    fn new(pos: &Position, ply: i32, hist: &'a WorkerHistories, cont_planes: [usize; 6]) -> Self {
+    /// `threats` is [`crate::rijin::threats`] of `pos`, read in Rijin's and the
+    /// 10.00beta builds only (every other build may pass `None`); `None` there
+    /// computes it.
+    fn new(
+        pos: &Position,
+        ply: i32,
+        hist: &'a WorkerHistories,
+        cont_planes: [usize; 6],
+        threats: Option<&crate::rijin::Threats>,
+    ) -> Self {
         let cont = hist.continuation();
         QuietScorer {
             main: hist.main.row(pos.side_to_move()),
@@ -431,7 +440,10 @@ impl<'a> QuietScorer<'a> {
                 .then(|| hist.low_ply.row(ply as usize)),
             ply,
             lesser: if crate::tune::RIJIN_OR_V10 {
-                crate::rijin::threat_by_lesser(&crate::rijin::threats(pos))
+                match threats {
+                    Some(t) => crate::rijin::threat_by_lesser(t),
+                    None => crate::rijin::threat_by_lesser(&crate::rijin::threats(pos)),
+                }
             } else {
                 [Bitboard::EMPTY; PATTERN_COUNT]
             },
@@ -461,17 +473,13 @@ impl<'a> QuietScorer<'a> {
         let mut value = q8 / 256;
 
         // Rijin (`ENG_YP2`): move toward or away from an attack by a lesser piece.
+        // Both patterns are read off the move: every quiet scored here was
+        // generated for `pos`, so the piece its bits name before the move is
+        // the one on `from`.
         if crate::tune::RIJIN_OR_V10 {
             let moved = m.moved_piece_after();
-            let from_threatened = !m.is_drop() && {
-                let from = m.from_sq();
-                let before = pos
-                    .board()
-                    .get(from)
-                    .expect("a board move has a piece on `from`");
-                self.lesser[pattern_of(before)].test(from)
-            };
-            let to_threatened = self.lesser[pattern_of(moved)].test(m.to_sq());
+            let from_threatened = !m.is_drop() && self.lesser[m.moving_pattern()].test(m.from_sq());
+            let to_threatened = self.lesser[m.moved_pattern()].test(m.to_sq());
             value += piece_value(moved) * 20 * (from_threatened as i32 - to_threatened as i32);
         }
 
@@ -484,11 +492,13 @@ impl<'a> QuietScorer<'a> {
     }
 }
 
-/// The attack pattern a piece moves with ([`pat`]): its kind, the four small promotions as a
-/// gold, a promoted bishop or rook as a horse or dragon.
-#[inline(always)]
+/// The attack pattern a piece moves with ([`attic_state::board::pat`]): its kind, the four small promotions as a
+/// gold, a promoted bishop or rook as a horse or dragon. The oracle's form of
+/// [`attic_state::Move::moved_pattern`] / [`attic_state::Move::moving_pattern`].
+#[cfg(test)]
 fn pattern_of(p: attic_state::Piece) -> usize {
     use attic_state::PieceKind;
+    use attic_state::board::pat;
     match (p.kind, p.promoted) {
         (PieceKind::Pawn, false) => pat::PAWN,
         (PieceKind::Lance, false) => pat::LANCE,
@@ -607,6 +617,11 @@ pub struct MovePicker {
     threshold: i32,
     /// Flat plane indices of `(ss-1-i)->continuationHistory`.
     cont_planes: [usize; 6],
+    /// [`crate::rijin::threats`] of the picker's position, in Rijin's and the
+    /// 10.00beta builds: filled by the first stage to read it (the capture
+    /// scoring or the quiet scoring) and reused by the other. The position is
+    /// the same at every stage, so the value is too.
+    threats: Option<crate::rijin::Threats>,
 
     /// The reusable per-node move buffers; see [`PickerScratch`].
     scratch: PickerScratch,
@@ -757,6 +772,7 @@ impl MovePicker {
             ply,
             threshold,
             cont_planes,
+            threats: None,
             scratch,
             skip_quiets: false,
             stage: Stage::Tt,
@@ -799,7 +815,9 @@ impl MovePicker {
         let evasion = self.kind == Kind::Evasion;
         // Rijin splits the capture history by whether the target square is attacked.
         let threats = if crate::tune::RIJIN_OR_V10 && !evasion && self.end_captures > 0 {
-            crate::rijin::threats(pos).all
+            self.threats
+                .get_or_insert_with(|| crate::rijin::threats(pos))
+                .all
         } else {
             Bitboard::EMPTY
         };
@@ -852,7 +870,16 @@ impl MovePicker {
         // The board is fixed for the picker's lifetime, so one snapshot serves
         // the whole quiet region.
         let check_squares = pos.check_squares();
-        let scorer = QuietScorer::new(pos, self.ply, hist, self.cont_planes);
+        let threats = if crate::tune::RIJIN_OR_V10 {
+            Some(
+                &*self
+                    .threats
+                    .get_or_insert_with(|| crate::rijin::threats(pos)),
+            )
+        } else {
+            None
+        };
+        let scorer = QuietScorer::new(pos, self.ply, hist, self.cont_planes, threats);
         for e in &mut self.scratch.buf[self.end_captures..self.end_generated] {
             e.value = scorer.score(pos, e.mv, &check_squares);
         }
@@ -1486,7 +1513,7 @@ mod tests {
                 }
                 let check_squares = p.check_squares();
                 for ply in [0, 1, 2, 3, 4, 5, 7, 40] {
-                    let scorer = QuietScorer::new(&p, ply, &h, cont_planes);
+                    let scorer = QuietScorer::new(&p, ply, &h, cont_planes, None);
                     for e in &quiets {
                         assert_eq!(
                             scorer.score(&p, e.mv, &check_squares),
