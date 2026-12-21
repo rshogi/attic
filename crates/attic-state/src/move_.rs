@@ -715,6 +715,9 @@ mod tests {
                 if piece.kind != PieceKind::King {
                     moves.push(Move::make_drop(piece.kind, piece.color, to));
                 }
+            } else if piece.kind.can_promote() {
+                // An already promoted piece moves without the promote flag.
+                moves.push(Move::make(from, to, piece));
             }
             for m in moves {
                 assert_eq!(
