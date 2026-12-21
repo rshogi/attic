@@ -8,7 +8,8 @@ publish = false
 [dependencies]
 attic-state = { path = "../attic-state", default-features = false }
 attic-storage = { path = "../attic-storage" }
-# Optional: only the `nagisa-v5` shape's loader uses them, so no other build compiles them.
+# Optional: only the `sfnn_halfkahm2_threat_1024_32_32_progress8` shape's loader uses
+# them, so no other build compiles them.
 sha2 = { version = "~0.10", optional = true }
 serde_json = { version = "~1.0", optional = true }
 
@@ -62,13 +63,23 @@ sfnn_halfkahm2txd_768_15_32_k3k3 = ["sfnn_txd"]
 # 15 + 1 then 64, picked by the f32 progress of `progress.bin`. All four files
 # come from `EvalDir`. See `src/p2nnue/`.
 p2nnue_halfkahm_1024_15_32_opn_kh = ["p2nnue"]
-# NAGISA v5: its own evaluator, read from a NAGISA v5 NNUE-format `EvalDir/nn.bin` (the
-# standard NNUE layout with the NAGISA v5 architecture string, not a stock YaneuraOu NNUE
-# file) plus the four side tables beside it. No weights are built in.
+# Threat32 (HalfKA_hm2 1024 plus 216,720 threat rows, eight progress-picked
+# stacks of 1024 -> 32 -> 32): its own evaluator, read from an NNUE-format `EvalDir/nn.bin`
+# (the standard NNUE layout with the architecture string ending
+# `Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8{LayerStack=8}`, or the older
+# `Network=NAGISA_V5_1024_32_32{LayerStack=8}`, not a stock YaneuraOu NNUE file) plus the
+# four side tables beside it. No weights are built in.
 # Behind the names the search binds to, like `sym`, `hce` and `p2nnue`; `sha2` and
-# `serde_json` are pulled in only for its loader. See `src/nagisa/`.
+# `serde_json` are pulled in only for its loader. See `src/threat32/`.
 # It is a 10.00beta shape only: selecting it also turns on `yo10` here and in `attic-state`.
-nagisa-v5 = ["dep:sha2", "dep:serde_json", "yo10", "quick-draw", "attic-state/nagisa-v5", "attic-storage/nagisa-v5"]
+sfnn_halfkahm2_threat_1024_32_32_progress8 = [
+    "dep:sha2",
+    "dep:serde_json",
+    "yo10",
+    "quick-draw",
+    "attic-state/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "attic-storage/sfnn_halfkahm2_threat_1024_32_32_progress8",
+]
 nnue_kp_256x2_32_32 = ["nnue_standard", "nnue_kp", "yo10"]
 nnue_kp_128x2_32_32 = ["nnue_standard", "nnue_kp", "yo10"]
 nnue_halfkp_256x2_32_32 = ["nnue_standard", "nnue_halfkp", "yo10"]

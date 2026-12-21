@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
     feature = "sfnn_threat",
     feature = "sfnn_txd",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 pub const FV_SCALE_DEFAULT: i32 = 16;
 
@@ -39,9 +39,9 @@ pub const FV_SCALE_DEFAULT: i32 = 26;
 #[cfg(feature = "p2nnue")]
 pub const FV_SCALE_DEFAULT: i32 = 28;
 
-/// NAGISA v5's. Its evaluator divides by a fixed 28 (`crate::nagisa::OUTPUT_SCALE`) and,
+/// Threat32's. Its evaluator divides by a fixed 28 (`crate::threat32::OUTPUT_SCALE`) and,
 /// like the reference, never reads this; the option is still accepted.
-#[cfg(feature = "nagisa-v5")]
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 pub const FV_SCALE_DEFAULT: i32 = 28;
 
 static FV_SCALE: AtomicI32 = AtomicI32::new(FV_SCALE_DEFAULT);

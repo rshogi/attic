@@ -21,11 +21,11 @@ p2-repetition = []
 # Rijin 1.0's search: each state also counts the plies since the last pawn move, capture or
 # drop (`StateInfo::quietPly`, which its QuietDecay reads). Off in every other build.
 rijin = []
-# NAGISA v5 (the 10.00beta C++ build `YANEURAOU_ENGINE_NAGISA_V5`): the native 128-bit
-# search-time position key (`Position::nagisa_tt_key`) and the shuffle counter, over the
+# threat32 (the 10.00beta C++ build `YANEURAOU_ENGINE_NAGISA_V5`): the native 128-bit
+# search-time position key (`Position::threat32_tt_key`) and the shuffle counter, over the
 # 10.00beta state (`yo10`) with the quick-draw repetition walk (`ENABLE_QUICK_DRAW=1`).
-# Both are implied, so `--no-default-features --features nagisa-v5` is the reference build.
-nagisa-v5 = ["yo10", "quick-draw"]
+# Both are implied, so `--no-default-features --features sfnn_halfkahm2_threat_1024_32_32_progress8` is the reference build.
+sfnn_halfkahm2_threat_1024_32_32_progress8 = ["yo10", "quick-draw"]
 
 [dev-dependencies]
 proptest = "~1.11"

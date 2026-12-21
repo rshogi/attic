@@ -1,5 +1,5 @@
-//! Tests for the NAGISA v5 table layout (`nagisa-v5`) through the public API:
-//! the 128-bit-key `*_nagisa` methods, proven sentinels, and the NAGISA
+//! Tests for the threat32 table layout (`sfnn_halfkahm2_threat_1024_32_32_progress8`) through the public API:
+//! the 128-bit-key `*_threat32` methods, proven sentinels, and the threat32
 //! counterparts of the layout-dependent tests in `tt_basic.rs`.
 //!
 //! # Addressing model
@@ -9,17 +9,17 @@
 //! by the side to move), and the high 64 bits are the stored signature.
 //! [`key`] builds a key in cluster `c` for `side` with signature `sig`.
 
-#![cfg(feature = "nagisa-v5")]
+#![cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 
 use std::sync::Arc;
 
 use attic_storage::{
-    Bound, DEPTH_NONE, NAGISA_PROVEN_LOSS_VALUE, NAGISA_PROVEN_WIN_VALUE, TTData,
+    Bound, DEPTH_NONE, THREAT32_PROVEN_LOSS_VALUE, THREAT32_PROVEN_WIN_VALUE, TTData,
     TranspositionTable, VALUE_NONE,
 };
 
-const WIN: i32 = NAGISA_PROVEN_WIN_VALUE;
-const LOSS: i32 = NAGISA_PROVEN_LOSS_VALUE;
+const WIN: i32 = THREAT32_PROVEN_WIN_VALUE;
+const LOSS: i32 = THREAT32_PROVEN_LOSS_VALUE;
 
 /// A 128-bit key whose low half lands in cluster `(c & !1) | side`, with bit 0
 /// equal to `side`, and whose high half is `sig`. Requires `c < 2¹⁴`.
@@ -54,8 +54,8 @@ fn store(
     eval: i32,
 ) {
     let generation = tt.generation();
-    let (_, _, w) = tt.probe_nagisa(k, side, any);
-    w.write_nagisa(k, value, pv, bound, depth, mv, eval, generation, proven);
+    let (_, _, w) = tt.probe_threat32(k, side, any);
+    w.write_threat32(k, value, pv, bound, depth, mv, eval, generation, proven);
 }
 
 fn plain(tt: &TranspositionTable, k: u128, side: u8, depth: i32, mv: u16) {
@@ -63,7 +63,7 @@ fn plain(tt: &TranspositionTable, k: u128, side: u8, depth: i32, mv: u16) {
 }
 
 fn hit(tt: &TranspositionTable, k: u128, side: u8) -> bool {
-    tt.probe_nagisa(k, side, any).0
+    tt.probe_threat32(k, side, any).0
 }
 
 fn miss_sentinel() -> TTData {
@@ -94,12 +94,12 @@ fn store_probe_round_trip_every_field() {
     let tt = sized();
     let k = key(100, 1, 0xdead_beef_0000_1234);
 
-    let (found, data, w) = tt.probe_nagisa(k, 1, any);
+    let (found, data, w) = tt.probe_threat32(k, 1, any);
     assert!(!found);
     assert_eq!(data, miss_sentinel());
-    w.write_nagisa(k, -321, true, Bound::Lower, 17, 0x0abc, -654, 0, false);
+    w.write_threat32(k, -321, true, Bound::Lower, 17, 0x0abc, -654, 0, false);
 
-    let (found, d, _) = tt.probe_nagisa(k, 1, any);
+    let (found, d, _) = tt.probe_threat32(k, 1, any);
     assert!(found);
     assert_eq!((d.value, d.eval, d.depth), (-321, -654, 17));
     assert_eq!(
@@ -124,7 +124,7 @@ fn low_half_indexes_high_half_signs() {
     assert!(!hit(&tt, a, 1));
     // Low bits below the cluster index change neither the cluster nor the
     // signature: the same entry is read.
-    let (found, d, _) = tt.probe_nagisa(a | 0x3fe, 0, any);
+    let (found, d, _) = tt.probe_threat32(a | 0x3fe, 0, any);
     assert!(found);
     assert_eq!(d.value, 77);
 }
@@ -154,7 +154,7 @@ fn u64_api_is_the_widened_128_bit_key() {
     let generation = tt.generation();
     let (_, _, w) = tt.probe(k64, 0, any);
     w.write(k64, 5, false, Bound::Upper, 4, 0x42, 6, generation);
-    let (found, d, _) = tt.probe_nagisa(k128, 0, any);
+    let (found, d, _) = tt.probe_threat32(k128, 0, any);
     assert!(found);
     assert_eq!((d.value, d.move16, d.proven), (5, 0x42, false));
 
@@ -259,7 +259,7 @@ fn proven_sentinels_round_trip_and_plain_values_do_not() {
         0,
     );
 
-    let read = |sig| tt.probe_nagisa(key(c, side, sig), side, any).1;
+    let read = |sig| tt.probe_threat32(key(c, side, sig), side, any).1;
     assert_eq!((read(1).value, read(1).proven), (WIN, true));
     assert_eq!((read(2).value, read(2).proven), (LOSS, true));
     assert_eq!((read(3).value, read(3).proven), (WIN, false));
@@ -277,13 +277,13 @@ fn proven_entry_ignores_every_later_same_key_write() {
     store(&tt, k, 1, 250, false, true, Bound::Exact, 30, 0x55, 10);
     store(&tt, k, 1, LOSS, true, false, Bound::Exact, 4, 0x11, 0);
 
-    let (_, d, slot) = tt.locate_nagisa(k, 1, any);
+    let (_, d, slot) = tt.locate_threat32(k, 1, any);
     assert!(d.proven);
     assert_eq!((d.value, d.move16, d.depth), (WIN, 0x77, 2));
 
     // `penalize` takes no key and still applies.
     tt.penalize_at(slot, 1);
-    assert_eq!(tt.probe_nagisa(k, 1, any).1.depth, 1);
+    assert_eq!(tt.probe_threat32(k, 1, any).1.depth, 1);
 }
 
 #[test]
@@ -292,9 +292,9 @@ fn proof_replaces_a_deep_ordinary_same_key_entry() {
     let tt = sized();
     let k = key(610, 0, 0x99);
     store(&tt, k, 0, 500, false, false, Bound::Lower, 40, 0x99, 0);
-    let (found, _, slot) = tt.locate_nagisa(k, 0, any);
+    let (found, _, slot) = tt.locate_threat32(k, 0, any);
     assert!(found);
-    tt.write_at_nagisa(
+    tt.write_at_threat32(
         slot,
         k,
         WIN,
@@ -306,7 +306,7 @@ fn proof_replaces_a_deep_ordinary_same_key_entry() {
         tt.generation(),
         true,
     );
-    let d = tt.probe_nagisa(k, 0, any).1;
+    let d = tt.probe_threat32(k, 0, any).1;
     assert!(d.proven);
     assert_eq!((d.depth, d.move16), (1, 0x33));
 }
@@ -348,18 +348,18 @@ fn move_that_does_not_rebuild_skips_to_a_later_entry() {
     let not_0111 = |m: u16| m != 0x0111;
     store(&tt, k, 1, 11, false, false, Bound::Lower, 10, 0x0111, 0);
 
-    let (found, data, w) = tt.probe_nagisa(k, 1, not_0111);
+    let (found, data, w) = tt.probe_threat32(k, 1, not_0111);
     assert!(!found);
     assert_eq!(data, miss_sentinel());
-    w.write_nagisa(k, 22, false, Bound::Lower, 4, 0x0222, 0, generation, false);
+    w.write_threat32(k, 22, false, Bound::Lower, 4, 0x0222, 0, generation, false);
 
-    let (found, d, _) = tt.probe_nagisa(k, 1, not_0111);
+    let (found, d, _) = tt.probe_threat32(k, 1, not_0111);
     assert!(found);
     assert_eq!((d.value, d.move16), (22, 0x0222));
-    let (found, d, _) = tt.probe_nagisa(k, 1, any);
+    let (found, d, _) = tt.probe_threat32(k, 1, any);
     assert!(found);
     assert_eq!((d.value, d.move16), (11, 0x0111));
-    assert!(!tt.probe_nagisa(k, 1, |_| false).0);
+    assert!(!tt.probe_threat32(k, 1, |_| false).0);
 }
 
 #[test]
@@ -380,9 +380,9 @@ fn hashfull_counts_four_entries_per_cluster() {
 #[test]
 fn prefetch_on_an_unsized_table_is_a_no_op() {
     let tt = TranspositionTable::new();
-    tt.prefetch_nagisa(u128::MAX, 1);
+    tt.prefetch_threat32(u128::MAX, 1);
     let tt = sized();
-    tt.prefetch_nagisa(u128::MAX, 1);
+    tt.prefetch_threat32(u128::MAX, 1);
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn concurrent_writers_and_readers_stay_in_bounds() {
                     x ^= x << 17;
                     let side = (x & 1) as u8;
                     let k = (x as u128) << 64 | (x.rotate_left(17) & !1 | side as u64) as u128;
-                    let (found, d, w) = tt.probe_nagisa(k, side, any);
+                    let (found, d, w) = tt.probe_threat32(k, side, any);
                     if found {
                         assert!(d.depth > DEPTH_NONE);
                     }
@@ -410,7 +410,7 @@ fn concurrent_writers_and_readers_stay_in_bounds() {
                     } else {
                         (x % 2000) as i32 - 1000
                     };
-                    w.write_nagisa(
+                    w.write_threat32(
                         k,
                         v,
                         false,

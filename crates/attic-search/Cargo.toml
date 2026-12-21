@@ -33,15 +33,15 @@ sfnn_halfkahm2txd_768_15_32_k3k3 = ["attic-eval/sfnn_halfkahm2txd_768_15_32_k3k3
 # p2shogi v9. Its own evaluator (attic-eval `p2nnue`) and the search and option values v9 plays
 # with; `p2nnue` gates them in this crate. See `src/tune.rs`.
 p2nnue_halfkahm_1024_15_32_opn_kh = ["attic-eval/p2nnue_halfkahm_1024_15_32_opn_kh", "p2nnue"]
-# NAGISA v5, read from a local NAGISA v5 NNUE-format `EvalDir/nn.bin` and the side tables
-# beside it (attic-eval `nagisa-v5`).
+# threat32, read from a local threat32 NNUE-format `EvalDir/nn.bin` and the side tables
+# beside it (attic-eval `sfnn_halfkahm2_threat_1024_32_32_progress8`).
 # 10.00beta only: it turns on `yo10` (search constants, and `attic-state`/`attic-eval` with it),
-# `quick-draw` and `ref_check_time`, even under `--no-default-features`, and the `nagisa-v5` of
+# `quick-draw` and `ref_check_time`, even under `--no-default-features`, and the `sfnn_halfkahm2_threat_1024_32_32_progress8` of
 # `attic-state` (the 128-bit key) and `attic-storage` (the 128-bit table).
-nagisa-v5 = [
-    "attic-eval/nagisa-v5",
-    "attic-state/nagisa-v5",
-    "attic-storage/nagisa-v5",
+sfnn_halfkahm2_threat_1024_32_32_progress8 = [
+    "attic-eval/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "attic-state/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "attic-storage/sfnn_halfkahm2_threat_1024_32_32_progress8",
     "yo10",
     "quick-draw",
     "ref_check_time",

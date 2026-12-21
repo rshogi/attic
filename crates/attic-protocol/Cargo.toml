@@ -27,13 +27,13 @@ sfnn_halfkahm2_threat_1024_15_64_8gp = ["attic-search/sfnn_halfkahm2_threat_1024
 # Rijin 1.0: its network, and the search and option defaults it ships with (`rijin`).
 sfnn_halfkahm2txd_768_15_32_k3k3 = ["attic-search/sfnn_halfkahm2txd_768_15_32_k3k3", "rijin"]
 p2nnue_halfkahm_1024_15_32_opn_kh = ["attic-search/p2nnue_halfkahm_1024_15_32_opn_kh", "p2nnue"]
-# NAGISA v5; the network is `<EvalDir>/nn.bin`, in the NAGISA v5 NNUE format (see attic-eval).
+# threat32; the network is `<EvalDir>/nn.bin`, in the threat32 NNUE format (see attic-eval).
 # 10.00beta only: it turns on `yo10` (so the USI name is `Attic 10.00beta`), `quick-draw` and
 # `ref_check_time`, even under `--no-default-features`.
-nagisa-v5 = [
-    "attic-search/nagisa-v5",
-    "attic-state/nagisa-v5",
-    "attic-storage/nagisa-v5",
+sfnn_halfkahm2_threat_1024_32_32_progress8 = [
+    "attic-search/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "attic-state/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "attic-storage/sfnn_halfkahm2_threat_1024_32_32_progress8",
     "yo10",
     "quick-draw",
     "ref_check_time",

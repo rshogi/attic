@@ -106,8 +106,8 @@ jobs:
             args: --features sfnn_halfkahm2txd_768_15_32_k3k3
           - name: p2nnue-1024-opn-kh
             args: --features p2nnue_halfkahm_1024_15_32_opn_kh
-          - name: nagisa-v5
-            args: --features nagisa-v5
+          - name: threat32
+            args: --features sfnn_halfkahm2_threat_1024_32_32_progress8
           - name: nnue-kp
             args: --features nnue_kp_256x2_32_32
           - name: nnue-halfkp
@@ -230,8 +230,8 @@ jobs:
             args: --features sfnn_halfkahm2txd_768_15_32_k3k3
           - name: p2nnue-1024-opn-kh
             args: --features p2nnue_halfkahm_1024_15_32_opn_kh
-          - name: nagisa-v5
-            args: --features nagisa-v5
+          - name: threat32
+            args: --features sfnn_halfkahm2_threat_1024_32_32_progress8
           - name: nnue-kp
             args: --features nnue_kp_256x2_32_32
           - name: nnue-halfkp
@@ -284,8 +284,8 @@ jobs:
             args: --features sfnn_halfkahm2txd_768_15_32_k3k3
           - name: p2nnue-1024-opn-kh
             args: --features p2nnue_halfkahm_1024_15_32_opn_kh
-          - name: nagisa-v5
-            args: --features nagisa-v5
+          - name: threat32
+            args: --features sfnn_halfkahm2_threat_1024_32_32_progress8
           - name: nnue-kp
             args: --features nnue_kp_256x2_32_32
           - name: nnue-halfkp

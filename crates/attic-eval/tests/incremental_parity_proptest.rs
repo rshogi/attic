@@ -35,7 +35,7 @@
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "nagisa-v5"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 
 use std::path::PathBuf;

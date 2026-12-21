@@ -1,11 +1,10 @@
-//! NAGISA v5's evaluation (`nagisa-v5`), ported from YaneuraOu's
-//! `source/eval/nagisa_v5/evaluate_nagisa_v5.cpp` and reproduced exactly.
+//! Threat32 evaluation (`sfnn_halfkahm2_threat_1024_32_32_progress8`).
 //!
 //! `EvalDir/nn.bin` is read in one of two layouts, told apart by its first bytes:
 //!
 //! * the standard YaneuraOu NNUE layout (version `0x7AF32F16`, the file hash, the
 //!   architecture string, the transformer, eight dense stacks, then the end of the
-//!   file), with NAGISA's four feature tables as raw sidecars beside it (`progress.bin`,
+//!   file), with the four feature tables as raw sidecars beside it (`progress.bin`,
 //!   `aux-bases.bin`, `aux-relations.bin`, `piece-attack-map.bin`); see [`nnue`]. This
 //!   is the primary format;
 //! * the legacy NAGISA-NNBIN v1 container the reference engine reads (a manifest and
@@ -62,22 +61,25 @@ use crate::types::NnueError;
 /// option does not reach it, in the reference or here.
 pub const OUTPUT_SCALE: i32 = 28;
 
-/// A loaded NAGISA v5 model.
+/// How errors and warnings name the network.
+const NAME: &str = "SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8";
+
+/// A loaded Threat32 model.
 #[derive(Clone)]
-pub struct NagisaNetwork {
+pub struct Threat32Network {
     model: model::Model,
     packed: bool,
 }
 
-impl std::fmt::Debug for NagisaNetwork {
+impl std::fmt::Debug for Threat32Network {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NagisaNetwork")
+        f.debug_struct("Threat32Network")
             .field("packed", &self.packed)
             .finish_non_exhaustive()
     }
 }
 
-impl NagisaNetwork {
+impl Threat32Network {
     /// A deep copy with freshly allocated storage.
     pub fn replicate(&self) -> Self {
         self.clone()
@@ -91,7 +93,7 @@ impl NagisaNetwork {
 
     /// Builds the model from an in-memory legacy NAGISA-NNBIN v1 image.
     pub fn from_nn_bin_bytes(bytes: &[u8]) -> Result<Self, NnueError> {
-        Ok(NagisaNetwork {
+        Ok(Threat32Network {
             model: model::Model::from_nn_bin(bytes)?,
             packed: true,
         })
@@ -100,7 +102,7 @@ impl NagisaNetwork {
 
 /// Loads `nn_bin` (the driver passes `EvalDir/nn.bin`) in either layout; see the module
 /// documentation for the formats and the split fallback.
-pub fn load_network(nn_bin: &Path) -> Result<NagisaNetwork, NnueError> {
+pub fn load_network(nn_bin: &Path) -> Result<Threat32Network, NnueError> {
     let io = |source| NnueError::Io {
         path: nn_bin.display().to_string(),
         source,
@@ -108,7 +110,7 @@ pub fn load_network(nn_bin: &Path) -> Result<NagisaNetwork, NnueError> {
     let dir = nn_bin.parent().unwrap_or(Path::new("."));
     match std::fs::symlink_metadata(nn_bin) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(NagisaNetwork {
+            return Ok(Threat32Network {
                 model: model::Model::from_split(dir)?,
                 packed: false,
             });
@@ -126,29 +128,25 @@ pub fn load_network(nn_bin: &Path) -> Result<NagisaNetwork, NnueError> {
                 reason: format!("nn.bin is larger than a NAGISA-NNBIN container can be ({limit})"),
             });
         }
-        return NagisaNetwork::from_nn_bin_bytes(&bytes);
+        return Threat32Network::from_nn_bin_bytes(&bytes);
     }
-    let want = nnue::network_size();
-    if len != want {
-        return Err(NnueError::InvalidFormat {
-            reason: format!("nn.bin is {len} bytes; a NAGISA v5 NNUE file is exactly {want}"),
-        });
-    }
-    Ok(NagisaNetwork {
-        model: nnue::load(nn_bin, dir)?,
+    Ok(Threat32Network {
+        model: nnue::load(nn_bin, dir, len)?,
         packed: true,
     })
 }
 
 /// [`load_network`], with the warnings the driver prints before `readyok`: one when the
 /// split files were read because `nn.bin` is absent.
-pub fn load_network_with_warnings(path: &Path) -> Result<(NagisaNetwork, Vec<String>), NnueError> {
+pub fn load_network_with_warnings(
+    path: &Path,
+) -> Result<(Threat32Network, Vec<String>), NnueError> {
     let net = load_network(path)?;
     let warnings = if net.packed {
         Vec::new()
     } else {
         vec![format!(
-            "NAGISA v5: {} not found; read the split files beside it",
+            "Threat32: {} not found; read the split files beside it",
             path.display()
         )]
     };
@@ -159,7 +157,7 @@ pub fn load_network_with_warnings(path: &Path) -> Result<(NagisaNetwork, Vec<Str
 ///
 /// Zero where the reference returns `VALUE_ZERO`: a king missing, more than 38 non-king
 /// pieces, or an auxiliary row out of range.
-pub fn evaluate(net: &NagisaNetwork, pos: &Position) -> i32 {
+pub fn evaluate(net: &Threat32Network, pos: &Position) -> i32 {
     eval::evaluate_position(&net.model, pos)
 }
 
@@ -167,12 +165,12 @@ pub fn evaluate(net: &NagisaNetwork, pos: &Position) -> i32 {
 /// passed: the side to move is read from `pos`). An accumulator never filled falls back
 /// to [`evaluate`].
 #[inline]
-pub fn evaluate_with(net: &NagisaNetwork, acc: &Accumulator, pos: &Position) -> i32 {
+pub fn evaluate_with(net: &Threat32Network, acc: &Accumulator, pos: &Position) -> i32 {
     acc.state().evaluate(&net.model, pos)
 }
 
 /// The progress bucket (= dense network) the evaluation of `pos` uses, or `None` where
 /// the evaluation is the reference's early zero.
-pub fn layer_stack_index(net: &NagisaNetwork, pos: &Position) -> Option<usize> {
+pub fn layer_stack_index(net: &Threat32Network, pos: &Position) -> Option<usize> {
     eval::evaluate_parts(&net.model, pos).map(|(bucket, _)| bucket)
 }

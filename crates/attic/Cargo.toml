@@ -38,10 +38,9 @@ sfnn_halfkahm2txd_768_15_32_k3k3 = ["attic-protocol/sfnn_halfkahm2txd_768_15_32_
 p2nnue_halfkahm_1024_15_32_opn_kh = ["attic-protocol/p2nnue_halfkahm_1024_15_32_opn_kh", "p2nnue"]
 # HalfKA_hm2 + Threat, 1024-32-32, eight progress buckets.
 # 10.00beta only: it turns on `yo10`, `quick-draw` and `ref_check_time` (also under `--no-default-features`).
-sfnn_halfkahm2_threat_1024_32_32_progress8 = ["nagisa-v5"]
-nagisa-v5 = [
-    "attic-protocol/nagisa-v5",
-    "attic-state/nagisa-v5",
+sfnn_halfkahm2_threat_1024_32_32_progress8 = [
+    "attic-protocol/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "attic-state/sfnn_halfkahm2_threat_1024_32_32_progress8",
     "yo10",
     "quick-draw",
     "ref_check_time",

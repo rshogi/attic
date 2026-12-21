@@ -30,13 +30,13 @@
 //! hit, and the Search layer validates every TT move against the actual
 //! position before trusting it.
 //!
-//! # NAGISA v5 layout
+//! # threat32 layout
 //!
-//! With `feature = "nagisa-v5"` the whole table switches to the layout of the
-//! reference's `USE_NAGISA_SHOGI_TT` (see [`nagisa`]): 64-byte clusters of four
+//! With `feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"` the whole table switches to the layout of the
+//! reference's `USE_NAGISA_SHOGI_TT` (see [`threat32`]): 64-byte clusters of four
 //! 16-byte entries, each storing a full 64-bit signature, keyed by a 128-bit
 //! position key whose low 64 bits choose the cluster and whose high 64 bits are
-//! the signature. The `*_nagisa` methods take that `u128` key and a `proven`
+//! the signature. The `*_threat32` methods take that `u128` key and a `proven`
 //! flag; the plain `u64` methods keep working, treating `k` as the 128-bit key
 //! `k << 64 | k`. The feature takes precedence over `tt-v940`, which only
 //! affects the default layout.
@@ -51,16 +51,16 @@ use std::mem::size_of;
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 use std::slice;
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 use std::sync::atomic::{AtomicI16, AtomicU16, AtomicU64};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::large_page;
 
-#[cfg(feature = "nagisa-v5")]
-pub mod nagisa;
-#[cfg(feature = "nagisa-v5")]
-use nagisa::{CLUSTER_SIZE, Cluster};
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+pub mod threat32;
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+use threat32::{CLUSTER_SIZE, Cluster};
 
 /// The single memory ordering used for every entry field access, matching the
 /// reference's unsynchronised reads and writes.
@@ -82,7 +82,7 @@ pub const DEPTH_NONE: Depth = -3;
 pub const VALUE_NONE: Value = 32002;
 
 /// `VALUE_INFINITE`. A stored value at or beyond it is not a search result.
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 const VALUE_INFINITE: Value = 32001;
 
 /// `VALUE_TB_WIN_IN_MAX_PLY` (`VALUE_MATE − MAX_PLY`): the smallest decisive
@@ -103,17 +103,23 @@ const PV_SHIFT: u8 = BOUND_SHIFT + 2;
 const PV_MASK: u8 = 1 << PV_SHIFT;
 
 /// Number of entries per cluster.
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 const CLUSTER_SIZE: usize = 3;
 
 /// Width of an in-cluster tag: the low bits of the position key. The `tt-v940`
 /// layout (YaneuraOu 9.40, which p2shogi v9 is built on) keeps a 16-bit tag in
 /// each entry; the clusters, the index and the replacement are otherwise the same.
-#[cfg(not(any(feature = "tt-v940", feature = "nagisa-v5")))]
+#[cfg(not(any(
+    feature = "tt-v940",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+)))]
 const KEY_BITS: u32 = 21;
-#[cfg(all(feature = "tt-v940", not(feature = "nagisa-v5")))]
+#[cfg(all(
+    feature = "tt-v940",
+    not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")
+))]
 const KEY_BITS: u32 = 16;
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 const KEY_MASK: u64 = (1 << KEY_BITS) - 1;
 
 /// Bound type of a stored value. The discriminants matter:
@@ -161,9 +167,9 @@ pub struct TTData {
     /// Whether this was a PV node.
     pub is_pv: bool,
     /// Whether the entry holds a proven sentinel (TT value
-    /// [`nagisa::PROVEN_WIN_VALUE`] or [`nagisa::PROVEN_LOSS_VALUE`] stored with
+    /// [`threat32::PROVEN_WIN_VALUE`] or [`threat32::PROVEN_LOSS_VALUE`] stored with
     /// `proven = true`). Always `false` on a miss.
-    #[cfg(feature = "nagisa-v5")]
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     pub proven: bool,
 }
 
@@ -178,7 +184,7 @@ impl TTData {
             depth: DEPTH_NONE,
             bound: Bound::None,
             is_pv: false,
-            #[cfg(feature = "nagisa-v5")]
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             proven: false,
         }
     }
@@ -206,7 +212,7 @@ fn is_decisive(v: Value) -> bool {
 /// owning [`Cluster`]'s `keys` word. `#[repr(C)]` pins the layout so that a
 /// [`Cluster`] is exactly 32 bytes and the `clusterCount` arithmetic matches
 /// the reference.
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 #[repr(C)]
 #[derive(Default)]
 struct TTEntry {
@@ -222,7 +228,7 @@ struct TTEntry {
     eval16: AtomicI16,
 }
 
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 impl TTEntry {
     /// Decode the packed bitfields into external types (`TTEntry::read`).
     /// Under contention the six independent loads can straddle a concurrent
@@ -266,7 +272,7 @@ impl TTEntry {
 /// A cluster: the [`KEY_BITS`]-bit tags of its [`CLUSTER_SIZE`] entries packed
 /// into one word (entry `i` at bit `KEY_BITS · i`; bit 63 is always clear),
 /// then the entries. Entries in one cluster share a hash slot.
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 #[repr(C)]
 #[derive(Default)]
 struct Cluster {
@@ -274,7 +280,7 @@ struct Cluster {
     entry: [TTEntry; CLUSTER_SIZE],
 }
 
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 impl Cluster {
     /// The tag stored for entry `i`, from a `keys` word read once.
     #[inline]
@@ -399,7 +405,7 @@ impl Cluster {
 
 // The `clusterCount` arithmetic assumes a 32-byte cluster, so a layout
 // regression must be a compile error.
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 const _: () = assert!(size_of::<Cluster>() == 32);
 
 /// Base alignment of the cluster allocation, an alias for the shared
@@ -445,7 +451,7 @@ impl ClusterArray {
             return Self::empty();
         }
 
-        // A `Cluster` is 32 (64 under NAGISA) bytes, so the product cannot overflow for any table
+        // A `Cluster` is 32 (64 under threat32) bytes, so the product cannot overflow for any table
         // size the driver can request.
         let bytes = cluster_count * size_of::<Cluster>();
         let (raw, layout) = large_page::alloc_zeroed_large(bytes);
@@ -804,7 +810,7 @@ impl TranspositionTable {
 
     /// Shared probe: the cluster is chosen by `index_key` with `side_to_move`
     /// folded into bit 0, and the entry by `signature` (the in-cluster tag's
-    /// source in the default layout, the full stored signature under NAGISA).
+    /// source in the default layout, the full stored signature under threat32).
     #[inline]
     fn locate_in(
         &self,
@@ -885,7 +891,7 @@ pub struct TTWriter<'a> {
 impl TTWriter<'_> {
     /// Store data into the targeted entry, subject to the replacement policy
     /// (`TTWriter::write`). `key` is the full 64-bit position key (its low 21
-    /// bits become the stored tag; under NAGISA the whole key, as the 128-bit
+    /// bits become the stored tag; under threat32 the whole key, as the 128-bit
     /// key `key << 64 | key`, never proven); `mv` is the 16-bit move fragment;
     /// `generation` is the current [`TranspositionTable::generation`].
     #[inline]
@@ -901,11 +907,11 @@ impl TTWriter<'_> {
         eval: Value,
         generation: u8,
     ) {
-        #[cfg(not(feature = "nagisa-v5"))]
+        #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
         self.cluster.save(
             self.index, key, value, pv, bound, depth, mv, eval, generation,
         );
-        #[cfg(feature = "nagisa-v5")]
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         self.cluster.save(
             self.index, key, value, pv, bound, depth, mv, eval, generation, false,
         );
@@ -975,10 +981,10 @@ mod alloc_tests {
     fn fresh_allocation_is_zeroed() {
         let a = ClusterArray::alloc(4096);
         for cluster in a.iter() {
-            #[cfg(not(feature = "nagisa-v5"))]
+            #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
             assert_eq!(cluster.keys.load(REL), 0);
             for e in &cluster.entry {
-                #[cfg(feature = "nagisa-v5")]
+                #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
                 assert_eq!(e.key.load(REL), 0);
                 assert!(!e.is_occupied());
                 assert_eq!(e.gen_bound8.load(REL), 0);

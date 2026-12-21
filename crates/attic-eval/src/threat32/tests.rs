@@ -1,5 +1,5 @@
 //! Unit checks of the index arithmetic and the dense head. The real model is hundreds of
-//! megabytes and lives outside the repository; `tests/nagisa_v5_parity.rs` compares it
+//! megabytes and lives outside the repository; `tests/threat32_parity.rs` compares it
 //! with the reference engine's evaluations when it is given one.
 
 use attic_state::{Color, Piece, PieceKind};

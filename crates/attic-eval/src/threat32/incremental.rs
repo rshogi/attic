@@ -1,4 +1,4 @@
-//! NAGISA v5's accumulator, kept incrementally along the search path.
+//! Threat32's accumulator, kept incrementally along the search path.
 //!
 //! The reference rebuilds everything at every evaluation; [`super::eval`] still does,
 //! and stays the oracle. This module reaches the same two `i16` sums by difference,

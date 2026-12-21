@@ -1,11 +1,11 @@
-//! NAGISA v5 in the standard YaneuraOu NNUE layout: the primary `nn.bin` format.
+//! Threat32 in the standard YaneuraOu NNUE layout: the primary `nn.bin` format.
 //!
 //! All little-endian, no padding anywhere:
 //!
 //! ```text
 //! u32 version            0x7AF32F16
 //! u32 file hash          FT_HASH ^ NET_HASH (0x6A450DF6)
-//! u32 arch length, then the architecture string (ASCII, exactly ARCH)
+//! u32 arch length, then the architecture string (ASCII, exactly ARCH or LEGACY_ARCH)
 //! u32 FT_HASH            0x5F134AB8
 //! i16[1024]              transformer bias
 //! i16[73305][1024]       HalfKA_hm2 rows
@@ -19,7 +19,7 @@
 //! end of file, exactly: nothing follows the eighth stack
 //! ```
 //!
-//! NAGISA's four feature tables are raw little-endian sidecars beside `nn.bin` in the
+//! the four feature tables are raw little-endian sidecars beside `nn.bin` in the
 //! same `EvalDir`, each of exactly its size, with no header:
 //!
 //! ```text
@@ -31,9 +31,17 @@
 //!
 //! The dense weights are stored output-major, as every NNUE file stores them; the
 //! evaluator keeps the reference's packed order (groups of four inputs by 32 outputs),
-//! so they are repacked on load. Anything else (another version, hash or string, a
-//! short read, a byte after the eighth stack, a missing sidecar or one of the wrong
-//! size, an attack class out of range) fails the load.
+//! so they are repacked on load.
+//!
+//! Two architecture strings are accepted, identical but for the network name:
+//! [`ARCH`] (`Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8`, what is written now)
+//! and [`LEGACY_ARCH`] (`Network=NAGISA_V5_1024_32_32`, the older files). Everything
+//! else in the file, the hashes included, is the same in both. The string's length
+//! is part of the file's, so each string pairs with exactly one file length
+//! ([`network_size_for`]) and a file whose length belongs to the other string is
+//! rejected. Anything else (another version, hash or string, a short read, a byte
+//! after the eighth stack, a missing sidecar or one of the wrong size, an attack class
+//! out of range) fails the load.
 
 use std::io::Read;
 use std::path::Path;
@@ -47,8 +55,15 @@ use crate::types::NnueError;
 pub(super) const VERSION: u32 = 0x7AF3_2F16;
 pub(super) const FT_HASH: u32 = 0x5F13_4AB8;
 pub(super) const NET_HASH: u32 = 0x3556_474E;
+/// The architecture string written now.
 pub(super) const ARCH: &str = "ModelType=SFNNWithoutPsqt;Features=HalfKA_hm2(Friend)[73305->1024x2],\
+Threat=216720,Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8{LayerStack=8}";
+/// The architecture string of the older files, still read.
+pub(super) const LEGACY_ARCH: &str = "ModelType=SFNNWithoutPsqt;Features=HalfKA_hm2(Friend)[73305->1024x2],\
 Threat=216720,Network=NAGISA_V5_1024_32_32{LayerStack=8}";
+/// Every architecture string the reader accepts. Their lengths differ, so a file's
+/// length names the one string it may carry.
+pub(super) const ARCHES: [&str; 2] = [ARCH, LEGACY_ARCH];
 
 /// Bytes of one stack in the file, its hash included.
 pub(super) const STACK_BYTES: u64 = 4 + 32 * 4 + 32 * 1024 + 32 * 4 + 32 * 64 + 4 + 128;
@@ -63,9 +78,14 @@ pub(super) const TABLES: [(&str, u64); 4] = [
     ("piece-attack-map.bin", 32 * 4),
 ];
 
-/// The file's length up to the end of the eighth stack.
+/// The length of a file carrying [`ARCH`], up to the end of the eighth stack.
 pub(super) fn network_size() -> u64 {
-    12 + ARCH.len() as u64
+    network_size_for(ARCH)
+}
+
+/// The length of a file carrying `arch`, up to the end of the eighth stack.
+pub(super) fn network_size_for(arch: &str) -> u64 {
+    12 + arch.len() as u64
         + 4
         + (WIDTH * 2) as u64
         + (PRIMARY_ROWS * WIDTH * 2) as u64
@@ -192,20 +212,34 @@ fn read_tables<R: Read>(r: &mut Le<R>) -> Result<Tables, NnueError> {
     Ok((king_piece, bases, relations, attack))
 }
 
-/// Loads an NNUE-layout `nn.bin`, which must end exactly after the eighth stack, and
-/// the four sidecars in `dir`.
-pub(super) fn load(path: &Path, dir: &Path) -> Result<Model, NnueError> {
+/// The architecture string a file of `len` bytes must carry, if any.
+pub(super) fn arch_for_size(len: u64) -> Option<&'static str> {
+    ARCHES.into_iter().find(|a| network_size_for(a) == len)
+}
+
+/// Loads an NNUE-layout `nn.bin` of `len` bytes, which must end exactly after the
+/// eighth stack and carry the architecture string that length pairs with, and the four
+/// sidecars in `dir`.
+pub(super) fn load(path: &Path, dir: &Path, len: u64) -> Result<Model, NnueError> {
+    let Some(arch) = arch_for_size(len) else {
+        return Err(invalid(format!(
+            "nn.bin is {len} bytes; a {} NNUE file is exactly {} (or {} with the older header)",
+            super::NAME,
+            network_size(),
+            network_size_for(LEGACY_ARCH)
+        )));
+    };
     let io = |source| NnueError::Io {
         path: path.display().to_string(),
         source,
     };
     let file = std::fs::File::open(path).map_err(io)?;
     // One byte past the expected length, to prove the end of the file is where it should be.
-    let limit = network_size() + 1;
+    let limit = network_size_for(arch) + 1;
     let mut r = Le {
         inner: std::io::BufReader::with_capacity(1 << 20, file.take(limit)),
     };
-    let mut model = read_network(&mut r)?;
+    let mut model = read_network(&mut r, arch)?;
     let mut probe = [0u8; 1];
     if r.inner.read(&mut probe).map_err(io)? != 0 {
         return Err(invalid("nn.bin has data after the eighth stack"));
@@ -221,19 +255,23 @@ pub(super) fn load(path: &Path, dir: &Path) -> Result<Model, NnueError> {
     Ok(model)
 }
 
-/// Everything up to the end of the eighth stack; the tables are left empty.
-fn read_network<R: Read>(r: &mut Le<R>) -> Result<Model, NnueError> {
+/// Everything up to the end of the eighth stack, whose architecture string must be
+/// `arch` (the one the file's length pairs with); the tables are left empty.
+fn read_network<R: Read>(r: &mut Le<R>, arch: &str) -> Result<Model, NnueError> {
     r.expect(VERSION, "version")?;
     r.expect(FT_HASH ^ NET_HASH, "file hash")?;
     let arch_len = r.u32("architecture length")? as usize;
-    if arch_len != ARCH.len() {
+    if arch_len != arch.len() {
         return Err(invalid(format!(
-            "architecture string is {arch_len} bytes, not {}",
-            ARCH.len()
+            "architecture string is {arch_len} bytes, but a file of this length carries one of {}",
+            arch.len()
         )));
     }
-    if r.bytes(arch_len, "the architecture string")? != ARCH.as_bytes() {
-        return Err(invalid("architecture string is not NAGISA v5's"));
+    if r.bytes(arch_len, "the architecture string")? != arch.as_bytes() {
+        return Err(invalid(format!(
+            "architecture string is not {}'s",
+            super::NAME
+        )));
     }
     r.expect(FT_HASH, "transformer hash")?;
     let bias = r.array(WIDTH, "the transformer bias", i16::from_le_bytes)?;

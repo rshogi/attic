@@ -311,20 +311,20 @@ fn insertion_partial(a: &mut [ExtMove], limit: i32) {
 
 /// The captured-piece value used by `score<CAPTURES>` / `score<EVASIONS>`.
 ///
-/// Standard builds use `Eval::PieceValue`. NAGISA v5 replaces it with the
+/// Standard builds use `Eval::PieceValue`. threat32 replaces it with the
 /// native search table `NagisaCapValue[captured & 15]`
 /// (`{0,90,315,405,495,855,990,683,15000,263,312,376,573,945,1395,0}`), indexed
 /// by the reference piece code: unpromoted pieces come from
-/// `attic_state::nagisa_capture_value`, promoted ones (not representable by a
+/// `attic_state::threat32_capture_value`, promoted ones (not representable by a
 /// bare `PieceKind`) from the table's promoted half.
-#[cfg(not(feature = "nagisa-v5"))]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 #[inline(always)]
 fn victim_value(victim: Piece) -> i32 {
     piece_value(victim)
 }
 
-/// See the non-NAGISA [`victim_value`].
-#[cfg(feature = "nagisa-v5")]
+/// See the non-threat32 [`victim_value`].
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 #[inline(always)]
 pub(crate) fn victim_value(victim: Piece) -> i32 {
     use attic_state::PieceKind::*;
@@ -338,10 +338,10 @@ pub(crate) fn victim_value(victim: Piece) -> i32 {
             Bishop => 945,
             Rook => 1395,
             // Promoted gold/king do not exist; fall back to the unpromoted entry.
-            Gold | King => attic_state::nagisa_capture_value(victim.kind),
+            Gold | King => attic_state::threat32_capture_value(victim.kind),
         }
     } else {
-        attic_state::nagisa_capture_value(victim.kind)
+        attic_state::threat32_capture_value(victim.kind)
     }
 }
 
