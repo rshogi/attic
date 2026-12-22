@@ -47,8 +47,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use attic_state::bitboard::{
-    bishop_attacks, dragon_attacks, gold_attacks, horse_attacks, king_attacks, knight_attacks,
-    lance_attacks, pawn_attacks, rook_attacks, silver_attacks,
+    bishop_attacks, dragon_attacks, file_mask, gold_attacks, horse_attacks, king_attacks,
+    knight_attacks, lance_attacks, pawn_attacks, rook_attacks, silver_attacks,
 };
 use attic_state::{Bitboard, Color, Move, Piece, PieceKind, Position, Square};
 
@@ -136,7 +136,7 @@ fn attacks_from(piece: Piece, sq: Square, occ: Bitboard) -> Bitboard {
         // share gold's feature slots below.
         (PieceKind::Pawn | PieceKind::Lance | PieceKind::Knight | PieceKind::Silver, true) => {
             gold_attacks(piece.color, sq)
-        }
+        },
         (PieceKind::Bishop, false) => bishop_attacks(sq, occ),
         (PieceKind::Rook, false) => rook_attacks(sq, occ),
         (PieceKind::Bishop, true) => horse_attacks(sq, occ),
@@ -157,28 +157,13 @@ const HAND_KINDS: [PieceKind; 7] = [
     PieceKind::Rook,
 ];
 
-/// The occupancy bitboard, rebuilt from the mailbox.
-///
-/// `Board::occupied` is crate-private to `attic-state`, and the scan is
-/// eighty-one reads once per evaluation — next to the drop scan below it does
-/// not show up.
-fn occupancy(pos: &Position) -> Bitboard {
-    let mut occ = Bitboard::empty();
-    for index in 0..Square::COUNT as u8 {
-        let sq = Square::from_index(index).expect("index < Square::COUNT is valid");
-        if pos.board().get(sq).is_some() {
-            occ.set(sq);
-        }
-    }
-    occ
-}
-
 // ---------------------------------------------------------------------------
 // Material
 // ---------------------------------------------------------------------------
 
 /// Material's board slots. The king has none, and と金・成香・成桂・成銀 share
 /// one (`mat_board_index` in `evaluate_material.cpp:37-52`).
+#[inline(always)]
 fn material_board_slot(kind: PieceKind, promoted: bool) -> Option<usize> {
     Some(match (kind, promoted) {
         (PieceKind::Pawn, false) => 0,
@@ -195,37 +180,28 @@ fn material_board_slot(kind: PieceKind, promoted: bool) -> Option<usize> {
     })
 }
 
-/// Material's 17 counts, from Black's point of view whichever side is to move.
-pub fn extract_material(pos: &Position) -> [f32; NUM_MATERIAL] {
-    let mut mat = [0.0f32; NUM_MATERIAL];
-
-    for index in 0..Square::COUNT as u8 {
-        let sq = Square::from_index(index).expect("index < Square::COUNT is valid");
-        let Some(piece) = pos.board().get(sq) else {
-            continue;
-        };
+/// Integer material counts, exact and identical to [`extract_material`].
+#[inline]
+fn extract_material_i32(pos: &Position) -> [i32; NUM_MATERIAL] {
+    let mut mat = [0i32; NUM_MATERIAL];
+    let board = pos.board();
+    for sq in board.occupied().squares() {
+        let piece = board.get(sq).expect("occupied square holds a piece");
         if let Some(at) = material_board_slot(piece.kind, piece.promoted) {
-            mat[at] += sign_of(piece.color);
+            mat[at] += if piece.color == Color::Black { 1 } else { -1 };
         }
     }
-
-    for color in [Color::Black, Color::White] {
-        let sign = sign_of(color);
-        let hand = pos.hand(color);
-        for (slot, &kind) in HAND_KINDS.iter().enumerate() {
-            mat[10 + slot] += sign * f32::from(hand.count(kind));
-        }
+    let bh = pos.hand(Color::Black);
+    let wh = pos.hand(Color::White);
+    for (slot, &kind) in HAND_KINDS.iter().enumerate() {
+        mat[10 + slot] = i32::from(bh.count(kind)) - i32::from(wh.count(kind));
     }
-
     mat
 }
 
-#[inline]
-fn sign_of(color: Color) -> f32 {
-    match color {
-        Color::Black => 1.0,
-        Color::White => -1.0,
-    }
+/// Material's 17 counts, from Black's point of view whichever side is to move.
+pub fn extract_material(pos: &Position) -> [f32; NUM_MATERIAL] {
+    extract_material_i32(pos).map(|v| v as f32)
 }
 
 // ---------------------------------------------------------------------------
@@ -236,16 +212,57 @@ fn sign_of(color: Color) -> f32 {
 const OFFSET_RANGE: usize = 17;
 const OFFSET_BIAS: i32 = 8;
 
-/// `(piece, |df|, dr)` to feature index, or -1. One table for a piece standing
-/// on the board and one for a piece dropped onto an empty square.
+/// Precomputed mobility lookup tables for fast integer extraction.
+///
+/// * `board`: `(pt, |df|, dr) -> feature index` for board sliders (`Bishop`,
+///   `Rook`, `Horse`, `Dragon`).
+/// * `board_step`: for each `(color, step_class, sq)`, the exact `(feature_idx, count)`
+///   pairs contributed by a step piece on `sq` (independent of occupancy).
+/// * `board_lance_base`: base feature index for board lance (`d = 1..=8` are contiguous).
+/// * `hand_step`: for each `(color, step_hand_kind)` in `[Pawn, Knight, Silver, Gold]`,
+///   the legal-rank drop mask and per-direction `(feature_idx, valid_from_mask)` so the
+///   entire 81-square hand drop loop collapses into 1..6 bitboard `popcount`s.
+/// * `hand_lance_legal` / `hand_lance_base`: legal drop mask and base feature index
+///   for hand lance (`d = 1..=8` are contiguous).
+/// * `hand_bishop_at` / `hand_rook_at`: flat `81 x 81` feature index tables in Black's
+///   frame (`[sq * 81 + target]` for Black, `[target * 81 + sq]` for White).
+type BoardStepTable = [[[(u8, u8); 5]; 81]; 10];
+
 struct IndexTables {
     board: Vec<i16>,
-    hand: Vec<i16>,
+    board_step: Box<BoardStepTable>,
+    board_step_len: Box<[[u8; 81]; 10]>,
+    board_lance_base: usize,
+    hand_step_legal: [[Bitboard; 4]; 2],
+    hand_step_dirs: [[[(u8, Bitboard); 6]; 4]; 2],
+    hand_step_len: [[usize; 4]; 2],
+    hand_lance_legal: [Bitboard; 2],
+    hand_lance_base: usize,
+    hand_bishop_at: Box<[u8; 81 * 81]>,
+    hand_rook_at: Box<[u8; 81 * 81]>,
 }
 
 fn slot(pt: usize, df: i32, dr: i32) -> usize {
     (pt * OFFSET_RANGE + (df.abs() + OFFSET_BIAS) as usize) * OFFSET_RANGE
         + (dr + OFFSET_BIAS) as usize
+}
+
+/// A pawn or lance may not sit on the last rank, a knight not on the last two.
+///
+/// Nothing else about the drop is checked, matching
+/// `humanlike_eval.cpp:229-236`: no drop-pawn-mate test, and no legality of
+/// the resulting position.
+#[inline]
+fn drop_legal_rank(color: Color, kind: PieceKind, rank: i32) -> bool {
+    let rel = match color {
+        Color::Black => rank,
+        Color::White => 8 - rank,
+    };
+    match kind {
+        PieceKind::Pawn | PieceKind::Lance => rel != 0,
+        PieceKind::Knight => rel != 0 && rel != 1,
+        _ => true,
+    }
 }
 
 /// Builds the tables in shielune's registration order
@@ -261,6 +278,17 @@ fn index_tables() -> IndexTables {
     let mut hand = vec![-1i16; NUM_PIECE_TYPES * OFFSET_RANGE * OFFSET_RANGE];
     let mut idx: i16 = 0;
 
+    let pawn = pt_index(PieceKind::Pawn, false);
+    let lance = pt_index(PieceKind::Lance, false);
+    let knight = pt_index(PieceKind::Knight, false);
+    let silver = pt_index(PieceKind::Silver, false);
+    let gold = pt_index(PieceKind::Gold, false);
+    let king = pt_index(PieceKind::King, false);
+    let bishop = pt_index(PieceKind::Bishop, false);
+    let rook = pt_index(PieceKind::Rook, false);
+    let horse = pt_index(PieceKind::Bishop, true);
+    let dragon = pt_index(PieceKind::Rook, true);
+
     {
         let mut add = |pt: usize, df: i32, dr: i32| {
             let at = slot(pt, df, dr);
@@ -269,16 +297,6 @@ fn index_tables() -> IndexTables {
                 idx += 1;
             }
         };
-        let pawn = pt_index(PieceKind::Pawn, false);
-        let lance = pt_index(PieceKind::Lance, false);
-        let knight = pt_index(PieceKind::Knight, false);
-        let silver = pt_index(PieceKind::Silver, false);
-        let gold = pt_index(PieceKind::Gold, false);
-        let king = pt_index(PieceKind::King, false);
-        let bishop = pt_index(PieceKind::Bishop, false);
-        let rook = pt_index(PieceKind::Rook, false);
-        let horse = pt_index(PieceKind::Bishop, true);
-        let dragon = pt_index(PieceKind::Rook, true);
 
         add(pawn, 0, -1);
         for d in 1..=8 {
@@ -325,7 +343,6 @@ fn index_tables() -> IndexTables {
     // と金・成香・成桂・成銀 have no slots of their own; they share gold's four
     // (`alias_to` in `humanlike_eval.cpp:102-105`). Gold's row holds exactly
     // those four entries, so copying the row is the aliasing.
-    let gold = pt_index(PieceKind::Gold, false);
     for kind in [
         PieceKind::Pawn,
         PieceKind::Lance,
@@ -347,13 +364,6 @@ fn index_tables() -> IndexTables {
                 idx += 1;
             }
         };
-        let pawn = pt_index(PieceKind::Pawn, false);
-        let lance = pt_index(PieceKind::Lance, false);
-        let knight = pt_index(PieceKind::Knight, false);
-        let silver = pt_index(PieceKind::Silver, false);
-        let gold = pt_index(PieceKind::Gold, false);
-        let bishop = pt_index(PieceKind::Bishop, false);
-        let rook = pt_index(PieceKind::Rook, false);
 
         add(pawn, 0, -1);
         for d in 1..=8 {
@@ -378,27 +388,358 @@ fn index_tables() -> IndexTables {
     }
     assert_eq!(idx as usize, NUM_MOBILITY, "total feature count");
 
-    IndexTables { board, hand }
+    let board_lance_base = board[slot(lance, 0, -1)] as usize;
+    let hand_lance_base = hand[slot(lance, 0, -1)] as usize;
+    for d in 1..=8 {
+        assert_eq!(
+            board[slot(lance, 0, -d)] as usize,
+            board_lance_base + (d - 1) as usize
+        );
+        assert_eq!(
+            hand[slot(lance, 0, -d)] as usize,
+            hand_lance_base + (d - 1) as usize
+        );
+    }
+
+    // Precompute board step-piece contributions per (color, step_class, sq).
+    let step_kinds = [
+        PieceKind::Pawn,
+        PieceKind::Knight,
+        PieceKind::Silver,
+        PieceKind::Gold,
+        PieceKind::King,
+    ];
+    let mut board_step = Box::new([[[(0u8, 0u8); 5]; 81]; 10]);
+    let mut board_step_len = Box::new([[0u8; 81]; 10]);
+    for color in [Color::Black, Color::White] {
+        for (si, &kind) in step_kinds.iter().enumerate() {
+            let row_idx = color.index() * 5 + si;
+            let piece = Piece::new(kind, color);
+            let pt = pt_index(kind, false);
+            for sq_i in 0..81u8 {
+                let sq = Square::from_index(sq_i).expect("valid square");
+                let (sf, sr) = (i32::from(sq.file()), i32::from(sq.rank()));
+                let mut entries = [(0u8, 0u8); 5];
+                let mut len = 0usize;
+                for target in attacks_from(piece, sq, Bitboard::EMPTY).squares() {
+                    let df = i32::from(target.file()) - sf;
+                    let mut dr = i32::from(target.rank()) - sr;
+                    if color == Color::White {
+                        dr = -dr;
+                    }
+                    let at = board[slot(pt, df, dr)];
+                    if at >= 0 {
+                        let at_u8 = at as u8;
+                        if let Some(slot_e) = entries[..len].iter_mut().find(|e| e.0 == at_u8) {
+                            slot_e.1 += 1;
+                        } else {
+                            entries[len] = (at_u8, 1);
+                            len += 1;
+                        }
+                    }
+                }
+                board_step[row_idx][sq_i as usize] = entries;
+                board_step_len[row_idx][sq_i as usize] = len as u8;
+            }
+        }
+    }
+
+    // Precompute hand step-piece legal masks and per-direction valid_from masks.
+    let hand_step_kinds = [
+        PieceKind::Pawn,
+        PieceKind::Knight,
+        PieceKind::Silver,
+        PieceKind::Gold,
+    ];
+    let hand_step_offsets: [&[(i32, i32)]; 4] = [
+        &[(0, -1)],
+        &[(-1, -2), (1, -2)],
+        &[(-1, -1), (0, -1), (1, -1), (-1, 1), (1, 1)],
+        &[(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (0, 1)],
+    ];
+    let mut hand_step_legal = [[Bitboard::EMPTY; 4]; 2];
+    let mut hand_step_dirs = [[[(0u8, Bitboard::EMPTY); 6]; 4]; 2];
+    let mut hand_step_len = [[0usize; 4]; 2];
+    let mut hand_lance_legal = [Bitboard::EMPTY; 2];
+
+    for color in [Color::Black, Color::White] {
+        let ci = color.index();
+        for sq_i in 0..81u8 {
+            let sq = Square::from_index(sq_i).expect("valid square");
+            if drop_legal_rank(color, PieceKind::Lance, i32::from(sq.rank())) {
+                hand_lance_legal[ci].set(sq);
+            }
+        }
+        for (ki, &kind) in hand_step_kinds.iter().enumerate() {
+            let pt = pt_index(kind, false);
+            for sq_i in 0..81u8 {
+                let sq = Square::from_index(sq_i).expect("valid square");
+                if drop_legal_rank(color, kind, i32::from(sq.rank())) {
+                    hand_step_legal[ci][ki].set(sq);
+                }
+            }
+            let offs = hand_step_offsets[ki];
+            hand_step_len[ci][ki] = offs.len();
+            for (di, &(df, dr_rel)) in offs.iter().enumerate() {
+                let at = hand[slot(pt, df, dr_rel)];
+                assert!(at >= 0, "hand step offset must map to valid feature");
+                let dr = if color == Color::Black {
+                    dr_rel
+                } else {
+                    -dr_rel
+                };
+                let mut valid_from = Bitboard::EMPTY;
+                for sq_i in 0..81u8 {
+                    let sq = Square::from_index(sq_i).expect("valid square");
+                    let tf = i32::from(sq.file()) + df;
+                    let tr = i32::from(sq.rank()) + dr;
+                    if (0..9).contains(&tf) && (0..9).contains(&tr) {
+                        valid_from.set(sq);
+                    }
+                }
+                hand_step_dirs[ci][ki][di] = (at as u8, valid_from);
+            }
+        }
+    }
+
+    // Flat 81x81 lookup tables for hand bishop and rook in Black's orientation.
+    let mut hand_bishop_at = Box::new([0u8; 81 * 81]);
+    let mut hand_rook_at = Box::new([0u8; 81 * 81]);
+    for sq_i in 0..81u8 {
+        let sq = Square::from_index(sq_i).expect("valid square");
+        let (sf, sr) = (i32::from(sq.file()), i32::from(sq.rank()));
+        for t_i in 0..81u8 {
+            let t = Square::from_index(t_i).expect("valid square");
+            let df = i32::from(t.file()) - sf;
+            let dr = i32::from(t.rank()) - sr;
+            let ab = hand[slot(bishop, df, dr)];
+            if ab >= 0 {
+                hand_bishop_at[sq_i as usize * 81 + t_i as usize] = ab as u8;
+            }
+            let ar = hand[slot(rook, df, dr)];
+            if ar >= 0 {
+                hand_rook_at[sq_i as usize * 81 + t_i as usize] = ar as u8;
+            }
+        }
+    }
+
+    IndexTables {
+        board,
+        board_step,
+        board_step_len,
+        board_lance_base,
+        hand_step_legal,
+        hand_step_dirs,
+        hand_step_len,
+        hand_lance_legal,
+        hand_lance_base,
+        hand_bishop_at,
+        hand_rook_at,
+    }
 }
 
 static TABLES: LazyLock<IndexTables> = LazyLock::new(index_tables);
 
-/// A pawn or lance may not sit on the last rank, a knight not on the last two.
-///
-/// Nothing else about the drop is checked, matching
-/// `humanlike_eval.cpp:229-236`: no drop-pawn-mate test, and no legality of
-/// the resulting position.
-#[inline]
-fn drop_legal_rank(color: Color, kind: PieceKind, rank: i32) -> bool {
-    let rel = match color {
-        Color::Black => rank,
-        Color::White => 8 - rank,
-    };
-    match kind {
-        PieceKind::Pawn | PieceKind::Lance => rel != 0,
-        PieceKind::Knight => rel != 0 && rel != 1,
-        _ => true,
+/// Integer mobility counts, exact and identical to [`extract_mobility`].
+fn extract_mobility_i32(pos: &Position) -> [i32; NUM_MOBILITY] {
+    let mut mob = [0i32; NUM_MOBILITY];
+    let tables = &*TABLES;
+    let board = pos.board();
+    let occ = board.occupied();
+
+    // Files each side already has an unpromoted pawn on, as a bitboard mask.
+    let mut pawn_files_bb = [Bitboard::EMPTY; Color::COUNT];
+
+    for sq in occ.squares() {
+        let piece = board.get(sq).expect("occupied square holds a piece");
+        let ci = piece.color.index();
+        let sign: i32 = if piece.color == Color::Black { 1 } else { -1 };
+
+        match (piece.kind, piece.promoted) {
+            (PieceKind::Pawn, false) => {
+                pawn_files_bb[ci] |= file_mask(sq.file());
+                let row = ci * 5;
+                let sq_i = sq.index() as usize;
+                let len = tables.board_step_len[row][sq_i] as usize;
+                for &(at, cnt) in &tables.board_step[row][sq_i][..len] {
+                    mob[at as usize] += sign * i32::from(cnt);
+                }
+            },
+            (PieceKind::Knight, false) => {
+                let row = ci * 5 + 1;
+                let sq_i = sq.index() as usize;
+                let len = tables.board_step_len[row][sq_i] as usize;
+                for &(at, cnt) in &tables.board_step[row][sq_i][..len] {
+                    mob[at as usize] += sign * i32::from(cnt);
+                }
+            },
+            (PieceKind::Silver, false) => {
+                let row = ci * 5 + 2;
+                let sq_i = sq.index() as usize;
+                let len = tables.board_step_len[row][sq_i] as usize;
+                for &(at, cnt) in &tables.board_step[row][sq_i][..len] {
+                    mob[at as usize] += sign * i32::from(cnt);
+                }
+            },
+            (PieceKind::Gold, _)
+            | (PieceKind::Pawn | PieceKind::Lance | PieceKind::Knight | PieceKind::Silver, true) =>
+            {
+                let row = ci * 5 + 3;
+                let sq_i = sq.index() as usize;
+                let len = tables.board_step_len[row][sq_i] as usize;
+                for &(at, cnt) in &tables.board_step[row][sq_i][..len] {
+                    mob[at as usize] += sign * i32::from(cnt);
+                }
+            },
+            (PieceKind::King, _) => {
+                let row = ci * 5 + 4;
+                let sq_i = sq.index() as usize;
+                let len = tables.board_step_len[row][sq_i] as usize;
+                for &(at, cnt) in &tables.board_step[row][sq_i][..len] {
+                    mob[at as usize] += sign * i32::from(cnt);
+                }
+            },
+            (PieceKind::Lance, false) => {
+                let k = lance_attacks(piece.color, sq, occ).popcount() as usize;
+                let base = tables.board_lance_base;
+                for slot_m in &mut mob[base..base + k] {
+                    *slot_m += sign;
+                }
+            },
+            _ => {
+                let row = pt_index(piece.kind, piece.promoted) * OFFSET_RANGE * OFFSET_RANGE;
+                let (sf, sr) = (i32::from(sq.file()), i32::from(sq.rank()));
+                for target in attacks_from(piece, sq, occ).squares() {
+                    let df = i32::from(target.file()) - sf;
+                    let mut dr = i32::from(target.rank()) - sr;
+                    if piece.color == Color::White {
+                        dr = -dr;
+                    }
+                    let at = tables.board[row
+                        + (df.abs() + OFFSET_BIAS) as usize * OFFSET_RANGE
+                        + (dr + OFFSET_BIAS) as usize];
+                    if at >= 0 {
+                        mob[at as usize] += sign;
+                    }
+                }
+            },
+        }
     }
+
+    let empty = Bitboard::FULL.and_not(occ);
+    let bh = pos.hand(Color::Black);
+    let wh = pos.hand(Color::White);
+    let hands = [bh, wh];
+
+    // Hand step pieces (Pawn, Knight, Silver, Gold): O(1) popcounts per direction.
+    let hand_step_kinds = [
+        PieceKind::Pawn,
+        PieceKind::Knight,
+        PieceKind::Silver,
+        PieceKind::Gold,
+    ];
+    for (ci, hand) in hands.iter().enumerate() {
+        let sign: i32 = if ci == 0 { 1 } else { -1 };
+        for (ki, &kind) in hand_step_kinds.iter().enumerate() {
+            let count = hand.count(kind);
+            if count == 0 {
+                continue;
+            }
+            let w = sign * i32::from(count);
+            let mut legal = empty & tables.hand_step_legal[ci][ki];
+            if kind == PieceKind::Pawn {
+                legal = legal.and_not(pawn_files_bb[ci]);
+            }
+            let len = tables.hand_step_len[ci][ki];
+            for &(at, valid_from) in &tables.hand_step_dirs[ci][ki][..len] {
+                mob[at as usize] += w * (legal & valid_from).popcount() as i32;
+            }
+        }
+
+        // Hand lance: popcount ray length per legal empty square + 8-step suffix sum.
+        let lance_cnt = hand.count(PieceKind::Lance);
+        if lance_cnt > 0 {
+            let color = if ci == 0 { Color::Black } else { Color::White };
+            let w = sign * i32::from(lance_cnt);
+            let legal = empty & tables.hand_lance_legal[ci];
+            let mut by_len = [0i32; 9];
+            for sq in legal.squares() {
+                by_len[lance_attacks(color, sq, occ).popcount() as usize] += 1;
+            }
+            let base = tables.hand_lance_base;
+            let mut acc = 0i32;
+            for d in (1..=8).rev() {
+                acc += by_len[d];
+                mob[base + d - 1] += w * acc;
+            }
+        }
+    }
+
+    // Hand bishop: share bishop_attacks(sq, occ) when both sides hold a bishop.
+    let bb_cnt = i32::from(bh.count(PieceKind::Bishop));
+    let wb_cnt = i32::from(wh.count(PieceKind::Bishop));
+    if (bb_cnt | wb_cnt) != 0 {
+        let lut = &*tables.hand_bishop_at;
+        if bb_cnt > 0 && wb_cnt > 0 {
+            for sq in empty.squares() {
+                let sq_i = sq.index() as usize;
+                let row = sq_i * 81;
+                for target in bishop_attacks(sq, occ).squares() {
+                    let t_i = target.index() as usize;
+                    mob[lut[row + t_i] as usize] += bb_cnt;
+                    mob[lut[t_i * 81 + sq_i] as usize] -= wb_cnt;
+                }
+            }
+        } else if bb_cnt > 0 {
+            for sq in empty.squares() {
+                let row = sq.index() as usize * 81;
+                for target in bishop_attacks(sq, occ).squares() {
+                    mob[lut[row + target.index() as usize] as usize] += bb_cnt;
+                }
+            }
+        } else {
+            for sq in empty.squares() {
+                let sq_i = sq.index() as usize;
+                for target in bishop_attacks(sq, occ).squares() {
+                    mob[lut[target.index() as usize * 81 + sq_i] as usize] -= wb_cnt;
+                }
+            }
+        }
+    }
+
+    // Hand rook: share rook_attacks(sq, occ) when both sides hold a rook.
+    let br_cnt = i32::from(bh.count(PieceKind::Rook));
+    let wr_cnt = i32::from(wh.count(PieceKind::Rook));
+    if (br_cnt | wr_cnt) != 0 {
+        let lut = &*tables.hand_rook_at;
+        if br_cnt > 0 && wr_cnt > 0 {
+            for sq in empty.squares() {
+                let sq_i = sq.index() as usize;
+                let row = sq_i * 81;
+                for target in rook_attacks(sq, occ).squares() {
+                    let t_i = target.index() as usize;
+                    mob[lut[row + t_i] as usize] += br_cnt;
+                    mob[lut[t_i * 81 + sq_i] as usize] -= wr_cnt;
+                }
+            }
+        } else if br_cnt > 0 {
+            for sq in empty.squares() {
+                let row = sq.index() as usize * 81;
+                for target in rook_attacks(sq, occ).squares() {
+                    mob[lut[row + target.index() as usize] as usize] += br_cnt;
+                }
+            }
+        } else {
+            for sq in empty.squares() {
+                let sq_i = sq.index() as usize;
+                for target in rook_attacks(sq, occ).squares() {
+                    mob[lut[target.index() as usize * 81 + sq_i] as usize] -= wr_cnt;
+                }
+            }
+        }
+    }
+
+    mob
 }
 
 /// Mobility's 164 counts, from Black's point of view whichever side is to
@@ -407,81 +748,7 @@ fn drop_legal_rank(color: Color, kind: PieceKind, rank: i32) -> bool {
 /// Black's pieces count positive either way; the caller negates the result
 /// instead, which is what `evaluate_mobility.cpp:48-58` does at the other end.
 pub fn extract_mobility(pos: &Position) -> [f32; NUM_MOBILITY] {
-    let mut mob = [0.0f32; NUM_MOBILITY];
-    let tables = &*TABLES;
-    let occ = occupancy(pos);
-
-    // Files each side already has a pawn on, so a pawn drop can skip them.
-    let mut pawn_files = [[false; 9]; Color::COUNT];
-
-    for sq in occ.squares() {
-        let piece = pos.board().get(sq).expect("occupancy came from the board");
-        let sign = sign_of(piece.color);
-
-        if piece.kind == PieceKind::Pawn && !piece.promoted {
-            pawn_files[piece.color.index()][sq.file() as usize] = true;
-        }
-
-        let row = pt_index(piece.kind, piece.promoted) * OFFSET_RANGE * OFFSET_RANGE;
-        let (sf, sr) = (i32::from(sq.file()), i32::from(sq.rank()));
-        for target in attacks_from(piece, sq, occ).squares() {
-            let df = i32::from(target.file()) - sf;
-            let mut dr = i32::from(target.rank()) - sr;
-            if piece.color == Color::White {
-                dr = -dr;
-            }
-            let at = tables.board[row
-                + (df.abs() + OFFSET_BIAS) as usize * OFFSET_RANGE
-                + (dr + OFFSET_BIAS) as usize];
-            if at >= 0 {
-                mob[at as usize] += sign;
-            }
-        }
-    }
-
-    for color in [Color::Black, Color::White] {
-        let sign = sign_of(color);
-        let pawn_files = &pawn_files[color.index()];
-        let hand = pos.hand(color);
-
-        for &kind in &HAND_KINDS {
-            let count = hand.count(kind);
-            if count == 0 {
-                continue;
-            }
-            let piece = Piece::new(kind, color);
-            let row = pt_index(kind, false) * OFFSET_RANGE * OFFSET_RANGE;
-
-            for index in 0..Square::COUNT as u8 {
-                let sq = Square::from_index(index).expect("index < Square::COUNT is valid");
-                if occ.test(sq) {
-                    continue;
-                }
-                let (sf, sr) = (i32::from(sq.file()), i32::from(sq.rank()));
-                if !drop_legal_rank(color, kind, sr) {
-                    continue;
-                }
-                if kind == PieceKind::Pawn && pawn_files[sq.file() as usize] {
-                    continue;
-                }
-                for target in attacks_from(piece, sq, occ).squares() {
-                    let df = i32::from(target.file()) - sf;
-                    let mut dr = i32::from(target.rank()) - sr;
-                    if color == Color::White {
-                        dr = -dr;
-                    }
-                    let at = tables.hand[row
-                        + (df.abs() + OFFSET_BIAS) as usize * OFFSET_RANGE
-                        + (dr + OFFSET_BIAS) as usize];
-                    if at >= 0 {
-                        mob[at as usize] += sign * f32::from(count);
-                    }
-                }
-            }
-        }
-    }
-
-    mob
+    extract_mobility_i32(pos).map(|v| v as f32)
 }
 
 // ---------------------------------------------------------------------------
@@ -531,9 +798,9 @@ pub fn load_network_with_warnings(path: &Path) -> Result<(HceNetwork, Vec<String
 /// the two agree on the last unit rather than nearly agreeing.
 pub fn evaluate(net: &HceNetwork, pos: &Position) -> i32 {
     #[cfg(feature = "hce_material_17")]
-    let (features, clamp) = (extract_material(pos), None::<f64>);
+    let (features, clamp) = (extract_material_i32(pos), None::<f64>);
     #[cfg(feature = "hce_mobility_107_57")]
-    let (features, clamp) = (extract_mobility(pos), Some(MOBILITY_CLAMP));
+    let (features, clamp) = (extract_mobility_i32(pos), Some(MOBILITY_CLAMP));
 
     let mut sum = 0.0f64;
     for (w, f) in net.weights().iter().zip(features.iter()) {
