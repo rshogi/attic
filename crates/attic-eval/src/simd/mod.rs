@@ -476,7 +476,7 @@ pub mod post_ft_kernel {
 pub mod post_ft_kernel {
     // Used by the SFNN chains only.
     #[allow(unused_imports)]
-    pub use super::scalar_post_ft::{affine, sqr_clipped_relu};
+    pub use super::scalar_post_ft::affine;
 
     /// [`affine`] for inputs of at most 127 (`maddubs` saturates above that).
     /// Every layer of the KP/HalfKP chain is fed `clamp(0, 127)` bytes; the SFNN
@@ -641,6 +641,22 @@ pub mod post_ft_kernel {
     pub fn clipped_relu(input: &[i32], output: &mut [u8]) {
         // SAFETY: see `ewm_one_perspective`.
         unsafe { super::avx2_post_ft::clipped_relu(input, output) }
+    }
+
+    /// Squared clipped ReLU.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn sqr_clipped_relu(input: &[i32], output: &mut [u8]) {
+        // SAFETY: see `ewm_one_perspective`.
+        unsafe { super::avx2_post_ft::sqr_clipped_relu(input, output) }
+    }
+
+    /// Fused squared + linear clipped ReLU for SFNN `fc_0 -> fc_1`.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn sqr_and_clipped_relu_into(fc_0_out: &[i32], fc_1_in: &mut [u8], hidden1: usize) {
+        // SAFETY: see `ewm_one_perspective`.
+        unsafe { super::avx2_post_ft::sqr_and_clipped_relu_into(fc_0_out, fc_1_in, hidden1) }
     }
 }
 

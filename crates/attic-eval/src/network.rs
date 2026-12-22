@@ -362,14 +362,8 @@ fn per_layer_flow_with_nnz(
             nnz,
         );
     }
-    let mut ac_0 = [0u8; HIDDEN1_DIMS];
-    post_ft_kernel::clipped_relu(&fc_0_out[..HIDDEN1_DIMS], &mut ac_0);
-    let mut ac_sqr_0 = [0u8; HIDDEN1_DIMS];
-    post_ft_kernel::sqr_clipped_relu(&fc_0_out[..HIDDEN1_DIMS], &mut ac_sqr_0);
-
     let mut fc_1_in = [0u8; FC_1_PADDED_INPUT_DIMS];
-    fc_1_in[..HIDDEN1_DIMS].copy_from_slice(&ac_sqr_0);
-    fc_1_in[HIDDEN1_DIMS..2 * HIDDEN1_DIMS].copy_from_slice(&ac_0);
+    post_ft_kernel::sqr_and_clipped_relu_into(&fc_0_out, &mut fc_1_in, HIDDEN1_DIMS);
 
     let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
     post_ft_kernel::affine_u7(
