@@ -983,18 +983,101 @@ pub unsafe fn affine_u7(
         "affine_u7 needs 7-bit inputs: maddubs saturates above 127"
     );
 
+    let rows = output.len();
+    let in_ptr = input.as_ptr();
+    let w_ptr = weights.as_ptr();
+    let b_ptr = biases.as_ptr();
+    let out_ptr = output.as_mut_ptr();
+
+    // Fast path for `in_dims == 16` (`fc_1` in halfkp768 / ka2048 / ka4096):
+    // hoist the single 16-byte input vector once outside the output-row loop
+    // instead of multiplying 16 zero-padding bytes per row.
+    if in_dims == 16 {
+        let ones128 = _mm_set1_epi16(1);
+        // SAFETY: `in_dims == 16 <= input.len()`, `weights.len() == rows * padded_in`,
+        // `16 <= padded_in`, and `biases.len() == output.len() == rows`.
+        unsafe {
+            let x = _mm_loadu_si128(in_ptr.cast::<__m128i>());
+            let mut j = 0;
+            while j + 4 <= rows {
+                let r0 = w_ptr.add(j * padded_in);
+                let r1 = r0.add(padded_in);
+                let r2 = r1.add(padded_in);
+                let r3 = r2.add(padded_in);
+
+                let a0 = _mm_madd_epi16(_mm_maddubs_epi16(x, _mm_loadu_si128(r0.cast())), ones128);
+                let a1 = _mm_madd_epi16(_mm_maddubs_epi16(x, _mm_loadu_si128(r1.cast())), ones128);
+                let a2 = _mm_madd_epi16(_mm_maddubs_epi16(x, _mm_loadu_si128(r2.cast())), ones128);
+                let a3 = _mm_madd_epi16(_mm_maddubs_epi16(x, _mm_loadu_si128(r3.cast())), ones128);
+
+                let sums = _mm_hadd_epi32(_mm_hadd_epi32(a0, a1), _mm_hadd_epi32(a2, a3));
+                let bias = _mm_loadu_si128(b_ptr.add(j).cast::<__m128i>());
+                _mm_storeu_si128(out_ptr.add(j).cast::<__m128i>(), _mm_add_epi32(sums, bias));
+                j += 4;
+            }
+            while j < rows {
+                let r = w_ptr.add(j * padded_in);
+                let a = _mm_madd_epi16(_mm_maddubs_epi16(x, _mm_loadu_si128(r.cast())), ones128);
+                let s2 = _mm_hadd_epi32(a, a);
+                let s1 = _mm_hadd_epi32(s2, s2);
+                *out_ptr.add(j) = (*b_ptr.add(j)).wrapping_add(_mm_cvtsi128_si32(s1));
+                j += 1;
+            }
+        }
+        return;
+    }
+
     if !in_dims.is_multiple_of(U8_LANES) {
         scalar_post_ft::affine(output, biases, weights, input, in_dims, padded_in);
         return;
     }
 
     let chunks = in_dims / U8_LANES;
-    let rows = output.len();
     let ones = _mm256_set1_epi16(1);
-    let in_ptr = input.as_ptr();
-    let w_ptr = weights.as_ptr();
-    let b_ptr = biases.as_ptr();
-    let out_ptr = output.as_mut_ptr();
+
+    // Fast path for `in_dims == 32` (`fc_1` in 30/32-input shapes, `fc_2` in 32-wide shapes):
+    // hoist the single 32-byte input load once outside the 4-row loop.
+    if chunks == 1 {
+        // SAFETY: `in_dims == 32 <= input.len()`, `weights.len() == rows * padded_in`,
+        // `32 <= padded_in`, and `biases.len() == output.len() == rows`.
+        unsafe {
+            let x = _mm256_loadu_si256(in_ptr.cast::<__m256i>());
+            let mut j = 0;
+            while j + 4 <= rows {
+                let r0 = w_ptr.add(j * padded_in);
+                let r1 = r0.add(padded_in);
+                let r2 = r1.add(padded_in);
+                let r3 = r2.add(padded_in);
+
+                let a0 =
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(x, _mm256_loadu_si256(r0.cast())), ones);
+                let a1 =
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(x, _mm256_loadu_si256(r1.cast())), ones);
+                let a2 =
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(x, _mm256_loadu_si256(r2.cast())), ones);
+                let a3 =
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(x, _mm256_loadu_si256(r3.cast())), ones);
+
+                let s01 = _mm256_hadd_epi32(a0, a1);
+                let s23 = _mm256_hadd_epi32(a2, a3);
+                let s = _mm256_hadd_epi32(s01, s23);
+                let sums =
+                    _mm_add_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256::<1>(s));
+                let bias = _mm_loadu_si128(b_ptr.add(j).cast::<__m128i>());
+                _mm_storeu_si128(out_ptr.add(j).cast::<__m128i>(), _mm_add_epi32(sums, bias));
+                j += 4;
+            }
+            while j < rows {
+                let r = w_ptr.add(j * padded_in);
+                let acc =
+                    _mm256_madd_epi16(_mm256_maddubs_epi16(x, _mm256_loadu_si256(r.cast())), ones);
+                let sum = hsum_epi32(acc);
+                *out_ptr.add(j) = (*b_ptr.add(j)).wrapping_add(sum);
+                j += 1;
+            }
+        }
+        return;
+    }
 
     let mut j = 0;
     while j + 4 <= rows {

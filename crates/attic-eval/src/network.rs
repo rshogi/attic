@@ -447,13 +447,18 @@ fn per_layer_flow_with_nnz(
     let mut fc_1_in = [0u8; FC_1_PADDED_INPUT_DIMS];
     post_ft_kernel::sqr_and_clipped_relu_into(&fc_0_out, &mut fc_1_in, HIDDEN1_DIMS);
 
+    const FC_1_ACTIVE_IN: usize = if FC_1_INPUT_DIMS == 16 {
+        16
+    } else {
+        FC_1_PADDED_INPUT_DIMS
+    };
     let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
     post_ft_kernel::affine_u7(
         &mut fc_1_out,
         &stack.fc_1_biases,
         &stack.fc_1_weights,
         &fc_1_in,
-        FC_1_PADDED_INPUT_DIMS,
+        FC_1_ACTIVE_IN,
         FC_1_PADDED_INPUT_DIMS,
     );
     let mut ac_1 = [0u8; FC_2_INPUT_DIMS];
@@ -557,13 +562,18 @@ fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) 
         &mut fc_1_in[HIDDEN1_DIMS..2 * HIDDEN1_DIMS],
     );
 
+    const FC_1_ACTIVE_IN: usize = if FC_1_INPUT_DIMS == 16 {
+        16
+    } else {
+        FC_1_PADDED_INPUT_DIMS
+    };
     let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
     post_ft_kernel::affine_u7(
         &mut fc_1_out,
         &stack.fc_1_biases,
         &stack.fc_1_weights,
         &fc_1_in,
-        FC_1_PADDED_INPUT_DIMS,
+        FC_1_ACTIVE_IN,
         FC_1_PADDED_INPUT_DIMS,
     );
 
@@ -623,13 +633,18 @@ fn per_layer_flow_with_nnz(
     }
     let mut act_0 = [0u8; FC_1_PADDED_INPUT_DIMS];
     post_ft_kernel::clipped_relu(&fc_0_out, &mut act_0[..FC_1_INPUT_DIMS]);
+    const FC_1_ACTIVE_IN: usize = if FC_1_INPUT_DIMS == 16 {
+        16
+    } else {
+        FC_1_PADDED_INPUT_DIMS
+    };
     let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
     post_ft_kernel::affine_u7(
         &mut fc_1_out,
         &stack.fc_1_biases,
         &stack.fc_1_weights,
         &act_0,
-        FC_1_PADDED_INPUT_DIMS,
+        FC_1_ACTIVE_IN,
         FC_1_PADDED_INPUT_DIMS,
     );
     let mut act_1 = [0u8; FC_2_INPUT_DIMS];
@@ -727,13 +742,18 @@ fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> 
     // sixteen outputs.
     let mut act_0 = [0u8; FC_1_PADDED_INPUT_DIMS];
     post_ft_kernel::clipped_relu(&fc_0_out, &mut act_0[..FC_1_INPUT_DIMS]);
+    const FC_1_ACTIVE_IN: usize = if FC_1_INPUT_DIMS == 16 {
+        16
+    } else {
+        FC_1_PADDED_INPUT_DIMS
+    };
     let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
     post_ft_kernel::affine_u7(
         &mut fc_1_out,
         &stack.fc_1_biases,
         &stack.fc_1_weights,
         &act_0,
-        FC_1_PADDED_INPUT_DIMS,
+        FC_1_ACTIVE_IN,
         FC_1_PADDED_INPUT_DIMS,
     );
     let mut act_1 = [0u8; FC_2_INPUT_DIMS];

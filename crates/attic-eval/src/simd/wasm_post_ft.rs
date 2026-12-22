@@ -107,8 +107,8 @@ pub unsafe fn affine_u7_sparse_with_nnz(
             let mut a7 = zero;
             for j in 0..count {
                 let idx = *nnz_ptr.add(j) as usize;
-                let x32 = core::ptr::read_unaligned(in_ptr.add(idx * 4).cast::<i32>());
-                let xv = u16x8_extend_low_u8x16(i32x4_splat(x32));
+                let xv =
+                    u16x8_extend_low_u8x16(v128_load32_splat(in_ptr.add(idx * 4).cast::<u32>()));
                 let col = w_ptr.add(idx * 64);
 
                 let w0 = v128_load(col.cast::<v128>());
@@ -139,10 +139,44 @@ pub unsafe fn affine_u7_sparse_with_nnz(
             let mut a1 = zero;
             let mut a2 = zero;
             let mut a3 = zero;
-            for j in 0..count {
+            let mut b0 = zero;
+            let mut b1 = zero;
+            let mut b2 = zero;
+            let mut b3 = zero;
+            let mut j = 0usize;
+            while j + 2 <= count {
+                let i0 = *nnz_ptr.add(j) as usize;
+                let i1 = *nnz_ptr.add(j + 1) as usize;
+                let xv0 =
+                    u16x8_extend_low_u8x16(v128_load32_splat(in_ptr.add(i0 * 4).cast::<u32>()));
+                let xv1 =
+                    u16x8_extend_low_u8x16(v128_load32_splat(in_ptr.add(i1 * 4).cast::<u32>()));
+                let c0 = w_ptr.add(i0 * 32);
+                let c1 = w_ptr.add(i1 * 32);
+
+                let w00 = v128_load(c0.cast::<v128>());
+                let w10 = v128_load(c1.cast::<v128>());
+                a0 = i32x4_add(a0, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w00), xv0));
+                b0 = i32x4_add(b0, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w10), xv1));
+                a1 = i32x4_add(a1, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w00), xv0));
+                b1 = i32x4_add(b1, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w10), xv1));
+
+                let w01 = v128_load(c0.add(16).cast::<v128>());
+                let w11 = v128_load(c1.add(16).cast::<v128>());
+                a2 = i32x4_add(a2, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w01), xv0));
+                b2 = i32x4_add(b2, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w11), xv1));
+                a3 = i32x4_add(a3, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w01), xv0));
+                b3 = i32x4_add(b3, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w11), xv1));
+                j += 2;
+            }
+            a0 = i32x4_add(a0, b0);
+            a1 = i32x4_add(a1, b1);
+            a2 = i32x4_add(a2, b2);
+            a3 = i32x4_add(a3, b3);
+            if j < count {
                 let idx = *nnz_ptr.add(j) as usize;
-                let x32 = core::ptr::read_unaligned(in_ptr.add(idx * 4).cast::<i32>());
-                let xv = u16x8_extend_low_u8x16(i32x4_splat(x32));
+                let xv =
+                    u16x8_extend_low_u8x16(v128_load32_splat(in_ptr.add(idx * 4).cast::<u32>()));
                 let col = w_ptr.add(idx * 32);
 
                 let w0 = v128_load(col.cast::<v128>());
@@ -172,8 +206,9 @@ pub unsafe fn affine_u7_sparse_with_nnz(
                 let mut a7 = zero;
                 for j in 0..count {
                     let idx = *nnz_ptr.add(j) as usize;
-                    let x32 = core::ptr::read_unaligned(in_ptr.add(idx * 4).cast::<i32>());
-                    let xv = u16x8_extend_low_u8x16(i32x4_splat(x32));
+                    let xv = u16x8_extend_low_u8x16(v128_load32_splat(
+                        in_ptr.add(idx * 4).cast::<u32>(),
+                    ));
                     let col = w_ptr.add(idx * 128 + tile_off);
 
                     let w0 = v128_load(col.cast::<v128>());
@@ -216,8 +251,8 @@ pub unsafe fn affine_u7_sparse_with_nnz(
             let tile_off = base_out * 4;
             for j in 0..count {
                 let idx = *nnz_ptr.add(j) as usize;
-                let x32 = core::ptr::read_unaligned(in_ptr.add(idx * 4).cast::<i32>());
-                let xv = u16x8_extend_low_u8x16(i32x4_splat(x32));
+                let xv =
+                    u16x8_extend_low_u8x16(v128_load32_splat(in_ptr.add(idx * 4).cast::<u32>()));
                 let col = w_ptr.add(idx * col_stride + tile_off);
 
                 let w0 = v128_load(col.cast::<v128>());
@@ -250,8 +285,8 @@ pub unsafe fn affine_u7_sparse_with_nnz(
             let tile_off = base_out * 4;
             for j in 0..count {
                 let idx = *nnz_ptr.add(j) as usize;
-                let x32 = core::ptr::read_unaligned(in_ptr.add(idx * 4).cast::<i32>());
-                let xv = u16x8_extend_low_u8x16(i32x4_splat(x32));
+                let xv =
+                    u16x8_extend_low_u8x16(v128_load32_splat(in_ptr.add(idx * 4).cast::<u32>()));
                 let col = w_ptr.add(idx * col_stride + tile_off);
 
                 let w0 = v128_load(col.cast::<v128>());
@@ -357,7 +392,107 @@ pub fn affine_u7(
     let out_ptr = output.as_mut_ptr();
     let chunks = in_dims / 16;
 
-    // Fast path for `in_dims == 32` (`fc_1` in every shape, `fc_2` in 32-wide shapes):
+    // Fast path for `in_dims == 16` (`fc_1` in halfkp768 / ka2048 / ka4096):
+    // hoist the single 16-byte input load and zero-extensions once outside the
+    // output-row loop and tile 4 rows per iteration.
+    if chunks == 1 {
+        // SAFETY: `in_dims == 16 <= padded_in`, `input.len() >= 16`,
+        // `weights.len() == out_len * padded_in`.
+        unsafe {
+            let xv0 = v128_load(in_ptr.cast::<v128>());
+            let x0_lo = u16x8_extend_low_u8x16(xv0);
+            let x0_hi = u16x8_extend_high_u8x16(xv0);
+
+            let mut j = 0usize;
+            while j + 4 <= out_len {
+                let r0 = w_ptr.add(j * padded_in);
+                let r1 = r0.add(padded_in);
+                let r2 = r1.add(padded_in);
+                let r3 = r2.add(padded_in);
+
+                let w0 = v128_load(r0.cast::<v128>());
+                let a0 = i32x4_add(
+                    i32x4_dot_i16x8(i16x8_extend_low_i8x16(w0), x0_lo),
+                    i32x4_dot_i16x8(i16x8_extend_high_i8x16(w0), x0_hi),
+                );
+
+                let w1 = v128_load(r1.cast::<v128>());
+                let a1 = i32x4_add(
+                    i32x4_dot_i16x8(i16x8_extend_low_i8x16(w1), x0_lo),
+                    i32x4_dot_i16x8(i16x8_extend_high_i8x16(w1), x0_hi),
+                );
+
+                let w2 = v128_load(r2.cast::<v128>());
+                let a2 = i32x4_add(
+                    i32x4_dot_i16x8(i16x8_extend_low_i8x16(w2), x0_lo),
+                    i32x4_dot_i16x8(i16x8_extend_high_i8x16(w2), x0_hi),
+                );
+
+                let w3 = v128_load(r3.cast::<v128>());
+                let a3 = i32x4_add(
+                    i32x4_dot_i16x8(i16x8_extend_low_i8x16(w3), x0_lo),
+                    i32x4_dot_i16x8(i16x8_extend_high_i8x16(w3), x0_hi),
+                );
+
+                finish_4_rows(a0, a1, a2, a3, b_ptr.add(j), out_ptr.add(j));
+                j += 4;
+            }
+            while j < out_len {
+                let row = w_ptr.add(j * padded_in);
+                let w0 = v128_load(row.cast::<v128>());
+                let acc = i32x4_add(
+                    i32x4_dot_i16x8(i16x8_extend_low_i8x16(w0), x0_lo),
+                    i32x4_dot_i16x8(i16x8_extend_high_i8x16(w0), x0_hi),
+                );
+                let hi = i32x4_shuffle::<2, 3, 0, 1>(acc, acc);
+                let s2 = i32x4_add(acc, hi);
+                let s1 = i32x4_add(s2, i32x4_shuffle::<1, 0, 3, 2>(s2, s2));
+                *out_ptr.add(j) = (*b_ptr.add(j)).wrapping_add(i32x4_extract_lane::<0>(s1));
+                j += 1;
+            }
+        }
+        return;
+    }
+
+    // Fast path for `out_len == 1 && in_dims == 64` (`fc_2` in 64-wide shapes).
+    if out_len == 1 && chunks == 4 {
+        // SAFETY: `in_dims == 64 <= padded_in`, `input.len() >= 64`, `weights.len() >= 64`.
+        unsafe {
+            let x0 = v128_load(in_ptr.cast::<v128>());
+            let w0 = v128_load(w_ptr.cast::<v128>());
+            let x1 = v128_load(in_ptr.add(16).cast::<v128>());
+            let w1 = v128_load(w_ptr.add(16).cast::<v128>());
+            let x2 = v128_load(in_ptr.add(32).cast::<v128>());
+            let w2 = v128_load(w_ptr.add(32).cast::<v128>());
+            let x3 = v128_load(in_ptr.add(48).cast::<v128>());
+            let w3 = v128_load(w_ptr.add(48).cast::<v128>());
+
+            let a0 = i32x4_add(
+                i32x4_dot_i16x8(i16x8_extend_low_i8x16(w0), u16x8_extend_low_u8x16(x0)),
+                i32x4_dot_i16x8(i16x8_extend_high_i8x16(w0), u16x8_extend_high_u8x16(x0)),
+            );
+            let a1 = i32x4_add(
+                i32x4_dot_i16x8(i16x8_extend_low_i8x16(w1), u16x8_extend_low_u8x16(x1)),
+                i32x4_dot_i16x8(i16x8_extend_high_i8x16(w1), u16x8_extend_high_u8x16(x1)),
+            );
+            let a2 = i32x4_add(
+                i32x4_dot_i16x8(i16x8_extend_low_i8x16(w2), u16x8_extend_low_u8x16(x2)),
+                i32x4_dot_i16x8(i16x8_extend_high_i8x16(w2), u16x8_extend_high_u8x16(x2)),
+            );
+            let a3 = i32x4_add(
+                i32x4_dot_i16x8(i16x8_extend_low_i8x16(w3), u16x8_extend_low_u8x16(x3)),
+                i32x4_dot_i16x8(i16x8_extend_high_i8x16(w3), u16x8_extend_high_u8x16(x3)),
+            );
+            let acc = i32x4_add(i32x4_add(a0, a1), i32x4_add(a2, a3));
+            let hi = i32x4_shuffle::<2, 3, 0, 1>(acc, acc);
+            let s2 = i32x4_add(acc, hi);
+            let s1 = i32x4_add(s2, i32x4_shuffle::<1, 0, 3, 2>(s2, s2));
+            *out_ptr = (*b_ptr).wrapping_add(i32x4_extract_lane::<0>(s1));
+        }
+        return;
+    }
+
+    // Fast path for `in_dims == 32` (`fc_1` in 30/32-input shapes, `fc_2` in 32-wide shapes):
     // hoist input loads and zero-extensions once outside the output-row loop and
     // tile 4 output rows per iteration.
     if chunks == 2 {
@@ -784,10 +919,7 @@ pub fn ewm_one_perspective(half: &[i16], out: &mut [u8]) {
                 i16x8_max(v128_load(hi_ptr.add(j).cast::<v128>()), zero),
                 max_v,
             );
-            let q0 = i16x8_narrow_i32x4(
-                u32x4_shr(i32x4_extmul_low_i16x8(a0, b0), EWM_SHIFT),
-                u32x4_shr(i32x4_extmul_high_i16x8(a0, b0), EWM_SHIFT),
-            );
+            let q0 = u16x8_shr(i16x8_mul(a0, b0), EWM_SHIFT);
 
             let a1 = i16x8_min(
                 i16x8_max(v128_load(lo_ptr.add(j + 8).cast::<v128>()), zero),
@@ -797,10 +929,7 @@ pub fn ewm_one_perspective(half: &[i16], out: &mut [u8]) {
                 i16x8_max(v128_load(hi_ptr.add(j + 8).cast::<v128>()), zero),
                 max_v,
             );
-            let q1 = i16x8_narrow_i32x4(
-                u32x4_shr(i32x4_extmul_low_i16x8(a1, b1), EWM_SHIFT),
-                u32x4_shr(i32x4_extmul_high_i16x8(a1, b1), EWM_SHIFT),
-            );
+            let q1 = u16x8_shr(i16x8_mul(a1, b1), EWM_SHIFT);
 
             v128_store(out_ptr.add(j).cast::<v128>(), u8x16_narrow_i16x8(q0, q1));
             j += 16;
@@ -847,10 +976,7 @@ pub unsafe fn ewm_one_perspective_with_nnz_ptr(
                 i16x8_max(v128_load(hi_ptr.add(j).cast::<v128>()), zero),
                 max_v,
             );
-            let q0 = i16x8_narrow_i32x4(
-                u32x4_shr(i32x4_extmul_low_i16x8(a0, b0), EWM_SHIFT),
-                u32x4_shr(i32x4_extmul_high_i16x8(a0, b0), EWM_SHIFT),
-            );
+            let q0 = u16x8_shr(i16x8_mul(a0, b0), EWM_SHIFT);
 
             let a1 = i16x8_min(
                 i16x8_max(v128_load(lo_ptr.add(j + 8).cast::<v128>()), zero),
@@ -860,10 +986,7 @@ pub unsafe fn ewm_one_perspective_with_nnz_ptr(
                 i16x8_max(v128_load(hi_ptr.add(j + 8).cast::<v128>()), zero),
                 max_v,
             );
-            let q1 = i16x8_narrow_i32x4(
-                u32x4_shr(i32x4_extmul_low_i16x8(a1, b1), EWM_SHIFT),
-                u32x4_shr(i32x4_extmul_high_i16x8(a1, b1), EWM_SHIFT),
-            );
+            let q1 = u16x8_shr(i16x8_mul(a1, b1), EWM_SHIFT);
 
             let bytes = u8x16_narrow_i16x8(q0, q1);
             v128_store(out_ptr.add(j).cast::<v128>(), bytes);
