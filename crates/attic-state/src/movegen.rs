@@ -77,7 +77,7 @@ pub(crate) fn movement(piece: Piece) -> (StepTable, StepTable) {
         (PieceKind::Gold, _)
         | (PieceKind::Pawn | PieceKind::Lance | PieceKind::Knight | PieceKind::Silver, true) => {
             (GOLD_STEPS, NO_DIRS)
-        }
+        },
         (PieceKind::Bishop, false) => (NO_DIRS, BISHOP_DIRS),
         (PieceKind::Bishop, true) => (KING_ORTH_STEPS, BISHOP_DIRS),
         (PieceKind::Rook, false) => (NO_DIRS, ROOK_DIRS),
@@ -172,7 +172,7 @@ fn scan_slider(
                     return false;
                 }
                 return true;
-            }
+            },
         }
     }
 }
@@ -338,17 +338,33 @@ pub(crate) fn attackers_to_both(
     occ: crate::bitboard::Bitboard,
 ) -> crate::bitboard::Bitboard {
     use crate::bitboard::{
-        Bitboard, bishop_attacks, gold_attacks, king_attacks, knight_attacks, lance_step_effect,
+        bishop_attacks, gold_attacks, king_attacks, knight_attacks, lance_step_effect,
         pawn_attacks, rook_attacks, silver_attacks,
     };
     use crate::board::pat;
 
-    // The king ring is colour-symmetric.
+    // Sliders (except lances) and the king ring are colour-symmetric, so their
+    // masks are combined across both colours once instead of per colour.
     let bishop = bishop_attacks(sq, occ);
     let rook = rook_attacks(sq, occ);
     let king_ring = king_attacks(Color::Black, sq);
 
-    let mut out = Bitboard::EMPTY;
+    let horses = board.pieces_pattern(Color::Black, pat::HORSE)
+        | board.pieces_pattern(Color::White, pat::HORSE);
+    let dragons = board.pieces_pattern(Color::Black, pat::DRAGON)
+        | board.pieces_pattern(Color::White, pat::DRAGON);
+    let bishops = board.pieces_pattern(Color::Black, pat::BISHOP)
+        | board.pieces_pattern(Color::White, pat::BISHOP)
+        | horses;
+    let rooks = board.pieces_pattern(Color::Black, pat::ROOK)
+        | board.pieces_pattern(Color::White, pat::ROOK)
+        | dragons;
+    let king_adj = horses
+        | dragons
+        | board.pieces_pattern(Color::Black, pat::KING)
+        | board.pieces_pattern(Color::White, pat::KING);
+
+    let mut out = (bishop & bishops) | (rook & rooks) | (king_ring & king_adj);
     for color in [Color::Black, Color::White] {
         let opp = color.flip();
         let lance_ray = lance_step_effect(opp, sq);
@@ -357,12 +373,7 @@ pub(crate) fn attackers_to_both(
             | ((rook & lance_ray) & board.pieces_pattern(color, pat::LANCE))
             | (knight_attacks(opp, sq) & board.pieces_pattern(color, pat::KNIGHT))
             | (silver_attacks(opp, sq) & board.pieces_pattern(color, pat::SILVER))
-            | (gold_attacks(opp, sq) & board.pieces_pattern(color, pat::GOLD))
-            | (bishop & board.pieces_pattern(color, pat::BISHOP))
-            | ((bishop | king_ring) & board.pieces_pattern(color, pat::HORSE))
-            | (rook & board.pieces_pattern(color, pat::ROOK))
-            | ((rook | king_ring) & board.pieces_pattern(color, pat::DRAGON))
-            | (king_ring & board.pieces_pattern(color, pat::KING));
+            | (gold_attacks(opp, sq) & board.pieces_pattern(color, pat::GOLD));
     }
     out
 }

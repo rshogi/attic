@@ -394,11 +394,9 @@ fn scan_active(
     mirror: bool,
     mut emit: impl FnMut(FeatureIndex),
 ) {
-    for index in 0..Square::COUNT as u8 {
-        let sq = Square::from_index(index).expect("index < Square::COUNT is valid");
-        let Some(piece) = pos.board().get(sq) else {
-            continue;
-        };
+    let board = pos.board();
+    for sq in board.occupied().squares() {
+        let piece = board.get(sq).expect("occupied square holds a piece");
         let is_friend = piece.color == perspective;
         let sq_persp = mirror_if_needed(from_persp(sq, perspective), mirror);
         let sq_code = sq_persp.index() as usize;
@@ -584,8 +582,12 @@ pub(crate) fn diff_feature_sets(
     }
     for word_index in 0..BUCKET_WORDS {
         let (b, a) = (before.bits[word_index], after.bits[word_index]);
-        let mut gone = b & !a;
-        let mut new = a & !b;
+        let diff = b ^ a;
+        if diff == 0 {
+            continue;
+        }
+        let mut gone = b & diff;
+        let mut new = a & diff;
         while gone != 0 {
             let offset = word_index * 64 + gone.trailing_zeros() as usize;
             removed.push(base + offset as FeatureIndex);
@@ -658,15 +660,15 @@ pub(crate) fn changed_indices_into(
             std::cmp::Ordering::Equal => {
                 i += 1;
                 j += 1;
-            }
+            },
             std::cmp::Ordering::Less => {
                 removed.push(sorted_before[i]);
                 i += 1;
-            }
+            },
             std::cmp::Ordering::Greater => {
                 added.push(sorted_after[j]);
                 j += 1;
-            }
+            },
         }
     }
     removed.extend_from_slice(&sorted_before[i..]);
@@ -710,7 +712,7 @@ impl Dirty {
                 }
                 let p_adj = board_plane(piece.kind, piece.promoted, piece.color == persp) + sq_code;
                 Some(encode_feature(sq_k_code, p_adj))
-            }
+            },
             Dirty::Hand { color, kind, count } => Some(encode_feature(
                 sq_k_code,
                 hand_plane(kind, color == persp) + count,
@@ -903,7 +905,7 @@ impl MoveDelta {
                         },
                     ],
                 )
-            }
+            },
         }
     }
 
