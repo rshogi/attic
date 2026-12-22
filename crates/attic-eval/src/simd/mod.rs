@@ -460,6 +460,70 @@ pub mod post_ft_kernel {
         unsafe { super::avx2_post_ft::affine_u7_sparse(output, biases, weights_col, input) }
     }
 
+    /// Sparse-input `fc_0` kernel consuming precomputed non-zero 4-byte chunk indices.
+    ///
+    /// # Safety
+    /// Every index in `nnz` must be `< input.len() / 4`.
+    #[inline]
+    #[allow(dead_code)]
+    pub unsafe fn affine_u7_sparse_with_nnz(
+        output: &mut [i32],
+        biases: &[i32],
+        weights_col: &[i8],
+        input: &[u8],
+        nnz: &[u16],
+    ) {
+        // SAFETY: this module is compiled only into an AVX2 build; caller upholds `nnz` bounds.
+        unsafe {
+            super::avx2_post_ft::affine_u7_sparse_with_nnz(output, biases, weights_col, input, nnz)
+        }
+    }
+
+    /// Pairwise element-wise multiply for one perspective fused with `find_nnz`.
+    ///
+    /// # Safety
+    /// `half` must have `HIDDEN_SIZE` elements, `out` writable for `HIDDEN_SIZE / 2`
+    /// bytes, and `nnz_out` writable for at least `HIDDEN_SIZE / 8 + 8` `u16` elements.
+    #[inline]
+    #[allow(dead_code)]
+    pub unsafe fn ewm_one_perspective_with_nnz_ptr(
+        half: *const i16,
+        out: *mut u8,
+        nnz_out: *mut u16,
+        base_chunk: u16,
+    ) -> usize {
+        // SAFETY: this module is compiled only into an AVX2 build; caller upholds pointer bounds.
+        unsafe {
+            super::avx2_post_ft::ewm_one_perspective_with_nnz_ptr(half, out, nnz_out, base_chunk)
+        }
+    }
+
+    /// Clamp `HIDDEN_SIZE` signed `i16` accumulator lanes to `[0, 127]` `u8`.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn clip_i16_to_u7(half: &[i16], out: &mut [u8]) {
+        // SAFETY: this module is compiled only into an AVX2 build.
+        unsafe { super::avx2_post_ft::clip_i16_to_u7(half, out) }
+    }
+
+    /// Clamp `HIDDEN_SIZE` signed `i16` accumulator lanes to `[0, 127]` `u8`,
+    /// fused with `find_nnz`.
+    ///
+    /// # Safety
+    /// `half` must have `HIDDEN_SIZE` elements, `out` writable for `HIDDEN_SIZE`
+    /// bytes, and `nnz_out` writable for at least `HIDDEN_SIZE / 4 + 8` `u16` elements.
+    #[inline]
+    #[allow(dead_code)]
+    pub unsafe fn clip_i16_to_u7_with_nnz_ptr(
+        half: *const i16,
+        out: *mut u8,
+        nnz_out: *mut u16,
+        base_chunk: u16,
+    ) -> usize {
+        // SAFETY: this module is compiled only into an AVX2 build; caller upholds pointer bounds.
+        unsafe { super::avx2_post_ft::clip_i16_to_u7_with_nnz_ptr(half, out, nnz_out, base_chunk) }
+    }
+
     /// Pairwise element-wise multiply for one perspective half. Used by the SFNN
     /// output transform only.
     #[inline]

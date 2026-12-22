@@ -88,6 +88,153 @@ pub unsafe fn ewm_one_perspective_ptr(half: *const i16, out: *mut u8) {
     }
 }
 
+/// Pairwise element-wise multiply for one perspective fused with branchless
+/// SIMD `find_nnz` (emitting non-zero 4-byte chunk indices offset by
+/// `base_chunk` into `nnz_out`).
+///
+/// # Safety
+/// The running CPU must support `avx2`. `half` must be readable for
+/// `HIDDEN_SIZE` `i16`, `out` writable for `EWM_HALF` bytes, and `nnz_out`
+/// writable for at least `EWM_HALF / 4 + 8` `u16` elements.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub unsafe fn ewm_one_perspective_with_nnz_ptr(
+    half: *const i16,
+    out: *mut u8,
+    nnz_out: *mut u16,
+    base_chunk: u16,
+) -> usize {
+    let zero = _mm256_setzero_si256();
+    let cap = _mm256_set1_epi16(EWM_CLAMP_I16);
+    let mut base_vec = _mm_set1_epi16(base_chunk as i16);
+    let eight_vec = _mm_set1_epi16(8);
+    let mut count = 0usize;
+
+    let chunks = EWM_HALF / (I16_LANES * 2);
+    for chunk in 0..chunks {
+        let off = chunk * I16_LANES * 2;
+
+        let mut packed = [zero; 2];
+        for (i, slot) in packed.iter_mut().enumerate() {
+            let at = off + i * I16_LANES;
+            // SAFETY: at + I16_LANES <= EWM_HALF, and the second load is
+            // EWM_HALF further into a buffer of 2 * EWM_HALF i16.
+            let (in0, in1) = unsafe {
+                (
+                    _mm256_loadu_si256(half.add(at).cast::<__m256i>()),
+                    _mm256_loadu_si256(half.add(at + EWM_HALF).cast::<__m256i>()),
+                )
+            };
+            let sum0 = _mm256_max_epi16(_mm256_min_epi16(in0, cap), zero);
+            let sum1 = _mm256_max_epi16(_mm256_min_epi16(in1, cap), zero);
+            let shifted = _mm256_slli_epi16::<EWM_PRESHIFT>(sum0);
+            *slot = _mm256_mulhi_epi16(shifted, sum1);
+        }
+
+        // SAFETY: guarded by this function's own target_feature.
+        let bytes = unsafe { fix_pack_lanes(_mm256_packus_epi16(packed[0], packed[1])) };
+        // SAFETY: off + 32 <= EWM_HALF keeps the 32-byte store in range, and
+        // `nnz_out` has at least `EWM_HALF / 4 + 8` slots.
+        unsafe {
+            _mm256_storeu_si256(out.add(off).cast::<__m256i>(), bytes);
+            let eq = _mm256_cmpeq_epi32(bytes, zero);
+            let mask = (!_mm256_movemask_ps(_mm256_castsi256_ps(eq))) as usize & 0xFF;
+            let lut = _mm_loadu_si128(NNZ_LUT.as_ptr().add(mask).cast::<__m128i>());
+            _mm_storeu_si128(
+                nnz_out.add(count).cast::<__m128i>(),
+                _mm_add_epi16(lut, base_vec),
+            );
+            count += mask.count_ones() as usize;
+            base_vec = _mm_add_epi16(base_vec, eight_vec);
+        }
+    }
+    count
+}
+
+/// Clamp `HIDDEN_SIZE` signed `i16` accumulator lanes to `[0, 127]` `u8` for
+/// standard NNUE (`kp*` / `halfkp*`).
+///
+/// `_mm256_packs_epi16` saturates `i16` to signed `i8` (`[-128, 127]`), and
+/// `_mm256_max_epi8(..., 0)` clamps negatives to `0`, yielding bit-identical
+/// results to `sum.clamp(0, 127) as u8` for every `i16`.
+///
+/// # Safety
+/// The running CPU must support `avx2`. `half` must be readable for
+/// `HIDDEN_SIZE` `i16` and `out` writable for `HIDDEN_SIZE` bytes.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub unsafe fn clip_i16_to_u7_ptr(half: *const i16, out: *mut u8) {
+    let zero = _mm256_setzero_si256();
+    let chunks = HIDDEN_SIZE / 32;
+    for chunk in 0..chunks {
+        let off = chunk * 32;
+        // SAFETY: off + 32 <= HIDDEN_SIZE (all standard shapes have HIDDEN_SIZE % 32 == 0).
+        unsafe {
+            let a = _mm256_loadu_si256(half.add(off).cast::<__m256i>());
+            let b = _mm256_loadu_si256(half.add(off + 16).cast::<__m256i>());
+            let packed = _mm256_max_epi8(_mm256_packs_epi16(a, b), zero);
+            let bytes = fix_pack_lanes(packed);
+            _mm256_storeu_si256(out.add(off).cast::<__m256i>(), bytes);
+        }
+    }
+}
+
+/// [`clip_i16_to_u7_ptr`] over slices.
+///
+/// # Safety
+/// The running CPU must support `avx2`.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub unsafe fn clip_i16_to_u7(half: &[i16], out: &mut [u8]) {
+    assert_eq!(half.len(), HIDDEN_SIZE);
+    assert_eq!(out.len(), HIDDEN_SIZE);
+    // SAFETY: slice lengths just checked; target_feature guarded by self.
+    unsafe { clip_i16_to_u7_ptr(half.as_ptr(), out.as_mut_ptr()) };
+}
+
+/// [`clip_i16_to_u7_ptr`] fused with branchless SIMD `find_nnz`.
+///
+/// # Safety
+/// The running CPU must support `avx2`. `half` must be readable for
+/// `HIDDEN_SIZE` `i16`, `out` writable for `HIDDEN_SIZE` bytes, and `nnz_out`
+/// writable for at least `HIDDEN_SIZE / 4 + 8` `u16` elements.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub unsafe fn clip_i16_to_u7_with_nnz_ptr(
+    half: *const i16,
+    out: *mut u8,
+    nnz_out: *mut u16,
+    base_chunk: u16,
+) -> usize {
+    let zero = _mm256_setzero_si256();
+    let mut base_vec = _mm_set1_epi16(base_chunk as i16);
+    let eight_vec = _mm_set1_epi16(8);
+    let mut count = 0usize;
+
+    let chunks = HIDDEN_SIZE / 32;
+    for chunk in 0..chunks {
+        let off = chunk * 32;
+        // SAFETY: off + 32 <= HIDDEN_SIZE and `nnz_out` has +8 slack.
+        unsafe {
+            let a = _mm256_loadu_si256(half.add(off).cast::<__m256i>());
+            let b = _mm256_loadu_si256(half.add(off + 16).cast::<__m256i>());
+            let packed = _mm256_max_epi8(_mm256_packs_epi16(a, b), zero);
+            let bytes = fix_pack_lanes(packed);
+            _mm256_storeu_si256(out.add(off).cast::<__m256i>(), bytes);
+            let eq = _mm256_cmpeq_epi32(bytes, zero);
+            let mask = (!_mm256_movemask_ps(_mm256_castsi256_ps(eq))) as usize & 0xFF;
+            let lut = _mm_loadu_si128(NNZ_LUT.as_ptr().add(mask).cast::<__m128i>());
+            _mm_storeu_si128(
+                nnz_out.add(count).cast::<__m128i>(),
+                _mm_add_epi16(lut, base_vec),
+            );
+            count += mask.count_ones() as usize;
+            base_vec = _mm_add_epi16(base_vec, eight_vec);
+        }
+    }
+    count
+}
+
 /// [`ewm_one_perspective_ptr`] over slices.
 ///
 /// # Safety
@@ -804,11 +951,7 @@ pub unsafe fn affine_u7_sparse(
     assert!(out_dims <= 64);
     assert_eq!(weights_col.len(), in_dims * out_dims);
 
-    let in32 = input.as_ptr().cast::<i32>();
-    let w = weights_col.as_ptr();
     let num_chunks32 = in_dims / 32;
-    let out_regs = out_dims / 8;
-    let col_stride = out_dims * 4;
 
     // Branchless SIMD `find_nnz`: uninitialized buffer (+8 slack for 16-byte
     // `_mm_storeu_si128` tail overwrite) — zero branches, zero stack zeroing.
@@ -832,26 +975,78 @@ pub unsafe fn affine_u7_sparse(
             count += mask.count_ones() as usize;
             base_vec = _mm_add_epi16(base_vec, eight_vec);
         }
+        affine_u7_sparse_with_nnz(
+            output,
+            biases,
+            weights_col,
+            input,
+            std::slice::from_raw_parts(nnz_ptr, count),
+        );
     }
+}
 
-    // Specialized fast path for `out_dims == 16` (2 YMM accumulators: Rijin, SFNN-1536, HalfKP-768).
-    // SAFETY: `nnz_ptr[0..count]` were initialized above with values `< in_dims / 4`.
+/// Sparse-input `fc_0` affine transform consuming precomputed non-zero 4-byte
+/// chunk indices `nnz` (produced during the fused FT output transform).
+///
+/// # Safety
+/// The running CPU must support `avx2` (and `avxvnni` when compiled with
+/// `target_feature = "avxvnni"`). Every index in `nnz` must be `< input.len() / 4`.
+#[inline]
+#[target_feature(enable = "avx2")]
+#[cfg_attr(target_feature = "avxvnni", target_feature(enable = "avxvnni"))]
+pub unsafe fn affine_u7_sparse_with_nnz(
+    output: &mut [i32],
+    biases: &[i32],
+    weights_col: &[i8],
+    input: &[u8],
+    nnz: &[u16],
+) {
+    let in_dims = input.len();
+    let out_dims = output.len();
+    debug_assert_eq!(biases.len(), out_dims);
+    debug_assert_eq!(in_dims % 32, 0);
+    debug_assert!(in_dims / 4 <= 1024);
+    debug_assert_eq!(out_dims % 8, 0);
+    debug_assert!(out_dims <= 64);
+    debug_assert_eq!(weights_col.len(), in_dims * out_dims);
+
+    let in32 = input.as_ptr().cast::<i32>();
+    let w = weights_col.as_ptr();
+    let nnz_ptr = nnz.as_ptr();
+    let count = nnz.len();
+    let out_regs = out_dims / 8;
+    let col_stride = out_dims * 4;
+    let zero = _mm256_setzero_si256();
+
+    // Specialized fast path for `out_dims == 16` (2 YMM accumulators: Rijin, SFNN-1024/1536/2304, HalfKP-768).
+    // SAFETY: caller guarantees every index in `nnz` is `< in_dims / 4`.
     unsafe {
         if out_regs == 2 {
             let mut acc0 = _mm256_loadu_si256(biases.as_ptr().cast::<__m256i>());
             let mut acc1 = _mm256_loadu_si256(biases.as_ptr().add(8).cast::<__m256i>());
             #[cfg(target_feature = "avxvnni")]
             {
+                // 4x unrolled with 8 independent YMM accumulators to hide vpdpbusd latency.
                 let mut acc0b = zero;
                 let mut acc1b = zero;
+                let mut acc0c = zero;
+                let mut acc1c = zero;
+                let mut acc0d = zero;
+                let mut acc1d = zero;
                 let mut j = 0usize;
-                while j + 1 < count {
+                while j + 3 < count {
                     let i0 = *nnz_ptr.add(j) as usize;
                     let i1 = *nnz_ptr.add(j + 1) as usize;
+                    let i2 = *nnz_ptr.add(j + 2) as usize;
+                    let i3 = *nnz_ptr.add(j + 3) as usize;
                     let in0 = _mm256_set1_epi32(*in32.add(i0));
                     let in1 = _mm256_set1_epi32(*in32.add(i1));
+                    let in2 = _mm256_set1_epi32(*in32.add(i2));
+                    let in3 = _mm256_set1_epi32(*in32.add(i3));
                     let c0 = w.add(i0 * 64);
                     let c1 = w.add(i1 * 64);
+                    let c2 = w.add(i2 * 64);
+                    let c3 = w.add(i3 * 64);
                     acc0 = _mm256_dpbusd_avx_epi32(
                         acc0,
                         in0,
@@ -872,11 +1067,37 @@ pub unsafe fn affine_u7_sparse(
                         in1,
                         _mm256_loadu_si256(c1.add(32).cast::<__m256i>()),
                     );
-                    j += 2;
+                    acc0c = _mm256_dpbusd_avx_epi32(
+                        acc0c,
+                        in2,
+                        _mm256_loadu_si256(c2.cast::<__m256i>()),
+                    );
+                    acc1c = _mm256_dpbusd_avx_epi32(
+                        acc1c,
+                        in2,
+                        _mm256_loadu_si256(c2.add(32).cast::<__m256i>()),
+                    );
+                    acc0d = _mm256_dpbusd_avx_epi32(
+                        acc0d,
+                        in3,
+                        _mm256_loadu_si256(c3.cast::<__m256i>()),
+                    );
+                    acc1d = _mm256_dpbusd_avx_epi32(
+                        acc1d,
+                        in3,
+                        _mm256_loadu_si256(c3.add(32).cast::<__m256i>()),
+                    );
+                    j += 4;
                 }
-                acc0 = _mm256_add_epi32(acc0, acc0b);
-                acc1 = _mm256_add_epi32(acc1, acc1b);
-                if j < count {
+                acc0 = _mm256_add_epi32(
+                    _mm256_add_epi32(acc0, acc0b),
+                    _mm256_add_epi32(acc0c, acc0d),
+                );
+                acc1 = _mm256_add_epi32(
+                    _mm256_add_epi32(acc1, acc1b),
+                    _mm256_add_epi32(acc1c, acc1d),
+                );
+                while j < count {
                     let i0 = *nnz_ptr.add(j) as usize;
                     let in0 = _mm256_set1_epi32(*in32.add(i0));
                     let c0 = w.add(i0 * 64);
@@ -890,6 +1111,7 @@ pub unsafe fn affine_u7_sparse(
                         in0,
                         _mm256_loadu_si256(c0.add(32).cast::<__m256i>()),
                     );
+                    j += 1;
                 }
             }
             #[cfg(not(target_feature = "avxvnni"))]
@@ -1026,6 +1248,92 @@ pub unsafe fn affine_u7_sparse(
                 }
             }
             _mm256_storeu_si256(output.as_mut_ptr().cast::<__m256i>(), acc0);
+            return;
+        }
+
+        // Specialized fast path for `out_dims == 32` (4 YMM accumulators: KP-128/256, HalfKP-128/256).
+        #[cfg(target_feature = "avxvnni")]
+        if out_regs == 4 {
+            let mut acc0 = _mm256_loadu_si256(biases.as_ptr().cast::<__m256i>());
+            let mut acc1 = _mm256_loadu_si256(biases.as_ptr().add(8).cast::<__m256i>());
+            let mut acc2 = _mm256_loadu_si256(biases.as_ptr().add(16).cast::<__m256i>());
+            let mut acc3 = _mm256_loadu_si256(biases.as_ptr().add(24).cast::<__m256i>());
+            let mut acc0b = zero;
+            let mut acc1b = zero;
+            let mut acc2b = zero;
+            let mut acc3b = zero;
+            let mut j = 0usize;
+            while j + 1 < count {
+                let i0 = *nnz_ptr.add(j) as usize;
+                let i1 = *nnz_ptr.add(j + 1) as usize;
+                let in0 = _mm256_set1_epi32(*in32.add(i0));
+                let in1 = _mm256_set1_epi32(*in32.add(i1));
+                let c0 = w.add(i0 * 128);
+                let c1 = w.add(i1 * 128);
+                acc0 = _mm256_dpbusd_avx_epi32(acc0, in0, _mm256_loadu_si256(c0.cast::<__m256i>()));
+                acc1 = _mm256_dpbusd_avx_epi32(
+                    acc1,
+                    in0,
+                    _mm256_loadu_si256(c0.add(32).cast::<__m256i>()),
+                );
+                acc2 = _mm256_dpbusd_avx_epi32(
+                    acc2,
+                    in0,
+                    _mm256_loadu_si256(c0.add(64).cast::<__m256i>()),
+                );
+                acc3 = _mm256_dpbusd_avx_epi32(
+                    acc3,
+                    in0,
+                    _mm256_loadu_si256(c0.add(96).cast::<__m256i>()),
+                );
+                acc0b =
+                    _mm256_dpbusd_avx_epi32(acc0b, in1, _mm256_loadu_si256(c1.cast::<__m256i>()));
+                acc1b = _mm256_dpbusd_avx_epi32(
+                    acc1b,
+                    in1,
+                    _mm256_loadu_si256(c1.add(32).cast::<__m256i>()),
+                );
+                acc2b = _mm256_dpbusd_avx_epi32(
+                    acc2b,
+                    in1,
+                    _mm256_loadu_si256(c1.add(64).cast::<__m256i>()),
+                );
+                acc3b = _mm256_dpbusd_avx_epi32(
+                    acc3b,
+                    in1,
+                    _mm256_loadu_si256(c1.add(96).cast::<__m256i>()),
+                );
+                j += 2;
+            }
+            acc0 = _mm256_add_epi32(acc0, acc0b);
+            acc1 = _mm256_add_epi32(acc1, acc1b);
+            acc2 = _mm256_add_epi32(acc2, acc2b);
+            acc3 = _mm256_add_epi32(acc3, acc3b);
+            if j < count {
+                let i0 = *nnz_ptr.add(j) as usize;
+                let in0 = _mm256_set1_epi32(*in32.add(i0));
+                let c0 = w.add(i0 * 128);
+                acc0 = _mm256_dpbusd_avx_epi32(acc0, in0, _mm256_loadu_si256(c0.cast::<__m256i>()));
+                acc1 = _mm256_dpbusd_avx_epi32(
+                    acc1,
+                    in0,
+                    _mm256_loadu_si256(c0.add(32).cast::<__m256i>()),
+                );
+                acc2 = _mm256_dpbusd_avx_epi32(
+                    acc2,
+                    in0,
+                    _mm256_loadu_si256(c0.add(64).cast::<__m256i>()),
+                );
+                acc3 = _mm256_dpbusd_avx_epi32(
+                    acc3,
+                    in0,
+                    _mm256_loadu_si256(c0.add(96).cast::<__m256i>()),
+                );
+            }
+            _mm256_storeu_si256(output.as_mut_ptr().cast::<__m256i>(), acc0);
+            _mm256_storeu_si256(output.as_mut_ptr().add(8).cast::<__m256i>(), acc1);
+            _mm256_storeu_si256(output.as_mut_ptr().add(16).cast::<__m256i>(), acc2);
+            _mm256_storeu_si256(output.as_mut_ptr().add(24).cast::<__m256i>(), acc3);
             return;
         }
 
