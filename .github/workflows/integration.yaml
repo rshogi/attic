@@ -302,8 +302,10 @@ jobs:
             args: --features hce_material_17
           - name: hce-mobility
             args: --features hce_mobility_107_57
+          # The first iteration on fixture 19661 visits 4.8M nodes before
+          # the engine can stop. Use the same optimized tests as cargo parity.
           - name: yaneuraou-parity
-            args: --no-default-features --features nnue_kp_256x2_32_32,ref_check_time
+            args: --profile parity --no-default-features --features nnue_kp_256x2_32_32,ref_check_time
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust

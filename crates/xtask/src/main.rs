@@ -10,6 +10,7 @@ use attic_state::{
     PACKED_SFEN_LEN, Position, format_sfen, parse_sfen, parse_usi_move, sfen_unpack,
 };
 
+mod parity;
 mod pgo;
 
 #[derive(Parser, Debug)]
@@ -27,6 +28,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Compare 128 searches with YaneuraOu 10. Use a shape name, list or all.
+    Parity {
+        #[arg(default_value = "list")]
+        shape: String,
+    },
     /// Print a greeting, proving the xtask wiring works end-to-end.
     Hello,
     /// Build the YaneuraOu reference binary used as parity ground truth.
@@ -208,6 +214,7 @@ struct CaptureBookArgs {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Command::Parity { shape } => parity::run(&shape),
         Command::Hello => {
             println!("hello from xtask");
             ExitCode::SUCCESS
