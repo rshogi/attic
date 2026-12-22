@@ -334,17 +334,54 @@ impl Accumulator {
         delta: &MoveDelta,
     ) {
         for color in [Color::Black, Color::White] {
-            let i = color.index();
-            let pd = delta
-                .half(color)
-                .expect("derive_incremental requires incremental halves");
-            transformer_kernel::derive_features(
-                &mut dst.perspectives[i],
-                &src.perspectives[i],
+            Self::derive_incremental_perspective(src, dst, net, delta, color);
+        }
+    }
+
+    /// Incremental derive for a single perspective `color`.
+    #[cfg(not(feature = "sfnn_threat"))]
+    #[inline]
+    pub fn derive_incremental_perspective(
+        src: &Accumulator,
+        dst: &mut Accumulator,
+        net: &NnueNetwork,
+        delta: &MoveDelta,
+        color: Color,
+    ) {
+        let i = color.index();
+        let pd = delta
+            .half(color)
+            .expect("derive_incremental_perspective requires an incremental half");
+        transformer_kernel::derive_features(
+            &mut dst.perspectives[i],
+            &src.perspectives[i],
+            &net.ft_weights,
+            pd.added(),
+            pd.removed(),
+        );
+    }
+
+    /// Refresh a single perspective `color` through the worker's [`FinnyCache`]
+    /// (or from scratch when `FORCE_REFRESH` is enabled).
+    #[cfg(not(feature = "sfnn_threat"))]
+    #[inline]
+    pub fn refresh_perspective_cached(
+        &mut self,
+        net: &NnueNetwork,
+        pos: &Position,
+        color: Color,
+        cache: &mut FinnyCache,
+    ) {
+        let i = color.index();
+        if FORCE_REFRESH {
+            refresh_perspective(
+                &mut self.perspectives[i],
+                &net.ft_biases,
                 &net.ft_weights,
-                pd.added(),
-                pd.removed(),
+                &active_features(pos, color),
             );
+        } else {
+            cache.refresh_into(net, pos, color, &mut self.perspectives[i]);
         }
     }
 

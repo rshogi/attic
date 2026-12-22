@@ -499,15 +499,16 @@ pub struct QSearch<'a> {
     /// live top of the do/undo stack). Incremented per `do_move`, decremented per
     /// `undo_move`; `0` at every root node.
     acc_depth: usize,
-    /// Highest depth `<= acc_depth` whose [`Self::acc_stack`] slot is already
-    /// materialized. Pending incremental deltas for `(acc_computed_depth + 1)..=acc_depth`
-    /// sit in [`Self::acc_deltas`] and are applied lazily only when
-    /// [`Self::static_eval`] (or a king-move rebuild) needs them.
+    /// Per-perspective lazy materialization table: `acc_nearest_valid[d][c]` is
+    /// the deepest depth `<= d` on the current path whose [`Self::acc_stack`]
+    /// slot holds perspective `c`. On a king move, only the moving king's
+    /// perspective is Finny-refreshed into `d` (without materializing pending
+    /// ancestors for either side); the opponent's perspective stays lazy.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
         feature = "p2nnue"
     )))]
-    acc_computed_depth: usize,
+    acc_nearest_valid: [[u16; Color::COUNT]; ACC_LEN],
     /// Pending per-ply incremental deltas for lazy accumulator evaluation. Under
     /// p2nnue, `acc_deltas[d]` is the move from slot `d - 1` to slot `d` (see
     /// [`Accumulator::materialize`]), whether or not slot `d` is materialized.
@@ -787,7 +788,7 @@ impl<'a> QSearch<'a> {
                 feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
                 feature = "p2nnue"
             )))]
-            acc_computed_depth: 0,
+            acc_nearest_valid: [[0; Color::COUNT]; ACC_LEN],
             #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
             acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
             #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
@@ -990,12 +991,12 @@ impl<'a> QSearch<'a> {
                 for s in slots.iter() {
                     *tot += s.swap(0, Ordering::Relaxed) as f64;
                 }
-            }
-            Some(_) => {}
+            },
+            Some(_) => {},
             None => {
                 *tot += self.best_move_changes;
                 self.best_move_changes = 0.0;
-            }
+            },
         }
     }
 
@@ -1154,24 +1155,40 @@ impl<'a> QSearch<'a> {
         &self.acc_stack[self.acc_depth]
     }
 
-    /// Materialize any pending lazy accumulator deltas up to `self.acc_depth`.
+    /// Materialize any pending lazy accumulator deltas (or deferred per-perspective
+    /// Finny king-move refreshes) up to `self.acc_depth`.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
         feature = "p2nnue"
     )))]
     #[inline]
     fn ensure_accumulator(&mut self, _pos: &Position) {
-        let target = self.acc_depth;
-        let mut d = self.acc_computed_depth;
-        if d < target {
-            let net = self.net;
-            while d < target {
-                let delta = &self.acc_deltas[d + 1];
-                let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
-                Accumulator::derive_incremental(&parent_slots[d], &mut child_slots[0], net, delta);
-                d += 1;
+        #[cfg(not(any(feature = "sfnn_threat", feature = "hce")))]
+        {
+            let target = self.acc_depth;
+            let valid = self.acc_nearest_valid[target];
+            let target_u16 = target as u16;
+            if valid[0] == target_u16 && valid[1] == target_u16 {
+                return;
             }
-            self.acc_computed_depth = target;
+            let net = self.net;
+            for color in [Color::Black, Color::White] {
+                let i = color.index();
+                let mut d = usize::from(valid[i]);
+                while d < target {
+                    let delta = &self.acc_deltas[d + 1];
+                    let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
+                    Accumulator::derive_incremental_perspective(
+                        &parent_slots[d],
+                        &mut child_slots[0],
+                        net,
+                        delta,
+                        color,
+                    );
+                    d += 1;
+                    self.acc_nearest_valid[d][i] = d as u16;
+                }
+            }
         }
     }
 
@@ -1285,7 +1302,7 @@ impl<'a> QSearch<'a> {
             feature = "p2nnue"
         )))]
         {
-            self.acc_computed_depth = 0;
+            self.acc_nearest_valid[0] = [0; Color::COUNT];
         }
         #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         {
@@ -1355,28 +1372,51 @@ impl<'a> QSearch<'a> {
         )))]
         {
             #[cfg(not(any(feature = "sfnn_threat", feature = "hce")))]
-            if delta.is_both_incremental() {
-                let next = self.acc_depth + 1;
+            {
+                let d = self.acc_depth;
+                let next = d + 1;
                 self.acc_deltas[next] = *delta;
+                let parent_valid = self.acc_nearest_valid[d];
+                let next_u16 = next as u16;
+                let mut child_valid = parent_valid;
+                if delta.half(Color::Black).is_none() {
+                    self.acc_stack[next].refresh_perspective_cached(
+                        self.net,
+                        post_pos,
+                        Color::Black,
+                        &mut self.finny,
+                    );
+                    child_valid[0] = next_u16;
+                }
+                if delta.half(Color::White).is_none() {
+                    self.acc_stack[next].refresh_perspective_cached(
+                        self.net,
+                        post_pos,
+                        Color::White,
+                        &mut self.finny,
+                    );
+                    child_valid[1] = next_u16;
+                }
+                self.acc_nearest_valid[next] = child_valid;
                 self.acc_depth = next;
-                return;
             }
-
-            // Materializes the parent slot (`post_pos` is unused off threat32).
-            self.ensure_accumulator(post_pos);
-            let net = self.net;
-            let d = self.acc_depth;
-            let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
-            Accumulator::derive_into_cached(
-                &parent_slots[d],
-                &mut child_slots[0],
-                net,
-                post_pos,
-                delta,
-                &mut self.finny,
-            );
-            self.acc_depth = d + 1;
-            self.acc_computed_depth = d + 1;
+            #[cfg(any(feature = "sfnn_threat", feature = "hce"))]
+            {
+                let net = self.net;
+                let d = self.acc_depth;
+                let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
+                Accumulator::derive_into_cached(
+                    &parent_slots[d],
+                    &mut child_slots[0],
+                    net,
+                    post_pos,
+                    delta,
+                    &mut self.finny,
+                );
+                let next = d + 1;
+                self.acc_depth = next;
+                self.acc_nearest_valid[next] = [next as u16; Color::COUNT];
+            }
         }
     }
 
@@ -1413,13 +1453,6 @@ impl<'a> QSearch<'a> {
     #[inline]
     fn pop_accumulator(&mut self) {
         self.acc_depth -= 1;
-        #[cfg(not(any(
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "p2nnue"
-        )))]
-        if self.acc_computed_depth > self.acc_depth {
-            self.acc_computed_depth = self.acc_depth;
-        }
     }
 
     /// `drawValueTable[rs][c]`, whose `REPETITION_DRAW` row is overwritten from
@@ -1435,7 +1468,7 @@ impl<'a> QSearch<'a> {
                 } else {
                     -self.draw_contempt
                 }
-            }
+            },
             RepetitionState::Superior => VALUE_MAX_EVAL,
             RepetitionState::Inferior => -VALUE_MAX_EVAL,
         }
@@ -2607,7 +2640,7 @@ impl QSearch<'_> {
                     }
                 }
                 total
-            }
+            },
             None => self.nodes,
         }
     }
@@ -2830,7 +2863,7 @@ impl QSearch<'_> {
                             && pos.is_legal(mm) =>
                     {
                         mm
-                    }
+                    },
                     _ => break,
                 }
             };
@@ -3096,7 +3129,7 @@ impl QSearch<'_> {
                         } else {
                             0
                         }
-                }
+                },
                 None => T.corr_cnt_none,
             }
         } else {
@@ -3558,7 +3591,7 @@ impl QSearch<'_> {
                         {
                             return tt_value;
                         }
-                    }
+                    },
                     _ => return tt_value,
                 }
             } else if depth > 5 {
@@ -3949,12 +3982,12 @@ impl QSearch<'_> {
                             self.histories
                                 .capture
                                 .get_at(moved_piece, mv.to_sq(), attacked, v)
-                        }
+                        },
                         None => {
                             self.histories
                                 .capture
                                 .get_empty_at(moved_piece, mv.to_sq(), attacked)
-                        }
+                        },
                     };
                     if !gives_check && lmr_depth < T.capfut_lmrdepth_lt {
                         let futility_value = static_eval
@@ -4375,7 +4408,7 @@ impl QSearch<'_> {
                         match &self.best_move_tally {
                             Some((slots, idx)) => {
                                 slots[*idx].fetch_add(1, Ordering::Relaxed);
-                            }
+                            },
                             None => self.best_move_changes += 1.0,
                         }
                     }
