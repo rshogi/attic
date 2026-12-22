@@ -471,31 +471,44 @@ impl<'a> QuietScorer<'a> {
 
     #[inline(always)]
     fn score_base(&self, pos: &Position, m: Move, check_squares: &CheckSquares, raw: usize) -> i32 {
+        const EXACT_INT_WEIGHTS: bool =
+            T.mp_quiet_main_q8 % 256 == 0 && T.mp_quiet_pawn_q8 % 256 == 0;
         let pc_to = piece_to_index(m);
 
         // In 1/256ths, divided once at the end (p2shogi and Rijin tune the main
         // and pawn weights in that resolution; YaneuraOu's 2 and 2 are 512 and 512).
-        let mut q8 = T.mp_quiet_main_q8 * self.main[raw] as i32;
-        q8 += T.mp_quiet_pawn_q8 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
-        q8 += 256 * self.cont[0][pc_to].load(Ordering::Relaxed) as i32;
-        q8 += 256 * self.cont[1][pc_to].load(Ordering::Relaxed) as i32;
-        q8 += 256 * self.cont[2][pc_to].load(Ordering::Relaxed) as i32;
-        q8 += 256 * self.cont[3][pc_to].load(Ordering::Relaxed) as i32;
-        q8 += 256 * self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
-
-        // A bonus for a direct check that is not a losing sacrifice, read off the
-        // `checkSquares` snapshot taken once at `QUIET_INIT` entry.
-        if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
-            q8 += 256 * T.mp_quiet_check_bonus;
-        }
-        let mut value = q8 / 256;
+        let mut value = if EXACT_INT_WEIGHTS {
+            let mut v = (T.mp_quiet_main_q8 / 256) * self.main[raw] as i32
+                + (T.mp_quiet_pawn_q8 / 256) * self.pawn[pc_to].load(Ordering::Relaxed) as i32
+                + self.cont[0][pc_to].load(Ordering::Relaxed) as i32
+                + self.cont[1][pc_to].load(Ordering::Relaxed) as i32
+                + self.cont[2][pc_to].load(Ordering::Relaxed) as i32
+                + self.cont[3][pc_to].load(Ordering::Relaxed) as i32
+                + self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
+            if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
+                v += T.mp_quiet_check_bonus;
+            }
+            v
+        } else {
+            let mut q8 = T.mp_quiet_main_q8 * self.main[raw] as i32;
+            q8 += T.mp_quiet_pawn_q8 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
+            q8 += 256 * self.cont[0][pc_to].load(Ordering::Relaxed) as i32;
+            q8 += 256 * self.cont[1][pc_to].load(Ordering::Relaxed) as i32;
+            q8 += 256 * self.cont[2][pc_to].load(Ordering::Relaxed) as i32;
+            q8 += 256 * self.cont[3][pc_to].load(Ordering::Relaxed) as i32;
+            q8 += 256 * self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
+            if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
+                q8 += 256 * T.mp_quiet_check_bonus;
+            }
+            q8 / 256
+        };
 
         // Rijin (`ENG_YP2`): move toward or away from an attack by a lesser piece.
         if crate::tune::RIJIN_OR_V10 {
-            let moved = m.moved_piece_after();
+            let pt = ((m.to_bits() >> 16) & 0x0F) as usize;
             let from_threatened = !m.is_drop() && self.from_threatened.test(m.from_sq());
-            let to_threatened = self.lesser[pattern_of(moved)].test(m.to_sq());
-            value += piece_value(moved) * 20 * (from_threatened as i32 - to_threatened as i32);
+            let to_threatened = self.lesser[PAT_OF_PT[pt]].test(m.to_sq());
+            value += VALUE_X20_OF_PT[pt] * (from_threatened as i32 - to_threatened as i32);
         }
 
         value
@@ -513,8 +526,51 @@ impl<'a> QuietScorer<'a> {
     }
 }
 
+/// Direct attack-pattern lookup indexed by the 4-bit piece-type nibble of a
+/// packed `Move` (`(m.to_bits() >> 16) & 0x0F`), matching [`pattern_of`].
+const PAT_OF_PT: [usize; 16] = [
+    PATTERN_COUNT, // 0: invalid
+    pat::PAWN,     // 1: PAWN
+    pat::LANCE,    // 2: LANCE
+    pat::KNIGHT,   // 3: KNIGHT
+    pat::SILVER,   // 4: SILVER
+    pat::BISHOP,   // 5: BISHOP
+    pat::ROOK,     // 6: ROOK
+    pat::GOLD,     // 7: GOLD
+    pat::KING,     // 8: KING
+    pat::GOLD,     // 9: PRO_PAWN
+    pat::GOLD,     // 10: PRO_LANCE
+    pat::GOLD,     // 11: PRO_KNIGHT
+    pat::GOLD,     // 12: PRO_SILVER
+    pat::HORSE,    // 13: HORSE
+    pat::DRAGON,   // 14: DRAGON
+    PATTERN_COUNT, // 15: invalid
+];
+
+/// Direct `piece_value(moved) * 20` lookup indexed by the 4-bit piece-type
+/// nibble of a packed `Move`, matching `attic_state::piece_value`.
+const VALUE_X20_OF_PT: [i32; 16] = [
+    0,       // 0: invalid
+    90 * 20, // 1: PAWN
+    315 * 20,
+    405 * 20,
+    495 * 20,
+    855 * 20,
+    990 * 20,
+    540 * 20,
+    15000 * 20,
+    540 * 20,
+    540 * 20,
+    540 * 20,
+    540 * 20,
+    945 * 20,
+    1395 * 20,
+    0, // 15: invalid
+];
+
 /// The attack pattern a piece moves with ([`pat`]): its kind, the four small promotions as a
 /// gold, a promoted bishop or rook as a horse or dragon.
+#[cfg(test)]
 #[inline(always)]
 fn pattern_of(p: attic_state::Piece) -> usize {
     use attic_state::PieceKind;
@@ -888,17 +944,45 @@ impl MovePicker {
         let check_squares = pos.check_squares();
         let scorer =
             QuietScorer::new_with_threats(pos, self.ply, hist, self.cont_planes, &mut self.threats);
+        let slice = &mut self.scratch.buf[self.end_captures..self.end_generated];
+        let len = slice.len();
         if let Some(low_ply) = scorer.low_ply {
             let div = 256 * (1 + scorer.ply);
-            for e in &mut self.scratch.buf[self.end_captures..self.end_generated] {
-                let raw = move16_index(e.mv);
-                e.value = scorer.score_base(pos, e.mv, &check_squares, raw)
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..len {
+                #[cfg(target_arch = "x86_64")]
+                if i + 2 < len {
+                    let next_pc_to = piece_to_index(slice[i + 2].mv);
+                    // SAFETY: `next_pc_to < PIECE_TO_LEN` is guaranteed by `piece_to_index`.
+                    unsafe {
+                        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+                        _mm_prefetch(scorer.pawn.as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                        _mm_prefetch(scorer.cont[0].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                        _mm_prefetch(scorer.cont[1].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                    }
+                }
+                let mv = slice[i].mv;
+                let raw = move16_index(mv);
+                slice[i].value = scorer.score_base(pos, mv, &check_squares, raw)
                     + T.mp_lowply_q8 * low_ply[raw] as i32 / div;
             }
         } else {
-            for e in &mut self.scratch.buf[self.end_captures..self.end_generated] {
-                let raw = move16_index(e.mv);
-                e.value = scorer.score_base(pos, e.mv, &check_squares, raw);
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..len {
+                #[cfg(target_arch = "x86_64")]
+                if i + 2 < len {
+                    let next_pc_to = piece_to_index(slice[i + 2].mv);
+                    // SAFETY: `next_pc_to < PIECE_TO_LEN` is guaranteed by `piece_to_index`.
+                    unsafe {
+                        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+                        _mm_prefetch(scorer.pawn.as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                        _mm_prefetch(scorer.cont[0].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                        _mm_prefetch(scorer.cont[1].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                    }
+                }
+                let mv = slice[i].mv;
+                let raw = move16_index(mv);
+                slice[i].value = scorer.score_base(pos, mv, &check_squares, raw);
             }
         }
     }
