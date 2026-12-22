@@ -5,40 +5,34 @@ use std::arch::wasm32::*;
 
 use super::{FT_CLAMP, FT_MS, NNZ_LUT, THREAT_OUT};
 
-/// See [`super::transform_nnz`]. Clamps `lo` and `hi` to `0..=2032`, computes
-/// `(lo * hi) >> 10` via widening `i16x8 -> i32x4` multiplies (exact, in
-/// `0..=4032`), and emits the 8-pair NNZ indices via `NNZ_LUT`.
+/// Raw-pointer core of [`super::transform_nnz`] and [`super::transform_nnz_uninit`].
 ///
 /// # Safety
-/// The bounds [`super::transform_nnz`] asserts must hold.
+/// `half` must be a multiple of 16, `ap` valid for `2 * half` reads, `op` valid
+/// for `half` writes, and `ip` valid for `len + half / 2 + NNZ_SLACK` writes.
 #[target_feature(enable = "simd128")]
-pub(super) unsafe fn transform_nnz(
-    a: &[i16],
+pub(super) unsafe fn transform_nnz_ptr(
+    ap: *const i16,
+    half: usize,
     thr: Option<&[i16; THREAT_OUT]>,
-    out: &mut [i16],
-    nnz: &mut [u16],
+    op: *mut i16,
+    ip: *mut u16,
     mut len: usize,
     mut base: u16,
 ) -> usize {
-    let half = a.len() / 2;
     let ccl = i16x8_splat(FT_CLAMP);
     let zero = i16x8_splat(0);
-    let (ap, op, ip) = (a.as_ptr(), out.as_mut_ptr(), nnz.as_mut_ptr());
     let t_half = THREAT_OUT / 2;
     let mut j = 0;
-    while j < half {
-        // SAFETY: `j + 16 <= half`, so `a[j..j+16]`, `a[half+j..half+j+16]` and
-        // `out[j..j+16]` are in bounds; the threat reads are below 64; the
-        // index store ends at `len + 8 <= nnz.len()`.
-        unsafe {
-            let mut lo0 = v128_load(ap.add(j) as *const v128);
-            let mut lo1 = v128_load(ap.add(j + 8) as *const v128);
-            let mut hi0 = v128_load(ap.add(half + j) as *const v128);
-            let mut hi1 = v128_load(ap.add(half + j + 8) as *const v128);
-            if let Some(t) = thr
-                && j < t_half
-            {
-                let tp = t.as_ptr();
+
+    if let Some(t) = thr {
+        let tp = t.as_ptr();
+        while j < t_half {
+            unsafe {
+                let mut lo0 = v128_load(ap.add(j) as *const v128);
+                let mut lo1 = v128_load(ap.add(j + 8) as *const v128);
+                let mut hi0 = v128_load(ap.add(half + j) as *const v128);
+                let mut hi1 = v128_load(ap.add(half + j + 8) as *const v128);
                 lo0 = i16x8_add(lo0, i16x8_shl(v128_load(tp.add(j) as *const v128), 3));
                 lo1 = i16x8_add(lo1, i16x8_shl(v128_load(tp.add(j + 8) as *const v128), 3));
                 hi0 = i16x8_add(
@@ -49,11 +43,52 @@ pub(super) unsafe fn transform_nnz(
                     hi1,
                     i16x8_shl(v128_load(tp.add(t_half + j + 8) as *const v128), 3),
                 );
+                lo0 = i16x8_max(i16x8_min(lo0, ccl), zero);
+                lo1 = i16x8_max(i16x8_min(lo1, ccl), zero);
+                hi0 = i16x8_max(i16x8_min(hi0, ccl), zero);
+                hi1 = i16x8_max(i16x8_min(hi1, ccl), zero);
+
+                let v0 = i16x8_narrow_i32x4(
+                    u32x4_shr(i32x4_extmul_low_i16x8(lo0, hi0), 10),
+                    u32x4_shr(i32x4_extmul_high_i16x8(lo0, hi0), 10),
+                );
+                let v1 = i16x8_narrow_i32x4(
+                    u32x4_shr(i32x4_extmul_low_i16x8(lo1, hi1), 10),
+                    u32x4_shr(i32x4_extmul_high_i16x8(lo1, hi1), 10),
+                );
+                v128_store(op.add(j) as *mut v128, v0);
+                v128_store(op.add(j + 8) as *mut v128, v1);
+
+                let m0 = i32x4_bitmask(i32x4_gt(v0, zero)) as usize;
+                let m1 = i32x4_bitmask(i32x4_gt(v1, zero)) as usize;
+                let mask = m0 | (m1 << 4);
+                let slots = i16x8_add(
+                    v128_load(NNZ_LUT[mask].as_ptr() as *const v128),
+                    i16x8_splat(base as i16),
+                );
+                v128_store(ip.add(len) as *mut v128, slots);
+                len += mask.count_ones() as usize;
             }
-            lo0 = i16x8_max(i16x8_min(lo0, ccl), zero);
-            lo1 = i16x8_max(i16x8_min(lo1, ccl), zero);
-            hi0 = i16x8_max(i16x8_min(hi0, ccl), zero);
-            hi1 = i16x8_max(i16x8_min(hi1, ccl), zero);
+            base += 8;
+            j += 16;
+        }
+    }
+
+    while j < half {
+        unsafe {
+            let lo0 = i16x8_max(i16x8_min(v128_load(ap.add(j) as *const v128), ccl), zero);
+            let lo1 = i16x8_max(
+                i16x8_min(v128_load(ap.add(j + 8) as *const v128), ccl),
+                zero,
+            );
+            let hi0 = i16x8_max(
+                i16x8_min(v128_load(ap.add(half + j) as *const v128), ccl),
+                zero,
+            );
+            let hi1 = i16x8_max(
+                i16x8_min(v128_load(ap.add(half + j + 8) as *const v128), ccl),
+                zero,
+            );
 
             let v0 = i16x8_narrow_i32x4(
                 u32x4_shr(i32x4_extmul_low_i16x8(lo0, hi0), 10),
@@ -80,6 +115,33 @@ pub(super) unsafe fn transform_nnz(
         j += 16;
     }
     len
+}
+
+/// See [`super::transform_nnz`].
+///
+/// # Safety
+/// The bounds [`super::transform_nnz`] asserts must hold.
+#[cfg(test)]
+#[target_feature(enable = "simd128")]
+pub(super) unsafe fn transform_nnz(
+    a: &[i16],
+    thr: Option<&[i16; THREAT_OUT]>,
+    out: &mut [i16],
+    nnz: &mut [u16],
+    len: usize,
+    base: u16,
+) -> usize {
+    unsafe {
+        transform_nnz_ptr(
+            a.as_ptr(),
+            a.len() / 2,
+            thr,
+            out.as_mut_ptr(),
+            nnz.as_mut_ptr(),
+            len,
+            base,
+        )
+    }
 }
 
 /// See [`super::first_layer`]; `N = 16`, four `v128`s of outputs per pair, two

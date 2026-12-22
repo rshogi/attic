@@ -49,7 +49,7 @@ use std::path::Path;
 use attic_state::{Color, Position};
 
 pub use accumulator::{Accumulator, FinnyCache, MoveDelta, PerspectiveDelta};
-use fc0::{NNZ_SLACK, transform_nnz};
+use fc0::{NNZ_SLACK, transform_nnz_uninit};
 use forward::{propagate_main, propagate_opn};
 use net::{BUCKETS, FT, HALF, OPN_HALF, OPN_W};
 use params::get;
@@ -481,8 +481,12 @@ pub struct Breakdown {
     pub cp: i32,
 }
 
+#[cfg(test)]
 #[repr(C, align(64))]
 struct AlignedI16<const N: usize>([i16; N]);
+
+#[repr(C, align(64))]
+struct AlignedUninitI16<const N: usize>([std::mem::MaybeUninit<i16>; N]);
 
 #[inline(always)]
 pub(super) fn add_kh_row(acc: &mut [i16; threat::THREAT_OUT], row: &[i16]) {
@@ -506,12 +510,12 @@ pub(super) fn add_kh_row(acc: &mut [i16; threat::THREAT_OUT], row: &[i16]) {
 }
 
 fn opn_raw(net: &P2Network, acc: &Accumulator, stm: Color, bucket: usize) -> i32 {
-    let mut tr = AlignedI16([0i16; OPN_W]);
-    let mut nnz = [0u16; OPN_W / 2 + NNZ_SLACK];
+    let mut tr = AlignedUninitI16([const { std::mem::MaybeUninit::<i16>::uninit() }; OPN_W]);
+    let mut nnz = [const { std::mem::MaybeUninit::<u16>::uninit() }; OPN_W / 2 + NNZ_SLACK];
     let (s, n) = (stm.index(), stm.flip().index());
-    let len = transform_nnz(&acc.opn[s], None, &mut tr.0[..OPN_HALF], &mut nnz, 0, 0);
+    let len = transform_nnz_uninit(&acc.opn[s], None, &mut tr.0[..OPN_HALF], &mut nnz, 0, 0);
     let half_pairs = (OPN_HALF / 2) as u16;
-    let len = transform_nnz(
+    let len = transform_nnz_uninit(
         &acc.opn[n],
         None,
         &mut tr.0[OPN_HALF..],
@@ -519,33 +523,40 @@ fn opn_raw(net: &P2Network, acc: &Accumulator, stm: Color, bucket: usize) -> i32
         len,
         half_pairs,
     );
-    // SAFETY: the two `transform_nnz` calls list the pairs of `tr`'s halves as
-    // `0..OPN_HALF / 2` and `OPN_HALF / 2..OPN_W / 2` (each appends entries below
-    // its `base + OPN_HALF / 2`), so every entry is below `OPN_W / 2`.
-    unsafe { propagate_opn(&net.opn_heads[bucket], &tr.0, &nnz[..len]) }
+    // SAFETY: both halves of `tr.0` and `nnz[..len]` were fully initialised by
+    // `transform_nnz_uninit`, and every listed pair is below `OPN_W / 2`.
+    unsafe {
+        let tr_init: &[i16; OPN_W] = &*tr.0.as_ptr().cast();
+        let nnz_init = std::slice::from_raw_parts(nnz.as_ptr().cast::<u16>(), len);
+        propagate_opn(&net.opn_heads[bucket], tr_init, nnz_init)
+    }
 }
 
 fn main_raw(net: &P2Network, acc: &Accumulator, pos: &Position, stm: Color) -> (i32, i32) {
     let (s, n) = (stm.index(), stm.flip().index());
     let bucket = acc.bucket as usize;
-    let mut thr = [acc.threat[0], acc.threat[1]];
-    if acc.kh_ok {
-        thr = acc.kh_thr;
+    let mut thr_buf;
+    let thr: &[[i16; threat::THREAT_OUT]; 2] = if acc.kh_ok {
+        &acc.kh_thr
     } else if net.kh.active() {
+        thr_buf = [acc.threat[0], acc.threat[1]];
         let mut feats = [[0u16; kh::MAX_FEATURES]; 2];
         let mut count = [0usize; 2];
         net.kh.features(pos, &mut feats, &mut count);
         for p in 0..2 {
             for &f in &feats[p][..count[p]] {
-                add_kh_row(&mut thr[p], net.kh.row(f));
+                add_kh_row(&mut thr_buf[p], net.kh.row(f));
             }
         }
-    }
-    let mut tr = AlignedI16([0i16; FT]);
-    let mut nnz = [0u16; FT / 2 + NNZ_SLACK];
-    let len = transform_nnz(&acc.ft[s], Some(&thr[s]), &mut tr.0[..HALF], &mut nnz, 0, 0);
+        &thr_buf
+    } else {
+        &acc.threat
+    };
+    let mut tr = AlignedUninitI16([const { std::mem::MaybeUninit::<i16>::uninit() }; FT]);
+    let mut nnz = [const { std::mem::MaybeUninit::<u16>::uninit() }; FT / 2 + NNZ_SLACK];
+    let len = transform_nnz_uninit(&acc.ft[s], Some(&thr[s]), &mut tr.0[..HALF], &mut nnz, 0, 0);
     let half_pairs = (HALF / 2) as u16;
-    let len = transform_nnz(
+    let len = transform_nnz_uninit(
         &acc.ft[n],
         Some(&thr[n]),
         &mut tr.0[HALF..],
@@ -553,8 +564,13 @@ fn main_raw(net: &P2Network, acc: &Accumulator, pos: &Position, stm: Color) -> (
         len,
         half_pairs,
     );
-    // SAFETY: as in `opn_raw`: every listed pair is below `HALF / 2 + HALF / 2 = FT / 2`.
-    let raw = unsafe { propagate_main(&net.stacks[bucket], &tr.0, &nnz[..len]) };
+    // SAFETY: both halves of `tr.0` and `nnz[..len]` were fully initialised by
+    // `transform_nnz_uninit`, and every listed pair is below `FT / 2`.
+    let raw = unsafe {
+        let tr_init: &[i16; FT] = &*tr.0.as_ptr().cast();
+        let nnz_init = std::slice::from_raw_parts(nnz.as_ptr().cast::<u16>(), len);
+        propagate_main(&net.stacks[bucket], tr_init, nnz_init)
+    };
     let psqt = acc.psqt[s][bucket].wrapping_sub(acc.psqt[n][bucket]) / 2;
     (raw, psqt)
 }
