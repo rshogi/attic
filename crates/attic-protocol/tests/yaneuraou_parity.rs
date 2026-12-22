@@ -1,4 +1,4 @@
-//! Search parity against YaneuraOu (KP256), through the USI front end.
+//! Search parity against YaneuraOu 10, through the USI front end.
 //!
 //! For every position in the fixture the engine is driven the way a GUI does it
 //! (`usinewgame`, `isready`, wait for `readyok`, `position`, `go nodes N`,
@@ -15,8 +15,8 @@
 //!
 //! # Configuration
 //!
-//! The parity holds for one build configuration only, so the file compiles only
-//! there and is otherwise absent (`running 0 tests`):
+//! Run `cargo parity all` or select a shape, e.g. `cargo parity halfkp256`.
+//! The additional real-network regression uses KP256:
 //!
 //! ```text
 //! cargo test --release -p attic-protocol --test yaneuraou_parity \
@@ -30,6 +30,9 @@
 //!
 //! # Inputs
 //!
+//! The synthetic test always runs in this configuration and needs no external files.
+//! The following inputs apply only to the additional real-network test.
+//!
 //! * The network: `ATTIC_KP256_NN`, else `eval/nn.bin` at the workspace root. It
 //!   must be the file the fixture was captured with (`eval_sha256` in
 //!   `manifest.json`). When it is absent the test prints a notice and passes,
@@ -41,13 +44,11 @@
 //!   `ATTIC_YO_FIXTURE_DIR` holding a `fixture.jsonl` and a `manifest.json` —
 //!   which is how the full set is run; see that directory's `README.md`.
 
-#![cfg(all(
-    feature = "nnue_kp_256x2_32_32",
-    feature = "ref_check_time",
-    not(feature = "quick-draw")
-))]
+#![cfg(all(feature = "ref_check_time", not(feature = "quick-draw")))]
 
 mod common;
+#[path = "common/synthetic.rs"]
+mod synthetic;
 
 use std::path::{Path, PathBuf};
 
@@ -79,6 +80,7 @@ fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+#[cfg(feature = "nnue_kp_256x2_32_32")]
 fn fixture_dir() -> PathBuf {
     match std::env::var_os("ATTIC_YO_FIXTURE_DIR") {
         Some(d) => PathBuf::from(d),
@@ -89,6 +91,7 @@ fn fixture_dir() -> PathBuf {
     }
 }
 
+#[cfg(feature = "nnue_kp_256x2_32_32")]
 fn network_path() -> PathBuf {
     match std::env::var_os("ATTIC_KP256_NN") {
         Some(p) => PathBuf::from(p),
@@ -96,9 +99,9 @@ fn network_path() -> PathBuf {
     }
 }
 
-fn load_records(dir: &Path) -> Vec<Record> {
-    let path = dir.join("fixture.jsonl");
-    let raw = std::fs::read_to_string(&path)
+#[cfg(feature = "nnue_kp_256x2_32_32")]
+fn load_records(path: &Path) -> Vec<Record> {
+    let raw = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("read fixture {}: {e}", path.display()));
     raw.lines()
         .enumerate()
@@ -108,6 +111,7 @@ fn load_records(dir: &Path) -> Vec<Record> {
         .collect()
 }
 
+#[cfg(feature = "nnue_kp_256x2_32_32")]
 fn load_manifest(dir: &Path) -> Manifest {
     let path = dir.join("manifest.json");
     let raw = std::fs::read_to_string(&path)
@@ -184,6 +188,7 @@ fn comparison_detects_a_one_node_difference() {
     );
 }
 
+#[cfg(feature = "nnue_kp_256x2_32_32")]
 #[test]
 #[cfg_attr(miri, ignore)]
 fn search_matches_yaneuraou_kp256() {
@@ -202,9 +207,45 @@ fn search_matches_yaneuraou_kp256() {
     }
 
     let dir = fixture_dir();
-    let manifest = load_manifest(&dir);
-    let records = load_records(&dir);
-    assert!(!records.is_empty(), "fixture {} is empty", dir.display());
+    compare(
+        &nn,
+        load_manifest(&dir),
+        load_records(&dir.join("fixture.jsonl")),
+    );
+}
+
+macro_rules! parity_shapes {
+    ($($name:literal => $feature:literal,)+) => {
+        #[cfg(any($(feature = $feature),+))]
+        #[test]
+        #[cfg_attr(miri, ignore)]
+        fn search_matches_yaneuraou_10_synthetic() {
+            $(
+                #[cfg(feature = $feature)]
+                let shape = $name;
+            )+
+            #[derive(Deserialize)]
+            struct Fixture {
+                manifest: Manifest,
+                records: Vec<Record>,
+            }
+            let tmp = common::TempDir::new(shape);
+            synthetic::write(tmp.path(), shape);
+            let path = workspace_root().join("tests/fixtures/search-yaneuraou-10-synthetic")
+                .join(format!("{shape}.json"));
+            let fixture: Fixture = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(fixture.records.len(), PARITY_POSITIONS);
+            let unique: std::collections::HashSet<_> =
+                fixture.records.iter().map(|r| &r.sfen).collect();
+            assert_eq!(unique.len(), PARITY_POSITIONS, "duplicate parity positions");
+            compare(&tmp.path().join("nn.bin"), fixture.manifest, fixture.records);
+        }
+    };
+}
+include!("../../../tests/parity_shapes.rs");
+
+fn compare(nn: &Path, manifest: Manifest, records: Vec<Record>) {
+    assert!(!records.is_empty(), "empty search fixture");
     assert!(
         records.iter().all(|r| !r.info.is_empty()),
         "a fixture record has no info lines"
