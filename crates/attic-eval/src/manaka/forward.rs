@@ -52,9 +52,60 @@ fn power_blocks(p: &[f32], gamma: &[f32], out: &mut [f32]) {
         // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
         unsafe { power_blocks_avx2(p, gamma, out) }
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { power_blocks_wasm(p, gamma, out) }
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     {
         power_blocks_scalar(p, gamma, out);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(clippy::needless_range_loop)]
+#[target_feature(enable = "simd128")]
+unsafe fn power_blocks_wasm(p: &[f32], gamma: &[f32], out: &mut [f32]) {
+    use std::arch::wasm32::*;
+
+    assert_eq!(p.len(), ORDER * DIM);
+    assert_eq!(gamma.len(), ORDER * DIM);
+    assert_eq!(out.len(), ORDER * DIM);
+    let zero = f32x4_splat(0.0);
+    let one = f32x4_splat(1.0);
+    for at in (0..DIM).step_by(4) {
+        let mut pj = [zero; ORDER];
+        for j in 0..ORDER {
+            // SAFETY: `j * DIM + at + 4 <= ORDER * DIM`.
+            pj[j] = unsafe { v128_load(p.as_ptr().add(j * DIM + at).cast()) };
+        }
+        let mut e = [one; ORDER + 1];
+        for k in 1..=ORDER {
+            let mut acc = zero;
+            for j in 1..=k {
+                let term = f32x4_mul(e[k - j], pj[j - 1]);
+                acc = if j % 2 == 1 {
+                    f32x4_add(acc, term)
+                } else {
+                    f32x4_sub(acc, term)
+                };
+            }
+            e[k] = f32x4_div(acc, f32x4_splat(k as f32));
+        }
+        for k in 1..=ORDER {
+            let base = (k - 1) * DIM + at;
+            // SAFETY: `base + 4 <= ORDER * DIM`.
+            let g = unsafe { v128_load(gamma.as_ptr().add(base).cast()) };
+            let v = f32x4_mul(e[k], g);
+            let low = v128_bitselect(zero, v, f32x4_lt(v, zero));
+            let clipped = v128_bitselect(one, low, f32x4_gt(low, one));
+            // SAFETY: `base + 4 <= ORDER * DIM`.
+            unsafe { v128_store(out.as_mut_ptr().add(base).cast(), clipped) };
+        }
     }
 }
 

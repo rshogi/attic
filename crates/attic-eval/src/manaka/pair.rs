@@ -34,12 +34,19 @@ pub(super) fn pair_row(a: FeatureIndex, b: FeatureIndex) -> usize {
 /// The most tokens a position holds, which is the most `others` a touch has to read
 /// rows against (a token is never its own other, so one fewer would do; the rest is
 /// slack for the padding to whole registers).
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 const MAX_OTHERS: usize = crate::tokens::MAX_ACTIVE_FEATURES;
 
 /// What [`row_offsets`] hands back: room for [`MAX_OTHERS`] offsets, in whole
 /// registers of eight.
-#[cfg(any(test, all(target_arch = "x86_64", target_feature = "avx2")))]
+#[cfg(any(
+    test,
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(super) const OFFSETS: usize = crate::tokens::MAX_ACTIVE_FEATURES.next_multiple_of(8);
 
 /// `pair_row(token, other) · stride` for each of `others`, in order: where in the
@@ -56,7 +63,10 @@ pub(super) const OFFSETS: usize = crate::tokens::MAX_ACTIVE_FEATURES.next_multip
 /// # Panics
 /// Panics if `others` is longer than [`OFFSETS`], or if the table is so large that
 /// an offset does not fit in a `u32`.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline]
 pub(super) fn row_offsets(
     token: FeatureIndex,
@@ -71,8 +81,48 @@ pub(super) fn row_offsets(
         PAIR_ROWS * stride <= u32::MAX as usize,
         "an offset fits a u32"
     );
-    // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
-    unsafe { row_offsets_avx2(token, others, stride as u32) }
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
+        unsafe { row_offsets_avx2(token, others, stride as u32) }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { row_offsets_wasm(token, others, stride as u32) }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[target_feature(enable = "simd128")]
+unsafe fn row_offsets_wasm(
+    token: FeatureIndex,
+    others: &[FeatureIndex],
+    stride: u32,
+) -> [u32; OFFSETS] {
+    use std::arch::wasm32::*;
+
+    let mut out = [0u32; OFFSETS];
+    let this = u32x4_splat(token);
+    let across = u32x4_splat((2 * TOKENS - 1) as u32);
+    let one = u32x4_splat(1);
+    let stride_v = u32x4_splat(stride);
+    let mut at = 0;
+    while at + 4 <= others.len() {
+        // SAFETY: `at + 4 <= others.len() <= OFFSETS`.
+        let other = unsafe { v128_load(others.as_ptr().add(at).cast()) };
+        let lo = u32x4_min(this, other);
+        let hi = u32x4_max(this, other);
+        let triangle = u32x4_shr(i32x4_mul(lo, i32x4_sub(across, lo)), 1);
+        let row = i32x4_add(triangle, i32x4_sub(i32x4_sub(hi, lo), one));
+        // SAFETY: `at + 4 <= OFFSETS`.
+        unsafe { v128_store(out.as_mut_ptr().add(at).cast(), i32x4_mul(row, stride_v)) };
+        at += 4;
+    }
+    for i in at..others.len() {
+        out[i] = (pair_row(token, others[i]) * stride as usize) as u32;
+    }
+    out
 }
 
 /// [`row_offsets`] one row at a time, through [`pair_row`]: the reference the AVX2
@@ -247,7 +297,7 @@ pub(super) fn touch_pairs_hm(
         ([true, true], [true, true]) => {
             let count = reflect_into(others, &mut buffer);
             touch_pairs(sums, net, mirror_row(token), &buffer[..count], sign);
-        }
+        },
         _ => {
             for frame in 0..2 {
                 if !update[frame] {
@@ -261,7 +311,7 @@ pub(super) fn touch_pairs_hm(
                 };
                 add_frame(&mut sums[frame], &totals, frame, sign);
             }
-        }
+        },
     }
 }
 
@@ -290,24 +340,99 @@ fn half_totals(table: &PairTable, token: FeatureIndex, others: &[FeatureIndex]) 
         // it runs on.
         unsafe { row_totals_avx2(table, token, others) }
     }
-    #[cfg(not(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        target_feature = "f16c"
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { row_totals_wasm(table, token, others) }
+    }
+    #[cfg(not(any(
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     {
         row_totals_scalar(table, token, others)
     }
 }
 
+/// Convert four finite IEEE-754 `f16` lanes (in `u32x4`) to `f32x4`, bit-exact
+/// for all finite normals, subnormals, and signed zeros.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+#[target_feature(enable = "simd128")]
+fn f16x4_to_f32x4_wasm(u: std::arch::wasm32::v128) -> std::arch::wasm32::v128 {
+    use std::arch::wasm32::*;
+
+    let sign = u32x4_shl(v128_and(u, u32x4_splat(0x8000)), 16);
+    let abs_h = v128_and(u, u32x4_splat(0x7FFF));
+    let is_sub = u32x4_lt(abs_h, u32x4_splat(0x0400));
+    let norm = i32x4_add(u32x4_shl(abs_h, 13), u32x4_splat(112 << 23));
+    let magic = u32x4_splat(0x3F00_0000);
+    let sub = f32x4_sub(v128_or(abs_h, magic), magic);
+    v128_or(v128_bitselect(sub, norm, is_sub), sign)
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[target_feature(enable = "simd128")]
+unsafe fn row_totals_wasm(
+    table: &PairTable,
+    token: FeatureIndex,
+    others: &[FeatureIndex],
+) -> [f32; ROW] {
+    use std::arch::wasm32::*;
+
+    const GROUPS: usize = ROW / 4;
+    let halves = table.halves();
+    assert_eq!(halves.len(), PAIR_ROWS * ROW);
+    let base = halves.as_ptr();
+    let offsets = row_offsets(token, others, ROW);
+    let row = |at: usize| -> *const u16 {
+        // SAFETY: `offsets[at] + ROW <= PAIR_ROWS * ROW == halves.len()`.
+        unsafe { base.add(offsets[at] as usize) }
+    };
+    let mut even = [f32x4_splat(0.0); GROUPS];
+    let mut odd = [f32x4_splat(0.0); GROUPS];
+    let add_row = |totals: &mut [v128; GROUPS], row: *const u16| {
+        for g in (0..GROUPS).step_by(2) {
+            // SAFETY: `(g + 2) * 4 <= ROW`.
+            let eight = unsafe { v128_load(row.add(g * 4).cast()) };
+            let lo = f16x4_to_f32x4_wasm(u32x4_extend_low_u16x8(eight));
+            let hi = f16x4_to_f32x4_wasm(u32x4_extend_high_u16x8(eight));
+            totals[g] = f32x4_add(totals[g], lo);
+            totals[g + 1] = f32x4_add(totals[g + 1], hi);
+        }
+    };
+    let mut at = 0;
+    while at + 2 <= others.len() {
+        add_row(&mut even, row(at));
+        add_row(&mut odd, row(at + 1));
+        at += 2;
+    }
+    if at < others.len() {
+        add_row(&mut even, row(at));
+    }
+    let mut out = [0.0f32; ROW];
+    for ((chunk, e), o) in out.as_chunks_mut::<4>().0.iter_mut().zip(even).zip(odd) {
+        // SAFETY: `chunk` is 4 `f32`s long.
+        unsafe { v128_store(chunk.as_mut_ptr().cast(), f32x4_add(e, o)) };
+    }
+    out
+}
+
 /// [`row_totals`] in plain `f32`, a half widened by the reader's own conversion:
 /// the reference the AVX2 path is held to.
 #[cfg(any(
     test,
-    not(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        target_feature = "f16c"
+    not(any(
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
     ))
 ))]
 pub(super) fn row_totals_scalar(

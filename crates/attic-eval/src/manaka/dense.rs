@@ -295,7 +295,53 @@ fn dots_block(rows: [&[f32]; ROWS], input: &[f32]) -> [f32; ROWS] {
     dots::<ROWS>(rows, input)
 }
 
-/// Whichever of the two this build compiled for.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[target_feature(enable = "simd128")]
+unsafe fn dots_wasm<const R: usize>(rows: [&[f32]; R], input: &[f32]) -> [f32; R] {
+    use std::arch::wasm32::*;
+
+    let n = input.len();
+    let chunks = n / LANES;
+    for row in rows {
+        assert_eq!(row.len(), n, "a row is as long as the input");
+    }
+    let mut acc_lo = [f32x4_splat(0.0); R];
+    let mut acc_hi = [f32x4_splat(0.0); R];
+    for chunk in 0..chunks {
+        let at = chunk * LANES;
+        // SAFETY: `at + 8 <= chunks * 8 <= n`.
+        unsafe {
+            let x_lo = v128_load(input.as_ptr().add(at).cast());
+            let x_hi = v128_load(input.as_ptr().add(at + 4).cast());
+            for r in 0..R {
+                let rp = rows[r].as_ptr().add(at);
+                let w_lo = v128_load(rp.cast());
+                let w_hi = v128_load(rp.add(4).cast());
+                acc_lo[r] = f32x4_add(acc_lo[r], f32x4_mul(w_lo, x_lo));
+                acc_hi[r] = f32x4_add(acc_hi[r], f32x4_mul(w_hi, x_hi));
+            }
+        }
+    }
+    let mut out = [0.0f32; R];
+    for r in 0..R {
+        let mut total = 0.0f32;
+        total += f32x4_extract_lane::<0>(acc_lo[r]);
+        total += f32x4_extract_lane::<1>(acc_lo[r]);
+        total += f32x4_extract_lane::<2>(acc_lo[r]);
+        total += f32x4_extract_lane::<3>(acc_lo[r]);
+        total += f32x4_extract_lane::<0>(acc_hi[r]);
+        total += f32x4_extract_lane::<1>(acc_hi[r]);
+        total += f32x4_extract_lane::<2>(acc_hi[r]);
+        total += f32x4_extract_lane::<3>(acc_hi[r]);
+        for i in chunks * LANES..n {
+            total += rows[r][i] * input[i];
+        }
+        out[r] = total;
+    }
+    out
+}
+
+/// Whichever path this build compiled for.
 #[inline]
 fn dots<const R: usize>(rows: [&[f32]; R], input: &[f32]) -> [f32; R] {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
@@ -303,7 +349,15 @@ fn dots<const R: usize>(rows: [&[f32]; R], input: &[f32]) -> [f32; R] {
         // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
         unsafe { dots_avx2(rows, input) }
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { dots_wasm(rows, input) }
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     {
         dots_scalar(rows, input)
     }
@@ -392,7 +446,7 @@ mod tests {
                     match (i + seed as usize) % 11 {
                         0 => *v = 0.0,
                         1 => *v = -0.0,
-                        _ => {}
+                        _ => {},
                     }
                 }
                 for (i, v) in input.iter_mut().enumerate() {

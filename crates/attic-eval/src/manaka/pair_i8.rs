@@ -28,10 +28,13 @@ use crate::tokens::FeatureIndex;
     ))
 ))]
 use super::pair::pair_row;
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    target_feature = "fma"
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "fma"
+    ),
+    all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 use super::pair::row_offsets;
 use super::pair_table::{ROW, SCALED_ROW};
@@ -41,6 +44,11 @@ use super::{PAIR, PAIR_ROWS};
 const LANES: usize = 8;
 
 /// Registers of a row's channels.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    target_feature = "fma"
+))]
 const GROUPS: usize = ROW / LANES;
 
 const _: () = assert!(
@@ -69,10 +77,18 @@ pub(super) fn cube_totals(
         // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
         unsafe { cube_totals_avx2(q, scale, token, others) }
     }
-    #[cfg(not(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        target_feature = "fma"
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { cube_totals_wasm(q, scale, token, others) }
+    }
+    #[cfg(not(any(
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "fma"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     {
         cube_totals_scalar(q, scale, token, others)
@@ -82,10 +98,13 @@ pub(super) fn cube_totals(
 /// [`cube_totals`] in plain `f32`: the reference the AVX2 form is held to.
 #[cfg(any(
     test,
-    not(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        target_feature = "fma"
+    not(any(
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "fma"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
     ))
 ))]
 pub(super) fn cube_totals_scalar(
@@ -120,6 +139,72 @@ pub(super) fn cube_totals_scalar(
         }
     }
     std::array::from_fn(|channel| (even[channel] + odd[channel]) * scale[channel])
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[target_feature(enable = "simd128")]
+unsafe fn cube_totals_wasm(
+    q: &[u8],
+    scale: &[f32; ROW],
+    token: FeatureIndex,
+    others: &[FeatureIndex],
+) -> [f32; ROW] {
+    use std::arch::wasm32::*;
+
+    const GROUPS_WASM: usize = ROW / 4;
+    assert_eq!(q.len(), PAIR_ROWS * ROW);
+    let base = q.as_ptr();
+    let offsets = row_offsets(token, others, ROW);
+    let row = |at: usize| -> *const u8 {
+        // SAFETY: `offsets[at] + ROW <= PAIR_ROWS * ROW == q.len()`.
+        unsafe { base.add(offsets[at] as usize) }
+    };
+    let mut even = [f32x4_splat(0.0); GROUPS_WASM];
+    let mut odd = [f32x4_splat(0.0); GROUPS_WASM];
+    let add_row = |totals: &mut [v128; GROUPS_WASM], row: *const u8| {
+        for g in (0..GROUPS_WASM).step_by(4) {
+            // SAFETY: `(g + 4) * 4 <= ROW`.
+            let b16 = unsafe { v128_load(row.add(g * 4).cast()) };
+            let i16_lo = i16x8_extend_low_i8x16(b16);
+            let i16_hi = i16x8_extend_high_i8x16(b16);
+            let vecs = [
+                f32x4_convert_i32x4(i32x4_extend_low_i16x8(i16_lo)),
+                f32x4_convert_i32x4(i32x4_extend_high_i16x8(i16_lo)),
+                f32x4_convert_i32x4(i32x4_extend_low_i16x8(i16_hi)),
+                f32x4_convert_i32x4(i32x4_extend_high_i16x8(i16_hi)),
+            ];
+            for k in 0..4 {
+                let lv = vecs[k];
+                let cube = f32x4_mul(f32x4_mul(lv, lv), lv);
+                totals[g + k] = f32x4_add(totals[g + k], cube);
+            }
+        }
+    };
+    let mut at = 0;
+    while at + 2 <= others.len() {
+        add_row(&mut even, row(at));
+        add_row(&mut odd, row(at + 1));
+        at += 2;
+    }
+    if at < others.len() {
+        add_row(&mut even, row(at));
+    }
+    let mut out = [0.0f32; ROW];
+    for (((chunk, e), o), sc) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(even)
+        .zip(odd)
+        .zip(scale.as_chunks::<4>().0)
+    {
+        // SAFETY: `sc` and `chunk` are 4 `f32`s long.
+        unsafe {
+            let s = v128_load(sc.as_ptr().cast());
+            v128_store(chunk.as_mut_ptr().cast(), f32x4_mul(f32x4_add(e, o), s));
+        }
+    }
+    out
 }
 
 /// [`cube_totals_scalar`] with eight channels of a total in one register.

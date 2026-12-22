@@ -150,9 +150,49 @@ fn quantize_input(x: &[f32], out: &mut [u8]) {
         // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
         unsafe { quantize_input_avx2(x, out) }
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { quantize_input_wasm(x, out) }
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     {
         quantize_input_scalar(x, out);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[target_feature(enable = "simd128")]
+unsafe fn quantize_input_wasm(x: &[f32], out: &mut [u8]) {
+    use std::arch::wasm32::*;
+
+    assert!(out.len() >= x.len());
+    let scale = f32x4_splat(LEVELS);
+    let mut at = 0;
+    while at + 16 <= x.len() {
+        // SAFETY: `at + 16 <= x.len() <= out.len()`.
+        unsafe {
+            let load = |off: usize| {
+                i32x4_trunc_sat_f32x4(f32x4_nearest(f32x4_mul(
+                    v128_load(x.as_ptr().add(at + off).cast()),
+                    scale,
+                )))
+            };
+            let lo = i16x8_narrow_i32x4(load(0), load(4));
+            let hi = i16x8_narrow_i32x4(load(8), load(12));
+            let packed = u8x16_narrow_i16x8(lo, hi);
+            v128_store(out.as_mut_ptr().add(at).cast(), packed);
+        }
+        at += 16;
+    }
+    for i in at..x.len() {
+        out[i] = (x[i] * LEVELS).round_ties_even() as u8;
+    }
+    for slot in &mut out[x.len()..] {
+        *slot = 0;
     }
 }
 
@@ -330,10 +370,53 @@ fn dots<const R: usize>(rows: [&[i8]; R], x: &[u8]) -> [i32; R] {
         // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
         unsafe { dots_maddubs(rows, x) }
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { dots_wasm(rows, x) }
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     {
         dots_scalar(rows, x)
     }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[target_feature(enable = "simd128")]
+unsafe fn dots_wasm<const R: usize>(rows: [&[i8]; R], x: &[u8]) -> [i32; R] {
+    use std::arch::wasm32::*;
+
+    let n = x.len();
+    assert_eq!(n % 16, 0, "a padded row is whole vectors");
+    for row in rows {
+        assert_eq!(row.len(), n, "a row is as long as the input");
+    }
+    let mut acc = [i32x4_splat(0); R];
+    for at in (0..n).step_by(16) {
+        // SAFETY: `at + 16 <= n`.
+        unsafe {
+            let x16 = v128_load(x.as_ptr().add(at).cast());
+            let x_lo = u16x8_extend_low_u8x16(x16);
+            let x_hi = u16x8_extend_high_u8x16(x16);
+            for r in 0..R {
+                let w16 = v128_load(rows[r].as_ptr().add(at).cast());
+                let w_lo = i16x8_extend_low_i8x16(w16);
+                let w_hi = i16x8_extend_high_i8x16(w16);
+                acc[r] = i32x4_add(acc[r], i32x4_dot_i16x8(w_lo, x_lo));
+                acc[r] = i32x4_add(acc[r], i32x4_dot_i16x8(w_hi, x_hi));
+            }
+        }
+    }
+    std::array::from_fn(|r| {
+        let a = acc[r];
+        i32x4_extract_lane::<0>(a)
+            .wrapping_add(i32x4_extract_lane::<1>(a))
+            .wrapping_add(i32x4_extract_lane::<2>(a))
+            .wrapping_add(i32x4_extract_lane::<3>(a))
+    })
 }
 
 /// [`dots`] one product at a time: the reference the vector paths are held to.

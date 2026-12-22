@@ -1163,7 +1163,23 @@ impl<'a> QSearch<'a> {
     )))]
     #[inline]
     fn ensure_accumulator(&mut self, _pos: &Position) {
-        #[cfg(not(any(feature = "sfnn_threat", feature = "hce")))]
+        #[cfg(feature = "sym")]
+        {
+            let target = self.acc_depth;
+            let mut d = usize::from(self.acc_nearest_valid[target][0]);
+            if d == target {
+                return;
+            }
+            let net = self.net;
+            while d < target {
+                let delta = &self.acc_deltas[d + 1];
+                let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
+                Accumulator::derive_incremental(&parent_slots[d], &mut child_slots[0], net, delta);
+                d += 1;
+                self.acc_nearest_valid[d] = [d as u16; Color::COUNT];
+            }
+        }
+        #[cfg(not(any(feature = "sfnn_threat", feature = "hce", feature = "sym")))]
         {
             let target = self.acc_depth;
             let valid = self.acc_nearest_valid[target];
@@ -1371,7 +1387,7 @@ impl<'a> QSearch<'a> {
             feature = "p2nnue"
         )))]
         {
-            #[cfg(not(any(feature = "sfnn_threat", feature = "hce")))]
+            #[cfg(not(any(feature = "sfnn_threat", feature = "hce", feature = "sym")))]
             {
                 let d = self.acc_depth;
                 let next = d + 1;
@@ -1399,6 +1415,30 @@ impl<'a> QSearch<'a> {
                 }
                 self.acc_nearest_valid[next] = child_valid;
                 self.acc_depth = next;
+            }
+            #[cfg(feature = "sym")]
+            {
+                let d = self.acc_depth;
+                let next = d + 1;
+                if delta.is_both_incremental() {
+                    self.acc_deltas[next] = *delta;
+                    self.acc_nearest_valid[next] = self.acc_nearest_valid[d];
+                    self.acc_depth = next;
+                } else {
+                    self.ensure_accumulator(post_pos);
+                    let net = self.net;
+                    let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
+                    Accumulator::derive_into_cached(
+                        &parent_slots[d],
+                        &mut child_slots[0],
+                        net,
+                        post_pos,
+                        delta,
+                        &mut self.finny,
+                    );
+                    self.acc_depth = next;
+                    self.acc_nearest_valid[next] = [next as u16; Color::COUNT];
+                }
             }
             #[cfg(any(feature = "sfnn_threat", feature = "hce"))]
             {
