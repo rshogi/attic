@@ -140,14 +140,21 @@ const BRANCHLESS_SORT_MIN_LEN: usize = 16;
 /// whose length varies) mispredict about once per element on the quiet lists
 /// the main search sorts.
 fn partial_insertion_sort(a: &mut [ExtMove], limit: i32) {
+    if limit == i32::MIN {
+        stable_sort_desc(a);
+        return;
+    }
     if crate::tune::YO10 {
-        // V10 also tests the first move against the limit.
-        let mut count = 0;
+        // V10 also tests the first move against the limit. Branch-free
+        // promotion swap produces the exact same prefix and tail order.
+        let mut count = 0usize;
         for i in 0..a.len() {
-            if a[i].value >= limit {
-                a.swap(count, i);
-                count += 1;
-            }
+            let cur = a[i];
+            let front = a[count];
+            let promote = cur.value >= limit;
+            a[i] = select_unpredictable(promote, front, cur);
+            a[select_unpredictable(promote, count, i)] = cur;
+            count += promote as usize;
         }
         stable_sort_desc(&mut a[..count]);
         return;
@@ -192,7 +199,7 @@ fn stable_sort_desc(a: &mut [ExtMove]) {
     if m < 2 {
         return;
     }
-    if m > SORT_CAPACITY {
+    if m <= 4 || m > SORT_CAPACITY {
         insertion_sort_desc(a);
         return;
     }
@@ -412,13 +419,40 @@ struct QuietScorer<'a> {
     /// Rijin's `threatByLesser`, per attack pattern of the moving piece (`ENG_YP2`); empty
     /// in every other build.
     lesser: [Bitboard; PATTERN_COUNT],
+    /// Precomputed squares of `us`'s pieces currently threatened by a lesser piece.
+    from_threatened: Bitboard,
 }
 
 impl<'a> QuietScorer<'a> {
+    #[cfg(test)]
     fn new(pos: &Position, ply: i32, hist: &'a WorkerHistories, cont_planes: [usize; 6]) -> Self {
+        let mut cached = None;
+        Self::new_with_threats(pos, ply, hist, cont_planes, &mut cached)
+    }
+
+    fn new_with_threats(
+        pos: &Position,
+        ply: i32,
+        hist: &'a WorkerHistories,
+        cont_planes: [usize; 6],
+        cached_threats: &mut Option<crate::rijin::Threats>,
+    ) -> Self {
         let cont = hist.continuation();
+        let us = pos.side_to_move();
+        let (lesser, from_threatened) = if crate::tune::RIJIN_OR_V10 {
+            let t = cached_threats.get_or_insert_with(|| crate::rijin::threats(pos));
+            let lesser = crate::rijin::threat_by_lesser(t);
+            let board = pos.board();
+            let mut from_bb = Bitboard::EMPTY;
+            for (p, &threat_bb) in lesser.iter().enumerate() {
+                from_bb |= board.pieces_pattern(us, p) & threat_bb;
+            }
+            (lesser, from_bb)
+        } else {
+            ([Bitboard::EMPTY; PATTERN_COUNT], Bitboard::EMPTY)
+        };
         QuietScorer {
-            main: hist.main.row(pos.side_to_move()),
+            main: hist.main.row(us),
             pawn: hist.shared.pawn_plane(pos.pawn_key()),
             cont: [
                 cont.plane(cont_planes[0]),
@@ -430,17 +464,13 @@ impl<'a> QuietScorer<'a> {
             low_ply: ((ply as usize) < LOW_PLY_HISTORY_SIZE)
                 .then(|| hist.low_ply.row(ply as usize)),
             ply,
-            lesser: if crate::tune::RIJIN_OR_V10 {
-                crate::rijin::threat_by_lesser(&crate::rijin::threats(pos))
-            } else {
-                [Bitboard::EMPTY; PATTERN_COUNT]
-            },
+            lesser,
+            from_threatened,
         }
     }
 
     #[inline(always)]
-    fn score(&self, pos: &Position, m: Move, check_squares: &CheckSquares) -> i32 {
-        let raw = move16_index(m);
+    fn score_base(&self, pos: &Position, m: Move, check_squares: &CheckSquares, raw: usize) -> i32 {
         let pc_to = piece_to_index(m);
 
         // In 1/256ths, divided once at the end (p2shogi and Rijin tune the main
@@ -463,23 +493,22 @@ impl<'a> QuietScorer<'a> {
         // Rijin (`ENG_YP2`): move toward or away from an attack by a lesser piece.
         if crate::tune::RIJIN_OR_V10 {
             let moved = m.moved_piece_after();
-            let from_threatened = !m.is_drop() && {
-                let from = m.from_sq();
-                let before = pos
-                    .board()
-                    .get(from)
-                    .expect("a board move has a piece on `from`");
-                self.lesser[pattern_of(before)].test(from)
-            };
+            let from_threatened = !m.is_drop() && self.from_threatened.test(m.from_sq());
             let to_threatened = self.lesser[pattern_of(moved)].test(m.to_sq());
             value += piece_value(moved) * 20 * (from_threatened as i32 - to_threatened as i32);
         }
 
-        // `lowPlyHistory` near the root.
+        value
+    }
+
+    #[cfg(test)]
+    #[inline(always)]
+    fn score(&self, pos: &Position, m: Move, check_squares: &CheckSquares) -> i32 {
+        let raw = move16_index(m);
+        let mut value = self.score_base(pos, m, check_squares, raw);
         if let Some(low_ply) = self.low_ply {
             value += T.mp_lowply_q8 * low_ply[raw] as i32 / (256 * (1 + self.ply));
         }
-
         value
     }
 }
@@ -497,7 +526,7 @@ fn pattern_of(p: attic_state::Piece) -> usize {
         (PieceKind::Gold, _)
         | (PieceKind::Pawn | PieceKind::Lance | PieceKind::Knight | PieceKind::Silver, true) => {
             pat::GOLD
-        }
+        },
         (PieceKind::Bishop, false) => pat::BISHOP,
         (PieceKind::Rook, false) => pat::ROOK,
         (PieceKind::Bishop, true) => pat::HORSE,
@@ -629,6 +658,8 @@ pub struct MovePicker {
     end_captures: usize,
     /// The end of all generated moves.
     end_generated: usize,
+    /// Cached Rijin/V10 enemy threats for this node, shared across capture and quiet scoring.
+    threats: Option<crate::rijin::Threats>,
 }
 
 impl Drop for MovePicker {
@@ -768,6 +799,7 @@ impl MovePicker {
             // starts empty.
             end_captures: 0,
             end_generated: 0,
+            threats: None,
         }
     }
 
@@ -799,7 +831,9 @@ impl MovePicker {
         let evasion = self.kind == Kind::Evasion;
         // Rijin splits the capture history by whether the target square is attacked.
         let threats = if crate::tune::RIJIN_OR_V10 && !evasion && self.end_captures > 0 {
-            crate::rijin::threats(pos).all
+            self.threats
+                .get_or_insert_with(|| crate::rijin::threats(pos))
+                .all
         } else {
             Bitboard::EMPTY
         };
@@ -852,9 +886,20 @@ impl MovePicker {
         // The board is fixed for the picker's lifetime, so one snapshot serves
         // the whole quiet region.
         let check_squares = pos.check_squares();
-        let scorer = QuietScorer::new(pos, self.ply, hist, self.cont_planes);
-        for e in &mut self.scratch.buf[self.end_captures..self.end_generated] {
-            e.value = scorer.score(pos, e.mv, &check_squares);
+        let scorer =
+            QuietScorer::new_with_threats(pos, self.ply, hist, self.cont_planes, &mut self.threats);
+        if let Some(low_ply) = scorer.low_ply {
+            let div = 256 * (1 + scorer.ply);
+            for e in &mut self.scratch.buf[self.end_captures..self.end_generated] {
+                let raw = move16_index(e.mv);
+                e.value = scorer.score_base(pos, e.mv, &check_squares, raw)
+                    + T.mp_lowply_q8 * low_ply[raw] as i32 / div;
+            }
+        } else {
+            for e in &mut self.scratch.buf[self.end_captures..self.end_generated] {
+                let raw = move16_index(e.mv);
+                e.value = scorer.score_base(pos, e.mv, &check_squares, raw);
+            }
         }
     }
 
@@ -874,7 +919,7 @@ impl MovePicker {
                     if let Some(m) = self.tt {
                         return Some(m);
                     }
-                }
+                },
 
                 // CAPTURE_INIT. The `i32::MIN` limit promotes every element,
                 // making the sort a pure descending permutation — which is why
@@ -888,7 +933,7 @@ impl MovePicker {
                     self.end_bad_captures = 0;
                     self.end_cur = self.end_captures;
                     self.stage = Stage::GoodCapture;
-                }
+                },
 
                 // GOOD_CAPTURE: yield the captures clearing their own SEE
                 // threshold, compacting the losers to the front for
@@ -907,7 +952,7 @@ impl MovePicker {
                         return Some(m);
                     }
                     self.stage = Stage::QuietInit;
-                }
+                },
 
                 // QUIET_INIT, all inside `if (!skipQuiets)`. The pointer setup
                 // below still runs either way, over a quiets region that is
@@ -919,7 +964,7 @@ impl MovePicker {
                     self.cur = self.end_captures;
                     self.end_cur = self.end_generated;
                     self.stage = Stage::GoodQuiet;
-                }
+                },
 
                 // GOOD_QUIET: yield the quiets above the threshold, skipping the
                 // TT move and the illegal ones, then point at the bad-capture
@@ -936,7 +981,7 @@ impl MovePicker {
                     self.cur = 0;
                     self.end_cur = self.end_bad_captures;
                     self.stage = Stage::BadCapture;
-                }
+                },
 
                 // BAD_CAPTURE: replay the compacted SEE-losing captures, then
                 // point at the quiets region.
@@ -947,7 +992,7 @@ impl MovePicker {
                     self.cur = self.end_captures;
                     self.end_cur = self.end_generated;
                     self.stage = Stage::BadQuiet;
-                }
+                },
 
                 // BAD_QUIET: the quiets at or below the threshold.
                 Stage::BadQuiet => {
@@ -959,7 +1004,7 @@ impl MovePicker {
                         let e = s.scratch.buf[s.cur];
                         e.value <= GOOD_QUIET_THRESHOLD && p.is_legal(e.mv)
                     });
-                }
+                },
 
                 // The single-list `*_INIT` stages: generate, score, full sort.
                 Stage::QcaptureInit => {
@@ -969,7 +1014,7 @@ impl MovePicker {
                     self.cur = 0;
                     self.end_cur = self.end_captures;
                     self.stage = Stage::Qcapture;
-                }
+                },
                 Stage::EvasionInit => {
                     self.generate_capture_list(pos);
                     self.score_captures_in_place(pos, hist);
@@ -977,7 +1022,7 @@ impl MovePicker {
                     self.cur = 0;
                     self.end_cur = self.end_captures;
                     self.stage = Stage::Evasion;
-                }
+                },
                 Stage::ProbcutInit => {
                     self.generate_capture_list(pos);
                     self.score_captures_in_place(pos, hist);
@@ -985,13 +1030,13 @@ impl MovePicker {
                     self.cur = 0;
                     self.end_cur = self.end_captures;
                     self.stage = Stage::Probcut;
-                }
+                },
 
                 // QCAPTURE / EVASION: best-first, with no filter, both lists
                 // being pre-filtered and TT-deduped.
                 Stage::Qcapture | Stage::Evasion => {
                     return self.select(pos, |_, _| true);
-                }
+                },
 
                 // PROBCUT.
                 Stage::Probcut => {
@@ -999,7 +1044,7 @@ impl MovePicker {
                         let e = s.scratch.buf[s.cur];
                         p.see_ge(e.mv, s.threshold)
                     });
-                }
+                },
 
                 Stage::Done => return None,
             }
@@ -1231,7 +1276,7 @@ mod twin {
                             self.scratch.bad_captures.push(e.mv);
                         }
                     }
-                }
+                },
                 Kind::ProbCut => {
                     for i in 0..self.scratch.scored.len() {
                         let e = self.scratch.scored[i];
@@ -1239,13 +1284,13 @@ mod twin {
                             self.scratch.good_captures.push(e.mv);
                         }
                     }
-                }
+                },
                 Kind::QSearch | Kind::Evasion => {
                     for i in 0..self.scratch.scored.len() {
                         let mv = self.scratch.scored[i].mv;
                         self.scratch.good_captures.push(mv);
                     }
-                }
+                },
             }
         }
 
@@ -1276,12 +1321,12 @@ mod twin {
                         if let Some(m) = self.tt {
                             return Some(m);
                         }
-                    }
+                    },
                     Stage::CaptureInit => {
                         self.init_captures(pos, hist);
                         self.stage = Stage::GoodCapture;
                         self.idx = 0;
-                    }
+                    },
                     Stage::GoodCapture => {
                         if let Some(&m) = self.scratch.good_captures.get(self.idx) {
                             self.idx += 1;
@@ -1289,14 +1334,14 @@ mod twin {
                         }
                         self.stage = Stage::QuietInit;
                         self.idx = 0;
-                    }
+                    },
                     Stage::QuietInit => {
                         if self.kind == Kind::Main && !self.skip_quiets {
                             self.init_quiets(pos, hist);
                         }
                         self.stage = Stage::GoodQuiet;
                         self.idx = 0;
-                    }
+                    },
                     Stage::GoodQuiet => {
                         if self.skip_quiets {
                             self.stage = Stage::BadCapture;
@@ -1311,7 +1356,7 @@ mod twin {
                         }
                         self.stage = Stage::BadCapture;
                         self.idx = 0;
-                    }
+                    },
                     Stage::BadCapture => {
                         if let Some(&m) = self.scratch.bad_captures.get(self.idx) {
                             self.idx += 1;
@@ -1319,7 +1364,7 @@ mod twin {
                         }
                         self.stage = Stage::BadQuiet;
                         self.idx = 0;
-                    }
+                    },
                     Stage::BadQuiet => {
                         if self.skip_quiets {
                             self.stage = Stage::Done;
@@ -1332,7 +1377,7 @@ mod twin {
                             }
                         }
                         self.stage = Stage::Done;
-                    }
+                    },
                     Stage::Done => return None,
                 }
             }
@@ -1780,7 +1825,7 @@ mod tests {
                     .filter(|&&m| is_cap(m))
                     .all(|&m| !p.see_ge(m, -cap_score(m) / GOOD_CAPTURE_SEE_DIV));
                 good_ok && bad_ok
-            }
+            },
         }
     }
 
@@ -2236,7 +2281,7 @@ mod tests {
                     prod_seq.push(m);
                     twin_seq.push(m);
                     n += 1;
-                }
+                },
                 None => break,
             }
         }
