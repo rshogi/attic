@@ -508,7 +508,7 @@ impl Accumulator {
             all(target_arch = "x86_64", target_feature = "avx2"),
             all(target_arch = "wasm32", target_feature = "simd128")
         ),
-        not(any(feature = "sfnn_threat", feature = "sfnn_txd")),
+        not(feature = "sfnn_txd"),
         not(all(
             feature = "sfnn_halfkahm2_1536_15_32_k3k3",
             target_feature = "avx512f",
@@ -535,6 +535,23 @@ impl Accumulator {
             // `FT_OUTPUT_DIMS / 4 + 8` slots; both halves together emit at most
             // `FT_OUTPUT_DIMS / 4` indices, leaving >= 8 slack slots for the final
             // 16-byte SIMD store.
+            #[cfg(feature = "sfnn_threat")]
+            unsafe {
+                let c0 = post_ft_kernel::ewm_one_perspective_file_scale_with_nnz_ptr(
+                    stm_half.as_ptr(),
+                    out_ptr,
+                    nnz_ptr,
+                    0,
+                );
+                let c1 = post_ft_kernel::ewm_one_perspective_file_scale_with_nnz_ptr(
+                    other_half.as_ptr(),
+                    out_ptr.add(HALF),
+                    nnz_ptr.add(c0),
+                    (HALF / 4) as u16,
+                );
+                c0 + c1
+            }
+            #[cfg(not(feature = "sfnn_threat"))]
             unsafe {
                 let c0 = post_ft_kernel::ewm_one_perspective_with_nnz_ptr(
                     stm_half.as_ptr(),

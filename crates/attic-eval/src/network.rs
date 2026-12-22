@@ -219,14 +219,62 @@ pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i3
     let choice = crate::gp::choose(pos);
     debug_assert!(choice.stack < net.stacks.len());
 
-    let mut transformed = [0u8; FT_OUTPUT_DIMS];
-    acc.output_transform(pos.side_to_move(), &mut transformed);
+    #[cfg(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    let raw = {
+        let stack = &net.stacks[choice.stack];
+        let blend_ok = choice
+            .blend
+            .is_none_or(|(other, _)| !net.stacks[other].fc_0_weights_col.is_empty());
+        if !stack.fc_0_weights_col.is_empty() && blend_ok {
+            let mut transformed = [std::mem::MaybeUninit::<u8>::uninit(); FT_OUTPUT_DIMS];
+            let mut nnz_buf = [std::mem::MaybeUninit::<u16>::uninit(); FT_OUTPUT_DIMS / 4 + 8];
+            let nnz_len = acc.output_transform_uninit_with_nnz(
+                pos.side_to_move(),
+                &mut transformed,
+                &mut nnz_buf,
+            );
+            // SAFETY: `output_transform_uninit_with_nnz` writes all `FT_OUTPUT_DIMS`
+            // bytes of `transformed` and `nnz_len` entries of `nnz_buf`.
+            let transformed = unsafe { &*(&raw const transformed).cast::<[u8; FT_OUTPUT_DIMS]>() };
+            let nnz =
+                unsafe { std::slice::from_raw_parts(nnz_buf.as_ptr().cast::<u16>(), nnz_len) };
+            let mut raw = per_layer_flow_with_nnz(transformed, nnz, stack);
+            if let Some((other, weight)) = choice.blend {
+                let raw_other = per_layer_flow_with_nnz(transformed, nnz, &net.stacks[other]);
+                raw = crate::gp::blend(raw, raw_other, weight);
+            }
+            raw
+        } else {
+            let mut transformed = [0u8; FT_OUTPUT_DIMS];
+            acc.output_transform(pos.side_to_move(), &mut transformed);
+            let mut raw = per_layer_flow(&transformed, stack);
+            if let Some((other, weight)) = choice.blend {
+                let raw_other = per_layer_flow(&transformed, &net.stacks[other]);
+                raw = crate::gp::blend(raw, raw_other, weight);
+            }
+            raw
+        }
+    };
 
-    let mut raw = per_layer_flow(&transformed, &net.stacks[choice.stack]);
-    if let Some((other, weight)) = choice.blend {
-        let raw_other = per_layer_flow(&transformed, &net.stacks[other]);
-        raw = crate::gp::blend(raw, raw_other, weight);
-    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
+    let raw = {
+        let mut transformed = [0u8; FT_OUTPUT_DIMS];
+        acc.output_transform(pos.side_to_move(), &mut transformed);
+
+        let mut raw = per_layer_flow(&transformed, &net.stacks[choice.stack]);
+        if let Some((other, weight)) = choice.blend {
+            let raw_other = per_layer_flow(&transformed, &net.stacks[other]);
+            raw = crate::gp::blend(raw, raw_other, weight);
+        }
+        raw
+    };
+
     // The single FV_SCALE consumption site.
     (raw / fv_scale()).clamp(-SCORE_LIMIT, SCORE_LIMIT)
 }
@@ -344,7 +392,7 @@ fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> 
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")
     ),
-    not(any(feature = "sfnn_threat", feature = "sfnn_txd")),
+    not(feature = "sfnn_txd"),
     not(all(
         feature = "sfnn_halfkahm2_1536_15_32_k3k3",
         target_feature = "avx512f",

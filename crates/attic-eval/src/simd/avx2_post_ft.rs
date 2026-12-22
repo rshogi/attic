@@ -303,6 +303,68 @@ pub unsafe fn ewm_one_perspective_file_scale(half: &[i16], out: &mut [u8]) {
     unsafe { ewm_one_perspective_file_scale_ptr(half.as_ptr(), out.as_mut_ptr()) }
 }
 
+/// [`ewm_one_perspective_file_scale_ptr`] fused with branchless SIMD `find_nnz`
+/// over 4-byte chunks of `out`.
+///
+/// # Safety
+/// The running CPU must support `avx2`. `half` must be readable for
+/// `HIDDEN_SIZE` `i16`, `out` writable for `EWM_HALF` bytes, and `nnz_out`
+/// writable for at least `EWM_HALF / 4 + 8` `u16` elements.
+#[cfg(feature = "sfnn_threat")]
+#[inline]
+#[target_feature(enable = "avx2")]
+pub unsafe fn ewm_one_perspective_file_scale_with_nnz_ptr(
+    half: *const i16,
+    out: *mut u8,
+    nnz_out: *mut u16,
+    base_chunk: u16,
+) -> usize {
+    let zero = _mm256_setzero_si256();
+    let cap = _mm256_set1_epi16(127);
+    let mut base_vec = _mm_set1_epi16(base_chunk as i16);
+    let eight_vec = _mm_set1_epi16(8);
+    let mut count = 0usize;
+
+    let chunks = EWM_HALF / (I16_LANES * 2);
+    for chunk in 0..chunks {
+        let off = chunk * I16_LANES * 2;
+
+        let mut packed = [zero; 2];
+        for (i, slot) in packed.iter_mut().enumerate() {
+            let at = off + i * I16_LANES;
+            // SAFETY: at + I16_LANES <= EWM_HALF, and the second load is
+            // EWM_HALF further into a buffer of 2 * EWM_HALF i16.
+            let (in0, in1) = unsafe {
+                (
+                    _mm256_loadu_si256(half.add(at).cast::<__m256i>()),
+                    _mm256_loadu_si256(half.add(at + EWM_HALF).cast::<__m256i>()),
+                )
+            };
+            let sum0 = _mm256_max_epi16(_mm256_min_epi16(in0, cap), zero);
+            let sum1 = _mm256_max_epi16(_mm256_min_epi16(in1, cap), zero);
+            *slot = _mm256_mulhi_epi16(_mm256_slli_epi16::<8>(sum0), _mm256_slli_epi16::<1>(sum1));
+        }
+
+        // SAFETY: guarded by this function's own target_feature.
+        let bytes = unsafe { fix_pack_lanes(_mm256_packus_epi16(packed[0], packed[1])) };
+        // SAFETY: off + 32 <= EWM_HALF keeps the 32-byte store in range, and
+        // `nnz_out` has at least `EWM_HALF / 4 + 8` slots.
+        unsafe {
+            _mm256_storeu_si256(out.add(off).cast::<__m256i>(), bytes);
+            let eq = _mm256_cmpeq_epi32(bytes, zero);
+            let mask = (!_mm256_movemask_ps(_mm256_castsi256_ps(eq))) as usize & 0xFF;
+            let lut = _mm_loadu_si128(NNZ_LUT.as_ptr().add(mask).cast::<__m128i>());
+            _mm_storeu_si128(
+                nnz_out.add(count).cast::<__m128i>(),
+                _mm_add_epi16(lut, base_vec),
+            );
+            count += mask.count_ones() as usize;
+            base_vec = _mm_add_epi16(base_vec, eight_vec);
+        }
+    }
+    count
+}
+
 /// Pre-permute every 32-byte chunk of `threat_weights` by `(0, 2, 1, 3)` in
 /// 8-byte lanes once at load time so [`ewm_one_perspective_txd`] feeds
 /// `_mm256_unpacklo_epi8` / `_mm256_unpackhi_epi8` directly without any

@@ -876,6 +876,9 @@ pub unsafe fn ewm_one_perspective_with_nnz_ptr(
 }
 
 /// Pairwise element-wise multiply for one perspective at file scale (`[0, 127]`, `>> 7`).
+///
+/// Since `0 <= a, b <= 127`, `a * b <= 16_129` fits in signed `i16`, so
+/// `u16x8_shr(i16x8_mul(a, b), 7)` is exact with no widening to `i32`.
 #[cfg(feature = "sfnn_threat")]
 #[inline]
 pub fn ewm_one_perspective_file_scale(half: &[i16], out: &mut [u8]) {
@@ -899,10 +902,7 @@ pub fn ewm_one_perspective_file_scale(half: &[i16], out: &mut [u8]) {
                 i16x8_max(v128_load(hi_ptr.add(j).cast::<v128>()), zero),
                 max_v,
             );
-            let q0 = i16x8_narrow_i32x4(
-                u32x4_shr(i32x4_extmul_low_i16x8(a0, b0), 7),
-                u32x4_shr(i32x4_extmul_high_i16x8(a0, b0), 7),
-            );
+            let q0 = u16x8_shr(i16x8_mul(a0, b0), 7);
 
             let a1 = i16x8_min(
                 i16x8_max(v128_load(lo_ptr.add(j + 8).cast::<v128>()), zero),
@@ -912,10 +912,7 @@ pub fn ewm_one_perspective_file_scale(half: &[i16], out: &mut [u8]) {
                 i16x8_max(v128_load(hi_ptr.add(j + 8).cast::<v128>()), zero),
                 max_v,
             );
-            let q1 = i16x8_narrow_i32x4(
-                u32x4_shr(i32x4_extmul_low_i16x8(a1, b1), 7),
-                u32x4_shr(i32x4_extmul_high_i16x8(a1, b1), 7),
-            );
+            let q1 = u16x8_shr(i16x8_mul(a1, b1), 7);
 
             v128_store(out_ptr.add(j).cast::<v128>(), u8x16_narrow_i16x8(q0, q1));
             j += 16;
@@ -926,6 +923,63 @@ pub fn ewm_one_perspective_file_scale(half: &[i16], out: &mut [u8]) {
         let s1 = (half[j + HALF] as i32).clamp(0, 127);
         out[j] = ((s0 * s1) >> 7) as u8;
         j += 1;
+    }
+}
+
+/// [`ewm_one_perspective_file_scale`] fused with branchless SIMD `find_nnz`
+/// over 4-byte chunks of `out`.
+///
+/// # Safety
+/// `half_ptr` must be readable for `HIDDEN_SIZE` `i16`, `out_ptr` writable for
+/// `HIDDEN_SIZE / 2` bytes, and `nnz_out` writable for at least
+/// `HIDDEN_SIZE / 8 + 8` `u16` elements.
+#[cfg(feature = "sfnn_threat")]
+#[inline]
+pub unsafe fn ewm_one_perspective_file_scale_with_nnz_ptr(
+    half_ptr: *const i16,
+    out_ptr: *mut u8,
+    nnz_out: *mut u16,
+    base_chunk: u16,
+) -> usize {
+    unsafe {
+        const HALF: usize = HIDDEN_SIZE / 2;
+        const { assert!(HALF.is_multiple_of(16)) };
+        let zero = i16x8_splat(0);
+        let max_v = i16x8_splat(127);
+        let step_v = i16x8_splat(4);
+        let mut base_v = i16x8_splat(base_chunk as i16);
+        let mut count = 0usize;
+        let lo_ptr = half_ptr;
+        let hi_ptr = half_ptr.add(HALF);
+        let mut j = 0usize;
+        while j < HALF {
+            let a0 = i16x8_min(
+                i16x8_max(v128_load(lo_ptr.add(j).cast::<v128>()), zero),
+                max_v,
+            );
+            let b0 = i16x8_min(
+                i16x8_max(v128_load(hi_ptr.add(j).cast::<v128>()), zero),
+                max_v,
+            );
+            let q0 = u16x8_shr(i16x8_mul(a0, b0), 7);
+
+            let a1 = i16x8_min(
+                i16x8_max(v128_load(lo_ptr.add(j + 8).cast::<v128>()), zero),
+                max_v,
+            );
+            let b1 = i16x8_min(
+                i16x8_max(v128_load(hi_ptr.add(j + 8).cast::<v128>()), zero),
+                max_v,
+            );
+            let q1 = u16x8_shr(i16x8_mul(a1, b1), 7);
+
+            let bytes = u8x16_narrow_i16x8(q0, q1);
+            v128_store(out_ptr.add(j).cast::<v128>(), bytes);
+            count += emit_nnz_4(bytes, zero, base_v, nnz_out.add(count));
+            base_v = i16x8_add(base_v, step_v);
+            j += 16;
+        }
+        count
     }
 }
 
