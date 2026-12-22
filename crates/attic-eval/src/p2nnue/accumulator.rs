@@ -212,7 +212,16 @@ fn add_rows_i16(acc: &mut [i16], add: &[&[i16]], sub: &[&[i16]]) {
         let p = acc.as_mut_ptr();
         avx2_rows(p, p, acc.len(), add, sub);
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: wasm32 + SIMD128 is enabled at compile time; `wasm_rows` asserts `n` and row lengths.
+    unsafe {
+        let p = acc.as_mut_ptr();
+        wasm_rows(p, p, acc.len(), add, sub);
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     for k in (0..acc.len()).step_by(ROW_BLOCK) {
         let mut v = [0i16; ROW_BLOCK];
         v.copy_from_slice(&acc[k..k + ROW_BLOCK]);
@@ -222,12 +231,18 @@ fn add_rows_i16(acc: &mut [i16], add: &[&[i16]], sub: &[&[i16]]) {
 }
 
 /// Columns the portable kernels keep in registers at a time.
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
 const ROW_BLOCK: usize = 64;
 
 /// `v += Σ add[k..] - Σ sub[k..]` over one block of columns, which the compiler
 /// keeps in vector registers across the rows.
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
 #[inline(always)]
 fn rows_block(v: &mut [i16; ROW_BLOCK], k: usize, add: &[&[i16]], sub: &[&[i16]]) {
     for r in sub {
@@ -253,12 +268,58 @@ pub(super) fn rows_into(dst: &mut [i16], src: &[i16], add: &[&[i16]], sub: &[&[i
     unsafe {
         avx2_rows(src.as_ptr(), dst.as_mut_ptr(), dst.len(), add, sub);
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: wasm32 + SIMD128 is enabled at compile time; `wasm_rows` asserts `n` and row lengths.
+    unsafe {
+        wasm_rows(src.as_ptr(), dst.as_mut_ptr(), dst.len(), add, sub);
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     for k in (0..dst.len()).step_by(ROW_BLOCK) {
         let mut v = [0i16; ROW_BLOCK];
         v.copy_from_slice(&src[k..k + ROW_BLOCK]);
         rows_block(&mut v, k, add, sub);
         dst[k..k + ROW_BLOCK].copy_from_slice(&v);
+    }
+}
+
+/// `dst = src + Σ add - Σ sub`, 32 columns (4 `v128`s) at a time.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[target_feature(enable = "simd128")]
+unsafe fn wasm_rows(sp: *const i16, ap: *mut i16, n: usize, add: &[&[i16]], sub: &[&[i16]]) {
+    use std::arch::wasm32::*;
+    assert!(n.is_multiple_of(32));
+    assert!(sub.iter().all(|r| r.len() >= n) && add.iter().all(|r| r.len() >= n));
+    let mut k = 0;
+    while k < n {
+        // SAFETY: `k + 32 <= n`, and `sp`, `ap` and every row have at least `n` elements.
+        unsafe {
+            let mut v0 = v128_load(sp.add(k) as *const v128);
+            let mut v1 = v128_load(sp.add(k + 8) as *const v128);
+            let mut v2 = v128_load(sp.add(k + 16) as *const v128);
+            let mut v3 = v128_load(sp.add(k + 24) as *const v128);
+            for r in sub {
+                let p = r.as_ptr().add(k);
+                v0 = i16x8_sub(v0, v128_load(p as *const v128));
+                v1 = i16x8_sub(v1, v128_load(p.add(8) as *const v128));
+                v2 = i16x8_sub(v2, v128_load(p.add(16) as *const v128));
+                v3 = i16x8_sub(v3, v128_load(p.add(24) as *const v128));
+            }
+            for r in add {
+                let p = r.as_ptr().add(k);
+                v0 = i16x8_add(v0, v128_load(p as *const v128));
+                v1 = i16x8_add(v1, v128_load(p.add(8) as *const v128));
+                v2 = i16x8_add(v2, v128_load(p.add(16) as *const v128));
+                v3 = i16x8_add(v3, v128_load(p.add(24) as *const v128));
+            }
+            v128_store(ap.add(k) as *mut v128, v0);
+            v128_store(ap.add(k + 8) as *mut v128, v1);
+            v128_store(ap.add(k + 16) as *mut v128, v2);
+            v128_store(ap.add(k + 24) as *mut v128, v3);
+        }
+        k += 32;
     }
 }
 
@@ -325,7 +386,31 @@ pub(super) fn add_threat_row(acc: &mut [i16; THREAT_OUT], w: &[i8], sign: i16) {
             _mm256_storeu_si256(ap.add(h * 32 + 16) as *mut __m256i, r1);
         }
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: wasm32 + SIMD128 is enabled at compile time; `w` has at least `THREAT_OUT` (64) elements.
+    unsafe {
+        use std::arch::wasm32::*;
+        let ap = acc.as_mut_ptr();
+        let wp = w.as_ptr();
+        for h in 0..4 {
+            let w8 = v128_load(wp.add(h * 16) as *const v128);
+            let lo = i16x8_extend_low_i8x16(w8);
+            let hi = i16x8_extend_high_i8x16(w8);
+            let a0 = v128_load(ap.add(h * 16) as *const v128);
+            let a1 = v128_load(ap.add(h * 16 + 8) as *const v128);
+            let (r0, r1) = if sign > 0 {
+                (i16x8_add(a0, lo), i16x8_add(a1, hi))
+            } else {
+                (i16x8_sub(a0, lo), i16x8_sub(a1, hi))
+            };
+            v128_store(ap.add(h * 16) as *mut v128, r0);
+            v128_store(ap.add(h * 16 + 8) as *mut v128, r1);
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     for (a, &x) in acc.iter_mut().zip(w.iter()) {
         *a = a.wrapping_add(i16::from(x) * sign);
     }

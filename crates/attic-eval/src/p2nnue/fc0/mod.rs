@@ -30,13 +30,16 @@ mod neon;
 #[cfg_attr(
     any(
         all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "aarch64", target_feature = "neon")
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "wasm32", target_feature = "simd128")
     ),
     allow(dead_code)
 )]
 mod portable;
 #[cfg(test)]
 mod tests;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm;
 
 use super::net::{FT_CLAMP, FT_KS, FT_MS, FT_TRS};
 use super::threat::THREAT_OUT;
@@ -48,7 +51,11 @@ pub(super) const NNZ_SLACK: usize = 8;
 /// For every 8-bit mask, the positions of its set bits in ascending order (the
 /// rest zero).
 #[cfg_attr(
-    not(any(target_feature = "avx2", target_feature = "neon")),
+    not(any(
+        target_feature = "avx2",
+        target_feature = "neon",
+        target_feature = "simd128"
+    )),
     allow(dead_code)
 )]
 static NNZ_LUT: [[u16; 8]; 256] = {
@@ -110,9 +117,15 @@ pub(super) fn transform_nnz(
     unsafe {
         neon::transform_nnz(a, thr, out, nnz, len, base)
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: WASM SIMD128 is enabled at compile time; as above.
+    unsafe {
+        wasm::transform_nnz(a, thr, out, nnz, len, base)
+    }
     #[cfg(not(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "aarch64", target_feature = "neon")
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     portable::transform_nnz(a, thr, out, nnz, len, base)
 }
@@ -167,9 +180,15 @@ pub(super) unsafe fn first_layer<const N: usize>(
     unsafe {
         neon::first_layer(x, nnz, w, bias, out)
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: WASM SIMD128 is enabled at compile time; as above.
+    unsafe {
+        wasm::first_layer(x, nnz, w, bias, out)
+    }
     #[cfg(not(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "aarch64", target_feature = "neon")
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     portable::first_layer(x, nnz, w, bias, out)
 }
