@@ -174,6 +174,34 @@ pub mod transformer_kernel {
         sub_features(dst, weights, removed);
         add_features(dst, weights, added);
     }
+
+    /// Update `entry_acc` in place with `added`/`removed` and copy to `dst`.
+    #[inline]
+    pub fn apply_diff_and_copy(
+        entry_acc: &mut [i16],
+        dst: &mut [i16],
+        weights: &[i16],
+        added: &[FeatureIndex],
+        removed: &[FeatureIndex],
+    ) {
+        sub_features(entry_acc, weights, removed);
+        add_features(entry_acc, weights, added);
+        dst.copy_from_slice(entry_acc);
+    }
+
+    /// Rebuild `entry_acc` from `biases` + `indices` and copy to `dst`.
+    #[inline]
+    pub fn refresh_and_copy(
+        entry_acc: &mut [i16],
+        dst: &mut [i16],
+        biases: &[i16],
+        weights: &[i16],
+        indices: &[FeatureIndex],
+    ) {
+        entry_acc.copy_from_slice(biases);
+        add_features(entry_acc, weights, indices);
+        dst.copy_from_slice(entry_acc);
+    }
 }
 
 /// Feature-transformer accumulate/update kernels — scalar arm (the AVX-512 arm
@@ -206,6 +234,7 @@ pub mod transformer_kernel {
 
     /// Subtract each feature's FT weight column from `out`.
     #[inline]
+    #[allow(dead_code)]
     pub fn sub_features(out: &mut [i16], weights: &[i16], indices: &[FeatureIndex]) {
         // SAFETY: see `add_features`.
         unsafe { avx2::sub_features(out, weights, indices) }
@@ -250,6 +279,32 @@ pub mod transformer_kernel {
         unsafe { avx2::derive_features(dst, src, weights, added, removed) }
     }
 
+    /// Fused Finny diff update + copy into `dst` in one 8-register tiled pass.
+    #[inline]
+    pub fn apply_diff_and_copy(
+        entry_acc: &mut [i16],
+        dst: &mut [i16],
+        weights: &[i16],
+        added: &[FeatureIndex],
+        removed: &[FeatureIndex],
+    ) {
+        // SAFETY: see `add_features`.
+        unsafe { avx2::apply_diff_and_copy(entry_acc, dst, weights, added, removed) }
+    }
+
+    /// Fused Finny cold refresh + copy into `dst` in one 8-register tiled pass.
+    #[inline]
+    pub fn refresh_and_copy(
+        entry_acc: &mut [i16],
+        dst: &mut [i16],
+        biases: &[i16],
+        weights: &[i16],
+        indices: &[FeatureIndex],
+    ) {
+        // SAFETY: see `add_features`.
+        unsafe { avx2::refresh_and_copy(entry_acc, dst, biases, weights, indices) }
+    }
+
     /// Take the `removed` threat rows off `out` and put the `added` ones on (the threat
     /// shape's int8 rows, widened and added unscaled).
     #[cfg(feature = "sfnn_threat")]
@@ -274,6 +329,35 @@ pub mod transformer_kernel {
     pub use super::scalar::{
         add_features, add_sub_features, add_sub_sub_features, derive_features, sub_features,
     };
+    use crate::features::FeatureIndex;
+
+    /// Update `entry_acc` in place with `added`/`removed` and copy to `dst`.
+    #[inline]
+    pub fn apply_diff_and_copy(
+        entry_acc: &mut [i16],
+        dst: &mut [i16],
+        weights: &[i16],
+        added: &[FeatureIndex],
+        removed: &[FeatureIndex],
+    ) {
+        sub_features(entry_acc, weights, removed);
+        add_features(entry_acc, weights, added);
+        dst.copy_from_slice(entry_acc);
+    }
+
+    /// Rebuild `entry_acc` from `biases` + `indices` and copy to `dst`.
+    #[inline]
+    pub fn refresh_and_copy(
+        entry_acc: &mut [i16],
+        dst: &mut [i16],
+        biases: &[i16],
+        weights: &[i16],
+        indices: &[FeatureIndex],
+    ) {
+        entry_acc.copy_from_slice(biases);
+        add_features(entry_acc, weights, indices);
+        dst.copy_from_slice(entry_acc);
+    }
 }
 
 /// Output-transform and layer element-wise kernels, selected at compile time on

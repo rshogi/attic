@@ -24,29 +24,43 @@ use crate::features::FeatureIndex;
 use crate::types::HIDDEN_SIZE;
 
 const LANES: usize = 16;
-const NUM_CHUNKS: usize = HIDDEN_SIZE / LANES;
+const TILE_REGS: usize = 8;
+const TILE: usize = TILE_REGS * LANES;
+const _: () = assert!(HIDDEN_SIZE.is_multiple_of(TILE));
 
 /// # Safety
 /// The running CPU must support `avx2`. `out` and every referenced weight
 /// column must be `HIDDEN_SIZE` long.
 #[target_feature(enable = "avx2")]
 pub unsafe fn add_features(out: &mut [i16], weights: &[i16], indices: &[FeatureIndex]) {
-    debug_assert_eq!(out.len(), HIDDEN_SIZE);
+    assert_eq!(out.len(), HIDDEN_SIZE);
+    if indices.is_empty() {
+        return;
+    }
+    let cols = weights.len() / HIDDEN_SIZE;
+    assert!(
+        indices.iter().all(|&idx| (idx as usize) < cols),
+        "feature index out of range"
+    );
     let out_ptr = out.as_mut_ptr();
-    for &idx in indices {
-        let base = idx as usize * HIDDEN_SIZE;
-        let col_ptr = weights[base..base + HIDDEN_SIZE].as_ptr();
-        for chunk in 0..NUM_CHUNKS {
-            let offset = chunk * LANES;
-            // SAFETY: chunk*LANES+LANES <= HIDDEN_SIZE = out.len() = col.len();
-            // the unaligned 256-bit ops impose no alignment requirement.
-            unsafe {
-                let o = _mm256_loadu_si256(out_ptr.add(offset).cast::<__m256i>());
-                let w = _mm256_loadu_si256(col_ptr.add(offset).cast::<__m256i>());
-                _mm256_storeu_si256(
-                    out_ptr.add(offset).cast::<__m256i>(),
-                    _mm256_add_epi16(o, w),
-                );
+    let w_ptr = weights.as_ptr();
+    for tile in 0..HIDDEN_SIZE / TILE {
+        let off = tile * TILE;
+        // SAFETY: `off + TILE <= HIDDEN_SIZE = out.len()`, and every `idx < cols`.
+        unsafe {
+            let mut acc = [_mm256_setzero_si256(); TILE_REGS];
+            for (k, slot) in acc.iter_mut().enumerate() {
+                *slot = _mm256_loadu_si256(out_ptr.add(off + k * LANES).cast::<__m256i>());
+            }
+            for &idx in indices {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_add_epi16(*slot, w);
+                }
+            }
+            for (k, slot) in acc.iter().enumerate() {
+                _mm256_storeu_si256(out_ptr.add(off + k * LANES).cast::<__m256i>(), *slot);
             }
         }
     }
@@ -56,21 +70,34 @@ pub unsafe fn add_features(out: &mut [i16], weights: &[i16], indices: &[FeatureI
 /// See [`add_features`].
 #[target_feature(enable = "avx2")]
 pub unsafe fn sub_features(out: &mut [i16], weights: &[i16], indices: &[FeatureIndex]) {
-    debug_assert_eq!(out.len(), HIDDEN_SIZE);
+    assert_eq!(out.len(), HIDDEN_SIZE);
+    if indices.is_empty() {
+        return;
+    }
+    let cols = weights.len() / HIDDEN_SIZE;
+    assert!(
+        indices.iter().all(|&idx| (idx as usize) < cols),
+        "feature index out of range"
+    );
     let out_ptr = out.as_mut_ptr();
-    for &idx in indices {
-        let base = idx as usize * HIDDEN_SIZE;
-        let col_ptr = weights[base..base + HIDDEN_SIZE].as_ptr();
-        for chunk in 0..NUM_CHUNKS {
-            let offset = chunk * LANES;
-            // SAFETY: see `add_features`.
-            unsafe {
-                let o = _mm256_loadu_si256(out_ptr.add(offset).cast::<__m256i>());
-                let w = _mm256_loadu_si256(col_ptr.add(offset).cast::<__m256i>());
-                _mm256_storeu_si256(
-                    out_ptr.add(offset).cast::<__m256i>(),
-                    _mm256_sub_epi16(o, w),
-                );
+    let w_ptr = weights.as_ptr();
+    for tile in 0..HIDDEN_SIZE / TILE {
+        let off = tile * TILE;
+        // SAFETY: `off + TILE <= HIDDEN_SIZE = out.len()`, and every `idx < cols`.
+        unsafe {
+            let mut acc = [_mm256_setzero_si256(); TILE_REGS];
+            for (k, slot) in acc.iter_mut().enumerate() {
+                *slot = _mm256_loadu_si256(out_ptr.add(off + k * LANES).cast::<__m256i>());
+            }
+            for &idx in indices {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_sub_epi16(*slot, w);
+                }
+            }
+            for (k, slot) in acc.iter().enumerate() {
+                _mm256_storeu_si256(out_ptr.add(off + k * LANES).cast::<__m256i>(), *slot);
             }
         }
     }
@@ -85,31 +112,49 @@ pub unsafe fn add_sub_features(
     added: &[FeatureIndex],
     removed: &[FeatureIndex],
 ) {
-    debug_assert_eq!(out.len(), HIDDEN_SIZE);
+    assert_eq!(out.len(), HIDDEN_SIZE);
+    if added.is_empty() && removed.is_empty() {
+        return;
+    }
+    let cols = weights.len() / HIDDEN_SIZE;
+    assert!(
+        added
+            .iter()
+            .chain(removed)
+            .all(|&idx| (idx as usize) < cols),
+        "feature index out of range"
+    );
     let out_ptr = out.as_mut_ptr();
-    // Chunk-major so the accumulator slot stays in a register across every
-    // column, as the AVX-512 version does — one load and one store per chunk
-    // however many features moved.
-    for chunk in 0..NUM_CHUNKS {
-        let offset = chunk * LANES;
-        // SAFETY: `chunk * LANES + LANES <= HIDDEN_SIZE = out.len()`.
-        let mut acc = unsafe { _mm256_loadu_si256(out_ptr.add(offset).cast::<__m256i>()) };
-        for &idx in added {
-            let base = idx as usize * HIDDEN_SIZE;
-            let col_ptr = weights[base..base + HIDDEN_SIZE].as_ptr();
-            // SAFETY: `col` is `HIDDEN_SIZE`-long, same offset bound.
-            let w = unsafe { _mm256_loadu_si256(col_ptr.add(offset).cast::<__m256i>()) };
-            acc = _mm256_add_epi16(acc, w);
+    let w_ptr = weights.as_ptr();
+    // 8-register tiled pass (128 lanes = 256 bytes per tile): each accumulator
+    // tile is loaded once, updated across all added and removed columns in
+    // registers, and stored once.
+    for tile in 0..HIDDEN_SIZE / TILE {
+        let off = tile * TILE;
+        // SAFETY: `off + TILE <= HIDDEN_SIZE = out.len()`, and every `idx < cols`.
+        unsafe {
+            let mut acc = [_mm256_setzero_si256(); TILE_REGS];
+            for (k, slot) in acc.iter_mut().enumerate() {
+                *slot = _mm256_loadu_si256(out_ptr.add(off + k * LANES).cast::<__m256i>());
+            }
+            for &idx in removed {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_sub_epi16(*slot, w);
+                }
+            }
+            for &idx in added {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_add_epi16(*slot, w);
+                }
+            }
+            for (k, slot) in acc.iter().enumerate() {
+                _mm256_storeu_si256(out_ptr.add(off + k * LANES).cast::<__m256i>(), *slot);
+            }
         }
-        for &idx in removed {
-            let base = idx as usize * HIDDEN_SIZE;
-            let col_ptr = weights[base..base + HIDDEN_SIZE].as_ptr();
-            // SAFETY: see above.
-            let w = unsafe { _mm256_loadu_si256(col_ptr.add(offset).cast::<__m256i>()) };
-            acc = _mm256_sub_epi16(acc, w);
-        }
-        // SAFETY: same offset bound on `out`.
-        unsafe { _mm256_storeu_si256(out_ptr.add(offset).cast::<__m256i>(), acc) };
     }
 }
 
@@ -123,35 +168,163 @@ pub unsafe fn add_sub_sub_features(
     removed_a: &[FeatureIndex],
     removed_b: &[FeatureIndex],
 ) {
-    debug_assert_eq!(out.len(), HIDDEN_SIZE);
+    assert_eq!(out.len(), HIDDEN_SIZE);
+    let cols = weights.len() / HIDDEN_SIZE;
+    assert!(
+        added
+            .iter()
+            .chain(removed_a)
+            .chain(removed_b)
+            .all(|&idx| (idx as usize) < cols),
+        "feature index out of range"
+    );
     let out_ptr = out.as_mut_ptr();
-    for chunk in 0..NUM_CHUNKS {
-        let offset = chunk * LANES;
-        // SAFETY: `chunk * LANES + LANES <= HIDDEN_SIZE = out.len()`.
-        let mut acc = unsafe { _mm256_loadu_si256(out_ptr.add(offset).cast::<__m256i>()) };
-        for &idx in added {
-            let base = idx as usize * HIDDEN_SIZE;
-            let col_ptr = weights[base..base + HIDDEN_SIZE].as_ptr();
-            // SAFETY: `col` is `HIDDEN_SIZE`-long, same offset bound.
-            let w = unsafe { _mm256_loadu_si256(col_ptr.add(offset).cast::<__m256i>()) };
-            acc = _mm256_add_epi16(acc, w);
+    let w_ptr = weights.as_ptr();
+    for tile in 0..HIDDEN_SIZE / TILE {
+        let off = tile * TILE;
+        // SAFETY: `off + TILE <= HIDDEN_SIZE = out.len()`, and every `idx < cols`.
+        unsafe {
+            let mut acc = [_mm256_setzero_si256(); TILE_REGS];
+            for (k, slot) in acc.iter_mut().enumerate() {
+                *slot = _mm256_loadu_si256(out_ptr.add(off + k * LANES).cast::<__m256i>());
+            }
+            for &idx in added {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_add_epi16(*slot, w);
+                }
+            }
+            for &idx in removed_a {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_sub_epi16(*slot, w);
+                }
+            }
+            for &idx in removed_b {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_sub_epi16(*slot, w);
+                }
+            }
+            for (k, slot) in acc.iter().enumerate() {
+                _mm256_storeu_si256(out_ptr.add(off + k * LANES).cast::<__m256i>(), *slot);
+            }
         }
-        for &idx in removed_a {
-            let base = idx as usize * HIDDEN_SIZE;
-            let col_ptr = weights[base..base + HIDDEN_SIZE].as_ptr();
-            // SAFETY: see above.
-            let w = unsafe { _mm256_loadu_si256(col_ptr.add(offset).cast::<__m256i>()) };
-            acc = _mm256_sub_epi16(acc, w);
+    }
+}
+
+/// Fused Finny diff update + copy: updates `entry_acc` in place with
+/// `sum(added) - sum(removed)` and simultaneously writes the result to `dst`
+/// in a single 8-register tiled pass.
+///
+/// # Safety
+/// The running CPU must support `avx2`. `entry_acc` and `dst` must be
+/// `HIDDEN_SIZE` long.
+#[target_feature(enable = "avx2")]
+pub unsafe fn apply_diff_and_copy(
+    entry_acc: &mut [i16],
+    dst: &mut [i16],
+    weights: &[i16],
+    added: &[FeatureIndex],
+    removed: &[FeatureIndex],
+) {
+    assert_eq!(entry_acc.len(), HIDDEN_SIZE);
+    assert_eq!(dst.len(), HIDDEN_SIZE);
+    if added.is_empty() && removed.is_empty() {
+        dst.copy_from_slice(entry_acc);
+        return;
+    }
+    let cols = weights.len() / HIDDEN_SIZE;
+    assert!(
+        added
+            .iter()
+            .chain(removed)
+            .all(|&idx| (idx as usize) < cols),
+        "feature index out of range"
+    );
+    let entry_ptr = entry_acc.as_mut_ptr();
+    let dst_ptr = dst.as_mut_ptr();
+    let w_ptr = weights.as_ptr();
+    for tile in 0..HIDDEN_SIZE / TILE {
+        let off = tile * TILE;
+        // SAFETY: `off + TILE <= HIDDEN_SIZE`, and every `idx < cols`.
+        unsafe {
+            let mut acc = [_mm256_setzero_si256(); TILE_REGS];
+            for (k, slot) in acc.iter_mut().enumerate() {
+                *slot = _mm256_loadu_si256(entry_ptr.add(off + k * LANES).cast::<__m256i>());
+            }
+            for &idx in removed {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_sub_epi16(*slot, w);
+                }
+            }
+            for &idx in added {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_add_epi16(*slot, w);
+                }
+            }
+            for (k, slot) in acc.iter().enumerate() {
+                _mm256_storeu_si256(entry_ptr.add(off + k * LANES).cast::<__m256i>(), *slot);
+                _mm256_storeu_si256(dst_ptr.add(off + k * LANES).cast::<__m256i>(), *slot);
+            }
         }
-        for &idx in removed_b {
-            let base = idx as usize * HIDDEN_SIZE;
-            let col_ptr = weights[base..base + HIDDEN_SIZE].as_ptr();
-            // SAFETY: see above.
-            let w = unsafe { _mm256_loadu_si256(col_ptr.add(offset).cast::<__m256i>()) };
-            acc = _mm256_sub_epi16(acc, w);
+    }
+}
+
+/// Fused Finny cold refresh + copy: computes `biases + sum(indices)` in a
+/// single 8-register tiled pass and writes the result to both `entry_acc` and
+/// `dst`.
+///
+/// # Safety
+/// The running CPU must support `avx2`. `entry_acc`, `dst`, and `biases` must
+/// be `HIDDEN_SIZE` long.
+#[target_feature(enable = "avx2")]
+pub unsafe fn refresh_and_copy(
+    entry_acc: &mut [i16],
+    dst: &mut [i16],
+    biases: &[i16],
+    weights: &[i16],
+    indices: &[FeatureIndex],
+) {
+    assert_eq!(entry_acc.len(), HIDDEN_SIZE);
+    assert_eq!(dst.len(), HIDDEN_SIZE);
+    assert_eq!(biases.len(), HIDDEN_SIZE);
+    let cols = weights.len() / HIDDEN_SIZE;
+    assert!(
+        indices.iter().all(|&idx| (idx as usize) < cols),
+        "feature index out of range"
+    );
+    let entry_ptr = entry_acc.as_mut_ptr();
+    let dst_ptr = dst.as_mut_ptr();
+    let b_ptr = biases.as_ptr();
+    let w_ptr = weights.as_ptr();
+    for tile in 0..HIDDEN_SIZE / TILE {
+        let off = tile * TILE;
+        // SAFETY: `off + TILE <= HIDDEN_SIZE`, and every `idx < cols`.
+        unsafe {
+            let mut acc = [_mm256_setzero_si256(); TILE_REGS];
+            for (k, slot) in acc.iter_mut().enumerate() {
+                *slot = _mm256_loadu_si256(b_ptr.add(off + k * LANES).cast::<__m256i>());
+            }
+            for &idx in indices {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_add_epi16(*slot, w);
+                }
+            }
+            for (k, slot) in acc.iter().enumerate() {
+                _mm256_storeu_si256(entry_ptr.add(off + k * LANES).cast::<__m256i>(), *slot);
+                _mm256_storeu_si256(dst_ptr.add(off + k * LANES).cast::<__m256i>(), *slot);
+            }
         }
-        // SAFETY: same offset bound on `out`.
-        unsafe { _mm256_storeu_si256(out_ptr.add(offset).cast::<__m256i>(), acc) };
     }
 }
 
@@ -159,15 +332,16 @@ pub unsafe fn add_sub_sub_features(
 ///
 /// The search derives a child accumulator from its parent on every `do_move`.
 /// Copying the parent and then applying the delta in place reads and writes the
-/// 512-byte half twice; here each 32-byte chunk is loaded from `src` once, has
-/// every column applied in a register, and is stored to `dst` once. The `i16`
+/// half twice; here each 128-byte (4-YMM) block is loaded from `src` once, has
+/// every column applied in registers, and is stored to `dst` once. The `i16`
 /// add/sub wrap and commute, so the order of the columns does not matter and
 /// the result equals the copy-then-apply form bit for bit.
 ///
 /// A [`PerspectiveDelta`](crate::features::PerspectiveDelta) carries at most
 /// two columns per side, so every combination up to 2 x 2 is its own
 /// monomorphization with the column pointers resolved (and bounds-checked)
-/// once, outside the chunk loop. Longer lists fall back to copy-then-apply.
+/// once, outside the chunk loop. Longer lists use an 8-register tiled single
+/// pass.
 ///
 /// # Safety
 /// The running CPU must support `avx2`. `dst` and `src` must both be
@@ -192,16 +366,64 @@ pub unsafe fn derive_features(
             ([a0, a1], [r]) => derive_fixed::<2, 1>(dst, src, weights, [*a0, *a1], [*r]),
             ([a], [r0, r1]) => derive_fixed::<1, 2>(dst, src, weights, [*a], [*r0, *r1]),
             ([a0, a1], [r0, r1]) => derive_fixed::<2, 2>(dst, src, weights, [*a0, *a1], [*r0, *r1]),
-            _ => {
-                dst.copy_from_slice(src);
-                sub_features(dst, weights, removed);
-                add_features(dst, weights, added);
+            _ => derive_tiled(dst, src, weights, added, removed),
+        }
+    }
+}
+
+/// 8-register tiled fallback for [`derive_features`] when `added` or `removed`
+/// has more than 2 columns.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn derive_tiled(
+    dst: &mut [i16],
+    src: &[i16],
+    weights: &[i16],
+    added: &[FeatureIndex],
+    removed: &[FeatureIndex],
+) {
+    let cols = weights.len() / HIDDEN_SIZE;
+    assert!(
+        added
+            .iter()
+            .chain(removed)
+            .all(|&idx| (idx as usize) < cols),
+        "feature index out of range"
+    );
+    let dst_ptr = dst.as_mut_ptr();
+    let src_ptr = src.as_ptr();
+    let w_ptr = weights.as_ptr();
+    for tile in 0..HIDDEN_SIZE / TILE {
+        let off = tile * TILE;
+        // SAFETY: `off + TILE <= HIDDEN_SIZE`, and every `idx < cols`.
+        unsafe {
+            let mut acc = [_mm256_setzero_si256(); TILE_REGS];
+            for (k, slot) in acc.iter_mut().enumerate() {
+                *slot = _mm256_loadu_si256(src_ptr.add(off + k * LANES).cast::<__m256i>());
+            }
+            for &idx in removed {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_sub_epi16(*slot, w);
+                }
+            }
+            for &idx in added {
+                let col = w_ptr.add(idx as usize * HIDDEN_SIZE + off);
+                for (k, slot) in acc.iter_mut().enumerate() {
+                    let w = _mm256_loadu_si256(col.add(k * LANES).cast::<__m256i>());
+                    *slot = _mm256_add_epi16(*slot, w);
+                }
+            }
+            for (k, slot) in acc.iter().enumerate() {
+                _mm256_storeu_si256(dst_ptr.add(off + k * LANES).cast::<__m256i>(), *slot);
             }
         }
     }
 }
 
-/// [`derive_features`] for exactly `A` added and `R` removed columns.
+/// [`derive_features`] for exactly `A` added and `R` removed columns, unrolled
+/// across 4 YMM registers (64 lanes = 128 bytes = 2 cache lines per iteration).
 ///
 /// # Safety
 /// See [`derive_features`]; `dst` and `src` are `HIDDEN_SIZE` long.
@@ -214,6 +436,10 @@ unsafe fn derive_fixed<const A: usize, const R: usize>(
     added: [FeatureIndex; A],
     removed: [FeatureIndex; R],
 ) {
+    const STEP_REGS: usize = 4;
+    const STEP: usize = STEP_REGS * LANES;
+    const _: () = assert!(HIDDEN_SIZE.is_multiple_of(STEP));
+
     // Slicing checks each column against `weights` once, here, not per chunk.
     let a_cols: [*const i16; A] =
         std::array::from_fn(|k| weights[added[k] as usize * HIDDEN_SIZE..][..HIDDEN_SIZE].as_ptr());
@@ -222,19 +448,53 @@ unsafe fn derive_fixed<const A: usize, const R: usize>(
     });
     let dst_ptr = dst.as_mut_ptr();
     let src_ptr = src.as_ptr();
-    for chunk in 0..NUM_CHUNKS {
-        let offset = chunk * LANES;
-        // SAFETY: `offset + LANES <= HIDDEN_SIZE`, the length of `src`, `dst`
+    for block in 0..HIDDEN_SIZE / STEP {
+        let off = block * STEP;
+        // SAFETY: `off + STEP <= HIDDEN_SIZE`, the length of `src`, `dst`
         // and every column.
         unsafe {
-            let mut acc = _mm256_loadu_si256(src_ptr.add(offset).cast::<__m256i>());
+            let mut acc = [
+                _mm256_loadu_si256(src_ptr.add(off).cast::<__m256i>()),
+                _mm256_loadu_si256(src_ptr.add(off + LANES).cast::<__m256i>()),
+                _mm256_loadu_si256(src_ptr.add(off + 2 * LANES).cast::<__m256i>()),
+                _mm256_loadu_si256(src_ptr.add(off + 3 * LANES).cast::<__m256i>()),
+            ];
             for col in a_cols {
-                acc = _mm256_add_epi16(acc, _mm256_loadu_si256(col.add(offset).cast::<__m256i>()));
+                acc[0] =
+                    _mm256_add_epi16(acc[0], _mm256_loadu_si256(col.add(off).cast::<__m256i>()));
+                acc[1] = _mm256_add_epi16(
+                    acc[1],
+                    _mm256_loadu_si256(col.add(off + LANES).cast::<__m256i>()),
+                );
+                acc[2] = _mm256_add_epi16(
+                    acc[2],
+                    _mm256_loadu_si256(col.add(off + 2 * LANES).cast::<__m256i>()),
+                );
+                acc[3] = _mm256_add_epi16(
+                    acc[3],
+                    _mm256_loadu_si256(col.add(off + 3 * LANES).cast::<__m256i>()),
+                );
             }
             for col in r_cols {
-                acc = _mm256_sub_epi16(acc, _mm256_loadu_si256(col.add(offset).cast::<__m256i>()));
+                acc[0] =
+                    _mm256_sub_epi16(acc[0], _mm256_loadu_si256(col.add(off).cast::<__m256i>()));
+                acc[1] = _mm256_sub_epi16(
+                    acc[1],
+                    _mm256_loadu_si256(col.add(off + LANES).cast::<__m256i>()),
+                );
+                acc[2] = _mm256_sub_epi16(
+                    acc[2],
+                    _mm256_loadu_si256(col.add(off + 2 * LANES).cast::<__m256i>()),
+                );
+                acc[3] = _mm256_sub_epi16(
+                    acc[3],
+                    _mm256_loadu_si256(col.add(off + 3 * LANES).cast::<__m256i>()),
+                );
             }
-            _mm256_storeu_si256(dst_ptr.add(offset).cast::<__m256i>(), acc);
+            _mm256_storeu_si256(dst_ptr.add(off).cast::<__m256i>(), acc[0]);
+            _mm256_storeu_si256(dst_ptr.add(off + LANES).cast::<__m256i>(), acc[1]);
+            _mm256_storeu_si256(dst_ptr.add(off + 2 * LANES).cast::<__m256i>(), acc[2]);
+            _mm256_storeu_si256(dst_ptr.add(off + 3 * LANES).cast::<__m256i>(), acc[3]);
         }
     }
 }

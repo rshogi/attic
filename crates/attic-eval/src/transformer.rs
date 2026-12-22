@@ -590,8 +590,29 @@ pub(crate) fn apply_diff(
             &removed[1..2],
         ),
         _ => {
-            transformer_kernel::sub_features(out, weights, removed);
-            transformer_kernel::add_features(out, weights, added);
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                not(all(
+                    target_feature = "avx512f",
+                    target_feature = "avx512bw",
+                    feature = "sfnn_halfkahm2_1536_15_32_k3k3"
+                ))
+            ))]
+            transformer_kernel::add_sub_features(out, weights, added, removed);
+            #[cfg(not(all(
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                not(all(
+                    target_feature = "avx512f",
+                    target_feature = "avx512bw",
+                    feature = "sfnn_halfkahm2_1536_15_32_k3k3"
+                ))
+            )))]
+            {
+                transformer_kernel::sub_features(out, weights, removed);
+                transformer_kernel::add_features(out, weights, added);
+            }
         },
     }
 }
