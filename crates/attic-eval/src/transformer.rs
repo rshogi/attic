@@ -46,7 +46,11 @@ use crate::features::{
     FeatureIndex, MoveDelta, active_features, changed_indices, requires_full_refresh,
 };
 use crate::finny::FinnyCache;
-#[cfg(any(feature = "sfnn", all(target_arch = "x86_64", target_feature = "avx2")))]
+#[cfg(any(
+    feature = "sfnn",
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 use crate::simd::post_ft_kernel;
 use crate::simd::transformer_kernel;
 #[cfg(feature = "sfnn_threat")]
@@ -472,12 +476,18 @@ impl Accumulator {
     pub fn output_transform(&self, stm: Color, out: &mut [u8; FT_OUTPUT_DIMS]) {
         let stm_half = &self.perspectives[stm.index()];
         let other_half = &self.perspectives[stm.flip().index()];
-        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        #[cfg(any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ))]
         {
             post_ft_kernel::clip_i16_to_u7(stm_half, &mut out[..HIDDEN_SIZE]);
             post_ft_kernel::clip_i16_to_u7(other_half, &mut out[HIDDEN_SIZE..]);
         }
-        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+        #[cfg(not(any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )))]
         {
             let halves = [stm_half, other_half];
             let (chunks, _) = out.as_chunks_mut::<HIDDEN_SIZE>();
@@ -494,8 +504,10 @@ impl Accumulator {
     /// buffer (with +8 slack slots). Returns the number of non-zero 4-byte
     /// chunks written to `nnz_buf`.
     #[cfg(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
+        any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ),
         not(any(feature = "sfnn_threat", feature = "sfnn_txd")),
         not(all(
             feature = "sfnn_halfkahm2_1536_15_32_k3k3",

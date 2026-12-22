@@ -126,8 +126,10 @@ pub fn evaluate(net: &NnueNetwork, pos: &Position) -> i32 {
 /// # Panics
 /// Panics if `pos` is missing either king (via bucket selection).
 #[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
+    any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ),
     not(any(feature = "sfnn_threat", feature = "sfnn_txd")),
     not(all(
         feature = "sfnn_halfkahm2_1536_15_32_k3k3",
@@ -145,8 +147,10 @@ pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i3
     debug_assert!(bucket < net.stacks.len());
 
     #[cfg(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
+        any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ),
         not(all(
             feature = "sfnn_halfkahm2_1536_15_32_k3k3",
             target_feature = "avx512f",
@@ -183,8 +187,10 @@ pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i3
     };
 
     #[cfg(not(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
+        any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ),
         not(all(
             feature = "sfnn_halfkahm2_1536_15_32_k3k3",
             target_feature = "avx512f",
@@ -334,8 +340,10 @@ fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> 
 /// fused FT output transform (skipping the second pass over `transformed`).
 #[cfg(all(
     feature = "sfnn",
-    target_arch = "x86_64",
-    target_feature = "avx2",
+    any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ),
     not(any(feature = "sfnn_threat", feature = "sfnn_txd")),
     not(all(
         feature = "sfnn_halfkahm2_1536_15_32_k3k3",
@@ -516,8 +524,10 @@ fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) 
 /// from the fused FT output transform.
 #[cfg(all(
     feature = "nnue_standard",
-    target_arch = "x86_64",
-    target_feature = "avx2"
+    any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )
 ))]
 #[inline]
 fn per_layer_flow_with_nnz(

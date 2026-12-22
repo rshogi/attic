@@ -664,14 +664,16 @@ pub mod post_ft_kernel {
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub mod post_ft_kernel {
     #[allow(unused_imports)]
-    pub use super::scalar_post_ft::{affine, sqr_clipped_relu};
+    pub use super::scalar_post_ft::affine;
     #[cfg(feature = "sfnn_threat")]
     pub use super::wasm_post_ft::ewm_one_perspective_file_scale;
     #[cfg(feature = "sfnn_txd")]
     pub use super::wasm_post_ft::ewm_one_perspective_txd;
     #[allow(unused_imports)]
     pub use super::wasm_post_ft::{
-        affine_u7, affine_u7_sparse, affine_u7_wide, clipped_relu, ewm_one_perspective,
+        affine_u7, affine_u7_sparse, affine_u7_sparse_with_nnz, affine_u7_wide, clip_i16_to_u7,
+        clip_i16_to_u7_with_nnz_ptr, clipped_relu, ewm_one_perspective,
+        ewm_one_perspective_with_nnz_ptr, sqr_and_clipped_relu_into, sqr_clipped_relu,
     };
 }
 
