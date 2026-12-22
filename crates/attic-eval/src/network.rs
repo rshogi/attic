@@ -306,10 +306,35 @@ pub fn evaluate_with_txd_rows(
     let bucket = layer_stack_index(pos);
     debug_assert!(bucket < net.stacks.len());
 
-    let mut transformed = [0u8; FT_OUTPUT_DIMS];
-    acc.output_transform_txd_with_rows(net, pos.side_to_move(), rows, &mut transformed);
-
-    let score = per_layer_flow(&transformed, &net.stacks[bucket]);
+    #[cfg(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    let score = {
+        let mut transformed = [std::mem::MaybeUninit::<u8>::uninit(); FT_OUTPUT_DIMS];
+        let mut nnz_buf = [std::mem::MaybeUninit::<u16>::uninit(); FT_OUTPUT_DIMS / 4 + 8];
+        let nnz_len = acc.output_transform_txd_with_rows_uninit_with_nnz(
+            net,
+            pos.side_to_move(),
+            rows,
+            &mut transformed,
+            &mut nnz_buf,
+        );
+        // SAFETY: `output_transform_txd_with_rows_uninit_with_nnz` initializes
+        // all `FT_OUTPUT_DIMS` bytes of `transformed` and `nnz_len` entries of `nnz_buf`.
+        let transformed = unsafe { &*(transformed.as_ptr() as *const [u8; FT_OUTPUT_DIMS]) };
+        let nnz = unsafe { std::slice::from_raw_parts(nnz_buf.as_ptr().cast::<u16>(), nnz_len) };
+        per_layer_flow_with_nnz(transformed, nnz, &net.stacks[bucket])
+    };
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
+    let score = {
+        let mut transformed = [0u8; FT_OUTPUT_DIMS];
+        acc.output_transform_txd_with_rows(net, pos.side_to_move(), rows, &mut transformed);
+        per_layer_flow(&transformed, &net.stacks[bucket])
+    };
     // The single FV_SCALE consumption site.
     (score / fv_scale()).clamp(-SCORE_LIMIT, SCORE_LIMIT)
 }
@@ -333,6 +358,7 @@ pub const SCORE_LIMIT: i32 = 31_753;
     target_feature = "avx512bw",
     target_feature = "avx512vnni"
 ))]
+#[allow(dead_code)]
 fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
     // Scoped to this arm: a build without the features above compiles the arm
     // below instead, where the kernel module has no caller.
@@ -366,6 +392,7 @@ fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> 
         target_feature = "avx512vnni"
     ))
 ))]
+#[allow(dead_code)]
 fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
     per_layer_flow_u7(transformed, stack)
 }
@@ -392,7 +419,6 @@ fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> 
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")
     ),
-    not(feature = "sfnn_txd"),
     not(all(
         feature = "sfnn_halfkahm2_1536_15_32_k3k3",
         target_feature = "avx512f",
@@ -621,6 +647,7 @@ fn per_layer_flow_with_nnz(
 }
 
 #[cfg(feature = "nnue_standard")]
+#[allow(dead_code)]
 fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
     let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
     #[cfg(any(

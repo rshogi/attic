@@ -676,6 +676,28 @@ pub mod post_ft_kernel {
         unsafe { super::avx2_post_ft::ewm_one_perspective_txd(half, weights, rows, out) }
     }
 
+    /// Fused Rijin element-wise multiply + NNZ scan into uninitialized buffers.
+    ///
+    /// # Safety
+    /// See `avx2_post_ft::ewm_one_perspective_txd_with_nnz_ptr`.
+    #[cfg(feature = "sfnn_txd")]
+    #[inline]
+    pub unsafe fn ewm_one_perspective_txd_with_nnz_ptr(
+        half: &[i16],
+        weights: &[i8],
+        rows: &[u32],
+        out: *mut u8,
+        nnz_out: *mut u16,
+        base_chunk: u16,
+    ) -> usize {
+        // SAFETY: caller upholds buffer bounds; AVX2 is enabled at compile time.
+        unsafe {
+            super::avx2_post_ft::ewm_one_perspective_txd_with_nnz_ptr(
+                half, weights, rows, out, nnz_out, base_chunk,
+            )
+        }
+    }
+
     /// Clipped ReLU.
     #[inline]
     pub fn clipped_relu(input: &[i32], output: &mut [u8]) {
@@ -705,8 +727,6 @@ pub mod post_ft_kernel {
 pub mod post_ft_kernel {
     #[allow(unused_imports)]
     pub use super::scalar_post_ft::affine;
-    #[cfg(feature = "sfnn_txd")]
-    pub use super::wasm_post_ft::ewm_one_perspective_txd;
     #[allow(unused_imports)]
     pub use super::wasm_post_ft::{
         affine_u7, affine_u7_sparse, affine_u7_sparse_with_nnz, affine_u7_wide, clip_i16_to_u7,
@@ -717,6 +737,8 @@ pub mod post_ft_kernel {
     pub use super::wasm_post_ft::{
         ewm_one_perspective_file_scale, ewm_one_perspective_file_scale_with_nnz_ptr,
     };
+    #[cfg(feature = "sfnn_txd")]
+    pub use super::wasm_post_ft::{ewm_one_perspective_txd, ewm_one_perspective_txd_with_nnz_ptr};
 }
 
 /// The portable arm: neither AVX-512, AVX2, nor WASM SIMD128.

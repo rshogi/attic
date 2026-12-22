@@ -454,6 +454,52 @@ impl Accumulator {
         }
     }
 
+    /// Fused [`Self::output_transform_txd_with_rows`] + SIMD NNZ scan writing
+    /// directly to uninitialized `out` and `nnz_buf` (with +8 slack).
+    #[cfg(all(
+        feature = "sfnn_txd",
+        any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )
+    ))]
+    #[inline]
+    pub fn output_transform_txd_with_rows_uninit_with_nnz(
+        &self,
+        net: &NnueNetwork,
+        stm: Color,
+        rows: &crate::threat_txd::ThreatRows,
+        out: &mut [std::mem::MaybeUninit<u8>; FT_OUTPUT_DIMS],
+        nnz_buf: &mut [std::mem::MaybeUninit<u16>; FT_OUTPUT_DIMS / 4 + 8],
+    ) -> usize {
+        const HALF: usize = HIDDEN_SIZE / 2;
+        let out_ptr = out.as_mut_ptr().cast::<u8>();
+        let nnz_ptr = nnz_buf.as_mut_ptr().cast::<u16>();
+        let other = stm.flip();
+        // SAFETY: `out` has `2 * HALF == FT_OUTPUT_DIMS` bytes, and `nnz_buf`
+        // has `FT_OUTPUT_DIMS / 4 + 8` slots; both halves emit at most
+        // `FT_OUTPUT_DIMS / 4` indices, leaving >= 8 slack slots.
+        unsafe {
+            let c0 = post_ft_kernel::ewm_one_perspective_txd_with_nnz_ptr(
+                &self.perspectives[stm.index()],
+                &net.threat_weights,
+                rows.of(stm),
+                out_ptr,
+                nnz_ptr,
+                0,
+            );
+            let c1 = post_ft_kernel::ewm_one_perspective_txd_with_nnz_ptr(
+                &self.perspectives[other.index()],
+                &net.threat_weights,
+                rows.of(other),
+                out_ptr.add(HALF),
+                nnz_ptr.add(c0),
+                (HALF / 4) as u16,
+            );
+            c0 + c1
+        }
+    }
+
     /// The threat shape's output transform: the same layout, on an accumulator at the scale
     /// the file holds, so each lane is clamped to `[0, 127]` and the product shifted by 7.
     #[cfg(feature = "sfnn_threat")]
