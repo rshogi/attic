@@ -49,20 +49,18 @@ jobs:
   # the search of the engine they come from. 9.96 builds stay on the v9.96.x
   # releases.
   #
-  # `wasm_variants` are the `scripts/build-wasm.sh` variants: one npm package per
+  # Both build matrices come from `.github/matrix.json` through `.github/matrix.jq`.
+  # The `wasm` one lists `scripts/build-wasm.sh` variants: one npm package per
   # shipped network (the package names predate the native ones, hence `halfka1024`
   # for `sfnn1024` and so on) and `hce`, which reads no file and is the one the USI
   # smoke test can run. It is tested, not shipped.
   plan:
     runs-on: ubuntu-22.04
     outputs:
-      networks: ${{ steps.plan.outputs.networks }}
-      wasm_variants: ${{ steps.plan.outputs.wasm_variants }}
+      native: ${{ steps.plan.outputs.native }}
+      wasm: ${{ steps.plan.outputs.wasm }}
     steps:
       - uses: actions/checkout@v7
-        if: >-
-          (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
-          (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
       - name: Validate release tag and version
         if: >-
           (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
@@ -88,68 +86,38 @@ jobs:
           fi
       - id: plan
         run: |
-          echo 'networks=[{"name":"kp256","feature":"nnue_kp_256x2_32_32"},{"name":"halfkp128","feature":"nnue_halfkp_128x2_32_32"},{"name":"halfkp256","feature":"nnue_halfkp_256x2_32_32"},{"name":"halfkp768","feature":"nnue_halfkp_768x2_16_64"},{"name":"sfnn1536","feature":"sfnn_halfkahm2_1536_15_32_k3k3"},{"name":"sfnn1024","feature":"sfnn_halfkahm2_1024_15_64_progress8kpabs"},{"name":"sfnn1024ek","feature":"sfnn_halfkahm2_1024_15_64_progress8ek"},{"name":"sfnn2304","feature":"sfnn_halfkahm2_2304_15_64_progress8ek"},{"name":"ka2048","feature":"sfnn_ka2_2048_8_64_progress8x"},{"name":"ka4096","feature":"sfnn_ka2_4096_8_64_progress8x"},{"name":"sirius","feature":"sfnn_halfkahm2_threat_1024_15_64_8gp"},{"name":"rijin","feature":"sfnn_halfkahm2txd_768_15_32_k3k3"},{"name":"p2shogi","feature":"p2nnue_halfkahm_1024_15_32_opn_kh"},{"name":"threat32","feature":"sfnn_halfkahm2_threat_1024_32_32_progress8"}]' >> "$GITHUB_OUTPUT"
-          echo 'wasm_variants=["hce","kp256","halfkp128","halfkp256","halfkp768","sfnn1536","halfka1024","halfka1024ek","halfka2304","ka2048","ka4096","sirius","rijin","p2shogi","threat32"]' >> "$GITHUB_OUTPUT"
+          matrices="$(jq -c -f .github/matrix.jq .github/matrix.json)"
+          native="$(jq -ce .native <<<"$matrices")"
+          wasm="$(jq -ce .wasm <<<"$matrices")"
+          printf '%s\n' "native=$native" "wasm=$wasm" >> "$GITHUB_OUTPUT"
 
   build:
     name: build (${{ matrix.platform }}, ${{ matrix.net.name }})
     needs: plan
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # The networks and platforms are listed in `.github/matrix.json`. Each platform
+    # names its runner, target and `rustflags`; `platform` is also an axis of the
+    # matrix so that those are added to the combinations of that platform only.
+    #
+    # `.cargo/config.toml` compiles for the host CPU, which is wrong for a
+    # binary that runs elsewhere. `RUSTFLAGS` overrides it, so each
+    # platform names the baseline it needs.
+    #
+    # x86-64-v3 is AVX2, which every x86-64 CPU since Haswell (2013) and
+    # Zen 1 has, and is the level the AVX2 kernels are selected at. It is
+    # not AVX-512: that needs its own build, and is not shipped yet.
+    #
+    # `generic` rather than an empty value, so `.cargo/config.toml`'s
+    # `native` cannot apply to a target the build host is not.
+    #
+    # The arm64 builds have no NEON kernels. Everything outside x86-64
+    # takes the scalar path, so they work and are slow.
+    #
+    # Linux builds on 22.04 so the binary asks for glibc 2.35, not 2.39.
     strategy:
       fail-fast: false
-      matrix:
-        net: ${{ fromJSON(needs.plan.outputs.networks) }}
-        platform: [linux-amd64, linux-arm64, macos-amd64, macos-arm64, windows-amd64, windows-arm64]
-        # `platform` is an axis so that each entry below is added to the
-        # combinations of that platform only. An `include` without it would
-        # be applied to every combination and the last entry would win.
-        include:
-          # `.cargo/config.toml` compiles for the host CPU, which is wrong for a
-          # binary that runs elsewhere. `RUSTFLAGS` overrides it, so each
-          # platform names the baseline it needs.
-          #
-          # x86-64-v3 is AVX2, which every x86-64 CPU since Haswell (2013) and
-          # Zen 1 has, and is the level the AVX2 kernels are selected at. It is
-          # not AVX-512: that needs its own build, and is not shipped yet.
-          #
-          # `generic` rather than an empty value, so `.cargo/config.toml`'s
-          # `native` cannot apply to a target the build host is not.
-          #
-          # The arm64 builds have no NEON kernels. Everything outside x86-64
-          # takes the scalar path, so they work and are slow.
-          #
-          # Linux builds on 22.04 so the binary asks for glibc 2.35, not 2.39.
-          - platform: linux-amd64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            rustflags: "-C target-cpu=x86-64-v3"
-            exe: attic
-          - platform: linux-arm64
-            os: ubuntu-22.04
-            target: aarch64-unknown-linux-gnu
-            rustflags: "-C target-cpu=generic"
-            exe: attic
-          - platform: macos-amd64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            rustflags: "-C target-cpu=x86-64-v3"
-            exe: attic
-          - platform: macos-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            rustflags: "-C target-cpu=apple-m1"
-            exe: attic
-          - platform: windows-amd64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            rustflags: "-C target-cpu=x86-64-v3"
-            exe: attic.exe
-          - platform: windows-arm64
-            os: windows-latest
-            target: aarch64-pc-windows-msvc
-            rustflags: "-C target-cpu=generic"
-            exe: attic.exe
+      matrix: ${{ fromJSON(needs.plan.outputs.native) }}
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
@@ -211,8 +179,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      matrix:
-        variant: ${{ fromJSON(needs.plan.outputs.wasm_variants) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.wasm) }}
     env:
       RUSTFLAGS: ""
     steps:
