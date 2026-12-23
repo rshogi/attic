@@ -142,6 +142,7 @@ pub(super) fn cube_totals_scalar(
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(never)]
 #[target_feature(enable = "simd128")]
 unsafe fn cube_totals_wasm(
     q: &[u8],
@@ -159,49 +160,67 @@ unsafe fn cube_totals_wasm(
         // SAFETY: `offsets[at] + ROW <= PAIR_ROWS * ROW == q.len()`.
         unsafe { base.add(offsets[at] as usize) }
     };
-    let mut even = [f32x4_splat(0.0); GROUPS_WASM];
-    let mut odd = [f32x4_splat(0.0); GROUPS_WASM];
-    let add_row = |totals: &mut [v128; GROUPS_WASM], row: *const u8| {
-        for g in (0..GROUPS_WASM).step_by(4) {
-            // SAFETY: `(g + 4) * 4 <= ROW`.
-            let b16 = unsafe { v128_load(row.add(g * 4).cast()) };
-            let i16_lo = i16x8_extend_low_i8x16(b16);
-            let i16_hi = i16x8_extend_high_i8x16(b16);
-            let vecs = [
-                f32x4_convert_i32x4(i32x4_extend_low_i16x8(i16_lo)),
-                f32x4_convert_i32x4(i32x4_extend_high_i16x8(i16_lo)),
-                f32x4_convert_i32x4(i32x4_extend_low_i16x8(i16_hi)),
-                f32x4_convert_i32x4(i32x4_extend_high_i16x8(i16_hi)),
-            ];
-            for k in 0..4 {
-                let lv = vecs[k];
-                let cube = f32x4_mul(f32x4_mul(lv, lv), lv);
-                totals[g + k] = f32x4_add(totals[g + k], cube);
+    let add_pass = |start: usize| -> [v128; GROUPS_WASM] {
+        let mut totals = [f32x4_splat(0.0); GROUPS_WASM];
+        let mut at = start;
+        while at < others.len() {
+            let r = row(at);
+            for g in (0..GROUPS_WASM).step_by(4) {
+                // SAFETY: `(g + 4) * 4 <= ROW`.
+                let b16 = unsafe { v128_load(r.add(g * 4).cast()) };
+                let i16_lo = i16x8_extend_low_i8x16(b16);
+                let i16_hi = i16x8_extend_high_i8x16(b16);
+                let vecs = [
+                    f32x4_convert_i32x4(i32x4_extend_low_i16x8(i16_lo)),
+                    f32x4_convert_i32x4(i32x4_extend_high_i16x8(i16_lo)),
+                    f32x4_convert_i32x4(i32x4_extend_low_i16x8(i16_hi)),
+                    f32x4_convert_i32x4(i32x4_extend_high_i16x8(i16_hi)),
+                ];
+                for k in 0..4 {
+                    let lv = vecs[k];
+                    let cube = f32x4_mul(f32x4_mul(lv, lv), lv);
+                    totals[g + k] = f32x4_add(totals[g + k], cube);
+                }
+            }
+            at += 2;
+        }
+        totals
+    };
+    let mut out = [0.0f32; ROW];
+    let even = add_pass(0);
+    for (chunk, e) in out.as_chunks_mut::<4>().0.iter_mut().zip(even) {
+        // SAFETY: `chunk` is 4 `f32`s long.
+        unsafe { v128_store(chunk.as_mut_ptr().cast(), e) };
+    }
+    if others.len() > 1 {
+        let odd = add_pass(1);
+        for ((chunk, o), sc) in out
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(odd)
+            .zip(scale.as_chunks::<4>().0)
+        {
+            // SAFETY: `sc` and `chunk` are 4 `f32`s long.
+            unsafe {
+                let e = v128_load(chunk.as_ptr().cast());
+                let s = v128_load(sc.as_ptr().cast());
+                v128_store(chunk.as_mut_ptr().cast(), f32x4_mul(f32x4_add(e, o), s));
             }
         }
-    };
-    let mut at = 0;
-    while at + 2 <= others.len() {
-        add_row(&mut even, row(at));
-        add_row(&mut odd, row(at + 1));
-        at += 2;
-    }
-    if at < others.len() {
-        add_row(&mut even, row(at));
-    }
-    let mut out = [0.0f32; ROW];
-    for (((chunk, e), o), sc) in out
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(even)
-        .zip(odd)
-        .zip(scale.as_chunks::<4>().0)
-    {
-        // SAFETY: `sc` and `chunk` are 4 `f32`s long.
-        unsafe {
-            let s = v128_load(sc.as_ptr().cast());
-            v128_store(chunk.as_mut_ptr().cast(), f32x4_mul(f32x4_add(e, o), s));
+    } else {
+        for (chunk, sc) in out
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(scale.as_chunks::<4>().0)
+        {
+            // SAFETY: `sc` and `chunk` are 4 `f32`s long.
+            unsafe {
+                let e = v128_load(chunk.as_ptr().cast());
+                let s = v128_load(sc.as_ptr().cast());
+                v128_store(chunk.as_mut_ptr().cast(), f32x4_mul(e, s));
+            }
         }
     }
     out

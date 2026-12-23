@@ -129,14 +129,14 @@
 <text x="24" y="1591" font-family="monospace" font-size="14.5">synn_token_128x2_32_32_pair16</text>
 <rect x="415" y="1591" width="175.27" height="16" rx="3" fill="#087b70"/>
 <text class="value" x="600.27" y="1604" font-size="14">1,208,307</text>
-<rect x="415" y="1614" width="55.74" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="480.74" y="1627" font-size="14">384,304</text>
+<rect x="415" y="1614" width="82.81" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="507.81" y="1627" font-size="14">570,886</text>
 <rect x="13" y="1666" width="1034" height="93" rx="5" fill="#edf3f8"/>
 <text x="24" y="1690" font-family="monospace" font-size="14.5">synn_token_128x2_32_32_pair16_o1</text>
 <rect x="415" y="1690" width="210.61" height="16" rx="3" fill="#087b70"/>
 <text class="value" x="635.61" y="1703" font-size="14">1,451,978</text>
-<rect x="415" y="1713" width="56.41" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="481.41" y="1726" font-size="14">388,910</text>
+<rect x="415" y="1713" width="83.58" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="508.58" y="1726" font-size="14">576,205</text>
 <rect x="13" y="1765" width="1034" height="93" rx="5" fill="#f8fafc"/>
 <text x="24" y="1789" font-family="monospace" font-size="14.5">hce_material_17</text>
 <rect x="415" y="1789" width="510.00" height="16" rx="3" fill="#087b70"/>
