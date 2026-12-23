@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 target=wasm32-unknown-emscripten
-variant="${1:?usage: scripts/build-wasm.sh <variant> [output directory]}"
+variant="${1:?usage: scripts/build-wasm.sh <variant-or-feature> [output directory]}"
 out="${2:-dist/wasm/$variant}"
 case "$variant" in
   kp128) feature=nnue_kp_128x2_32_32 ;;
@@ -23,12 +23,35 @@ case "$variant" in
   threat32) feature=sfnn_halfkahm2_threat_1024_32_32_progress8 ;;
   hce) feature=hce_material_17 ;;
   hce-mobility) feature=hce_mobility_107_57 ;;
-  *) echo "Unknown WASM variant: $variant" >&2; exit 2 ;;
+  nnue_kp_128x2_32_32 | \
+  nnue_kp_256x2_32_32 | \
+  nnue_halfkp_128x2_32_32 | \
+  nnue_halfkp_256x2_32_32 | \
+  nnue_halfkp_768x2_16_64 | \
+  sfnn_halfkahm2_1536_15_32_k3k3 | \
+  sfnn_halfkahm2_1024_15_64_progress8kpabs | \
+  sfnn_halfkahm2_1024_15_64_progress8ek | \
+  sfnn_halfkahm2_2304_15_64_progress8ek | \
+  sfnn_ka2_2048_8_64_progress8x | \
+  sfnn_ka2_4096_8_64_progress8x | \
+  sfnn_halfkahm2_threat_1024_15_64_8gp | \
+  sfnn_halfkahm2txd_768_15_32_k3k3 | \
+  p2nnue_halfkahm_1024_15_32_opn_kh | \
+  sfnn_halfkahm2_threat_1024_32_32_progress8 | \
+  synn_token_128x2_32_32 | \
+  synn_token_256x2_32_32 | \
+  synn_kp_128x2_32_32 | \
+  synn_kp_256x2_32_32 | \
+  synn_halfkp_128x2_32_32 | \
+  synn_token_128x2_32_32_pair16 | \
+  synn_token_128x2_32_32_pair16_o1 | \
+  synn_token_128x2_32_32_pair16_o1_hm | \
+  synn_token_128x2_32_32_pair16_m8_f2 | \
+  hce_material_17 | \
+  hce_mobility_107_57) feature="$variant" ;;
+  *) echo "Unknown WASM variant or feature: $variant" >&2; exit 2 ;;
 esac
 
-# The Rust standard library must be rebuilt with atomics so Rust's thread-local
-# storage is not shared by all pthreads. Keep the unstable Cargo flag scoped to
-# this build and use the same pinned compiler as the native builds.
 export RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128 -C link-arg=-pthread"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 shim="$(mktemp -d)"
