@@ -29,8 +29,8 @@ sfnn_ka2_2048_8_64_progress8x,Attic 10.0.1,WASM,96,0.333488,299992.2,1.058807
 sfnn_ka2_4096_8_64_progress8x,YaneuraOu 10,AVX2,96,0.572214,174875.3,1.000000
 sfnn_ka2_4096_8_64_progress8x,Attic 10.0.1,AVX2,96,0.246688,405558.6,2.319590
 sfnn_ka2_4096_8_64_progress8x,Attic 10.0.1,WASM,96,0.455480,219650.3,1.256290
-sfnn_halfkahm2_threat_1024_15_64_8gp,Attic 10.0.1,AVX2,96,0.365507,273717.9,
-sfnn_halfkahm2_threat_1024_15_64_8gp,Attic 10.0.1,WASM,96,0.618842,161664.2,
+sfnn_halfkahm2_threat_1024_15_64_8gp,Attic 10.0.1,AVX2,96,0.245146,408107.5,
+sfnn_halfkahm2_threat_1024_15_64_8gp,Attic 10.0.1,WASM,96,0.405703,246595.7,
 sfnn_halfkahm2_threat_1024_32_32_progress8,Attic 10.0.1,AVX2,96,0.265645,376700.1,
 sfnn_halfkahm2_threat_1024_32_32_progress8,Attic 10.0.1,WASM,96,0.503189,198868.5,
 sfnn_halfkahm2txd_768_15_32_k3k3,Attic 10.0.1,AVX2,96,0.210345,475631.0,

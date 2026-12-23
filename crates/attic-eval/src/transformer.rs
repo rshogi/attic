@@ -27,6 +27,7 @@
 //! apply the difference. The child's list is never made by patching the parent's, because
 //! the cap at 128 edges makes a list depend on the order of the whole enumeration. A half
 //! whose own king moved is rebuilt, threat rows included, as the HalfKA part always is.
+//! The search puts all of that off until a node evaluates; see the `threats` submodule.
 //!
 //! `threat_force_refresh` turns every update into a rebuild; a search must come out the same
 //! either way, which is the end-to-end check of the diff.
@@ -48,10 +49,12 @@ use crate::features::{
 use crate::finny::FinnyCache;
 use crate::simd::transformer_kernel;
 #[cfg(feature = "sfnn_threat")]
-use crate::threat::{MAX_LIST, ThreatDiff, ThreatList, build_lists};
+use crate::threat::{ThreatList, build_lists};
 use crate::types::{FC_0_INPUT_DIMS, HIDDEN_SIZE, NnueNetwork};
 
 mod output;
+#[cfg(feature = "sfnn_threat")]
+mod threats;
 #[cfg(any(
     all(target_arch = "x86_64", target_feature = "avx2"),
     all(target_arch = "wasm32", target_feature = "simd128")
@@ -69,10 +72,12 @@ pub struct Accumulator {
     /// Indexed by [`Color::index`]; see the module head on the layout.
     perspectives: [Aligned64<i16>; Color::COUNT],
     /// The threat rows each half's sum was built from, so that the next position's list
-    /// can be compared with it. Meaningful only once the accumulator has been filled by a
-    /// refresh or a derive.
+    /// can be compared with it. Which position they belong to is in [`Self::held`].
     #[cfg(feature = "sfnn_threat")]
     threats: [ThreatList; Color::COUNT],
+    /// What each half's threat part holds; see the `threats` submodule.
+    #[cfg(feature = "sfnn_threat")]
+    held: [threats::Held; Color::COUNT],
 }
 
 impl Accumulator {
@@ -85,13 +90,9 @@ impl Accumulator {
             ],
             #[cfg(feature = "sfnn_threat")]
             threats: [ThreatList::EMPTY; Color::COUNT],
+            #[cfg(feature = "sfnn_threat")]
+            held: [threats::Held::Nothing; Color::COUNT],
         }
-    }
-
-    /// The threat rows `color`'s half was built from.
-    #[cfg(feature = "sfnn_threat")]
-    pub fn threat_list(&self, color: Color) -> &ThreatList {
-        &self.threats[color.index()]
     }
 
     /// Read-only view of one perspective's accumulator half.
@@ -119,11 +120,7 @@ impl Accumulator {
                 &feats,
             );
             #[cfg(feature = "sfnn_threat")]
-            {
-                let i = color.index();
-                self.threats[i] = lists[i];
-                add_threat_list(&mut self.perspectives[i], net, &lists[i]);
-            }
+            self.add_threats(net, color, &lists[color.index()]);
         }
     }
 
@@ -177,25 +174,14 @@ impl Accumulator {
                     &active_features(pos, color),
                 );
                 #[cfg(feature = "sfnn_threat")]
-                {
-                    next.threats[i] = lists[i];
-                    add_threat_list(&mut next.perspectives[i], net, &lists[i]);
-                }
+                next.add_threats(net, color, &lists[i]);
             } else {
                 let after = active_features(pos, color);
                 let (removed, added) = changed_indices(&before[i], &after);
                 next.perspectives[i].copy_from_slice(&self.perspectives[i]);
                 apply_diff(&mut next.perspectives[i], &net.ft_weights, &added, &removed);
                 #[cfg(feature = "sfnn_threat")]
-                {
-                    next.threats[i] = lists[i];
-                    apply_threat_change(
-                        &mut next.perspectives[i],
-                        net,
-                        &self.threats[i],
-                        &lists[i],
-                    );
-                }
+                next.change_threats(self, net, color, &lists[i]);
             }
         }
 
@@ -235,15 +221,7 @@ impl Accumulator {
                         pd.removed(),
                     );
                     #[cfg(feature = "sfnn_threat")]
-                    {
-                        dst.threats[i] = lists[i];
-                        apply_threat_change(
-                            &mut dst.perspectives[i],
-                            net,
-                            &src.threats[i],
-                            &lists[i],
-                        );
-                    }
+                    dst.change_threats(src, net, color, &lists[i]);
                 }
                 _ => {
                     refresh_perspective(
@@ -253,10 +231,7 @@ impl Accumulator {
                         &active_features(post_pos, color),
                     );
                     #[cfg(feature = "sfnn_threat")]
-                    {
-                        dst.threats[i] = lists[i];
-                        add_threat_list(&mut dst.perspectives[i], net, &lists[i]);
-                    }
+                    dst.add_threats(net, color, &lists[i]);
                 }
             }
         }
@@ -304,33 +279,20 @@ impl Accumulator {
                         pd.removed(),
                     );
                     #[cfg(feature = "sfnn_threat")]
-                    {
-                        dst.threats[i] = lists[i];
-                        apply_threat_change(
-                            &mut dst.perspectives[i],
-                            net,
-                            &src.threats[i],
-                            &lists[i],
-                        );
-                    }
+                    dst.change_threats(src, net, color, &lists[i]);
                 }
                 None => {
                     // The cached half is bias plus HalfKA rows; the threat rows go on top.
                     cache.refresh_into(net, post_pos, color, &mut dst.perspectives[i]);
                     #[cfg(feature = "sfnn_threat")]
-                    {
-                        dst.threats[i] = lists[i];
-                        add_threat_list(&mut dst.perspectives[i], net, &lists[i]);
-                    }
+                    dst.add_threats(net, color, &lists[i]);
                 }
             }
         }
     }
 
     /// Incremental-only derive for lazy accumulator materialization when both
-    /// halves have deltas (`delta.is_both_incremental()`) and no threat list
-    /// lives inside the accumulator.
-    #[cfg(not(feature = "sfnn_threat"))]
+    /// halves have deltas (`delta.is_both_incremental()`).
     #[inline]
     pub fn derive_incremental(
         src: &Accumulator,
@@ -343,8 +305,9 @@ impl Accumulator {
         }
     }
 
-    /// Incremental derive for a single perspective `color`.
-    #[cfg(not(feature = "sfnn_threat"))]
+    /// Incremental derive for a single perspective `color`. Under the threat shape only the
+    /// HalfKA part is derived; the threat part is carried over from `src` unchanged, until
+    /// `sync_threats`.
     #[inline]
     pub fn derive_incremental_perspective(
         src: &Accumulator,
@@ -364,11 +327,13 @@ impl Accumulator {
             pd.added(),
             pd.removed(),
         );
+        #[cfg(feature = "sfnn_threat")]
+        dst.carry_threats(src, color);
     }
 
     /// Refresh a single perspective `color` through the worker's [`FinnyCache`]
-    /// (or from scratch when `FORCE_REFRESH` is enabled).
-    #[cfg(not(feature = "sfnn_threat"))]
+    /// (or from scratch when `FORCE_REFRESH` is enabled). Under the threat shape the half is
+    /// left without any threat rows, until `sync_threats`.
     #[inline]
     pub fn refresh_perspective_cached(
         &mut self,
@@ -388,19 +353,8 @@ impl Accumulator {
         } else {
             cache.refresh_into(net, pos, color, &mut self.perspectives[i]);
         }
-    }
-
-    /// Placeholder for `sfnn_threat` (never called because threat accumulators
-    /// update eagerly against `post_pos`).
-    #[cfg(feature = "sfnn_threat")]
-    #[inline]
-    pub fn derive_incremental(
-        _src: &Accumulator,
-        _dst: &mut Accumulator,
-        _net: &NnueNetwork,
-        _delta: &MoveDelta,
-    ) {
-        unreachable!("sfnn_threat updates eagerly in push_accumulator");
+        #[cfg(feature = "sfnn_threat")]
+        self.drop_threats(color);
     }
 }
 
@@ -417,22 +371,6 @@ const FORCE_REFRESH: bool = cfg!(all(
     any(feature = "sfnn_threat", feature = "sfnn_txd"),
     feature = "threat_force_refresh"
 ));
-
-/// Put every row of `list` on `out`: the refresh of the threat part of a half.
-#[cfg(feature = "sfnn_threat")]
-fn add_threat_list(out: &mut [i16], net: &NnueNetwork, list: &ThreatList) {
-    let mut rows = [0u32; MAX_LIST];
-    let n = list.rows_into(&mut rows);
-    transformer_kernel::apply_threat_rows(out, &net.threat_weights, &[], &rows[..n]);
-}
-
-/// Turn the threat part of `out`, built from `old`, into the one `new` calls for.
-#[cfg(feature = "sfnn_threat")]
-fn apply_threat_change(out: &mut [i16], net: &NnueNetwork, old: &ThreatList, new: &ThreatList) {
-    let mut diff = ThreatDiff::new();
-    diff.between(old, new);
-    transformer_kernel::apply_threat_rows(out, &net.threat_weights, diff.removed(), diff.added());
-}
 
 /// Rebuild one perspective's half: copy the biases, then add each active
 /// feature's weight column. `ft_weights` is a row-major `[feature][lane]`

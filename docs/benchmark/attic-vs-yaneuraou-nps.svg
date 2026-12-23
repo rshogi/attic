@@ -91,10 +91,10 @@
 <text class="value" x="498.95" y="1044" font-size="14">219,650</text>
 <rect x="13" y="1072" width="1034" height="93" rx="5" fill="#edf3f8"/>
 <text x="24" y="1096" font-family="monospace" font-size="14.5">sfnn_halfkahm2_threat_1024_15_64_8gp</text><text x="24" y="1119" font-size="13" fill="#516577">96 runs</text>
-<rect x="415" y="1096" width="92.16" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="517.16" y="1109" font-size="14">273,718</text>
-<rect x="415" y="1119" width="54.43" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="479.43" y="1132" font-size="14">161,664</text>
+<rect x="415" y="1096" width="137.41" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="562.41" y="1109" font-size="14">408,108</text>
+<rect x="415" y="1119" width="83.03" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="508.03" y="1132" font-size="14">246,596</text>
 <rect x="13" y="1171" width="1034" height="93" rx="5" fill="#f8fafc"/>
 <text x="24" y="1195" font-family="monospace" font-size="14.5">sfnn_halfkahm2_threat_1024_32_32_progress8</text><text x="24" y="1218" font-size="13" fill="#516577">96 runs</text>
 <rect x="415" y="1195" width="126.83" height="16" rx="3" fill="#087b70"/>
