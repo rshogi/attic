@@ -334,8 +334,7 @@ def render_ratio_svg(groups: list[dict[str, Any]], version: str) -> str:
         bg = "#edf3f8" if idx % 2 == 0 else "#f8fafc"
         lines.append(f'<rect x="13" y="{y}" width="{width - 26}" height="{row_h}" rx="5" fill="{bg}"/>')
         lines.append(
-            f'<text x="24" y="{y + 24}" font-family="monospace" font-size="14.5">{html.escape(g["network"])}</text>'
-            f'<text x="24" y="{y + 47}" font-size="13" fill="#516577">{(g["avx2"] or g["wasm"] or g["ref"])["runs"]} runs</text>'
+            f'<text x="24" y="{y + 50}" font-family="monospace" font-size="14.5">{html.escape(g["network"])}</text>'
         )
         bars = [
             (1.0, "#40688d", y + 12),
@@ -395,8 +394,7 @@ def render_nps_svg(groups: list[dict[str, Any]], version: str, cpu_label: str) -
         bg = "#edf3f8" if idx % 2 == 0 else "#f8fafc"
         lines.append(f'<rect x="13" y="{y}" width="{width - 26}" height="{row_h}" rx="5" fill="{bg}"/>')
         lines.append(
-            f'<text x="24" y="{y + 24}" font-family="monospace" font-size="14.5">{html.escape(g["network"])}</text>'
-            f'<text x="24" y="{y + 47}" font-size="13" fill="#516577">{(g["avx2"] or g["wasm"] or g["ref"])["runs"]} runs</text>'
+            f'<text x="24" y="{y + 50}" font-family="monospace" font-size="14.5">{html.escape(g["network"])}</text>'
         )
         entries: list[tuple[float, str]] = []
         if g["ref"] and g["ref"].get("nps") is not None:

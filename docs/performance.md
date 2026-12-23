@@ -8,9 +8,9 @@ Intel Core Ultra 7 265KF（論理 CPU 7・P コア 1 スレッド固定）にお
 - ネイティブビルド: Attic は `cargo build --release`（`-C target-cpu=native`、non-PGO）、WASM は `scripts/build-wasm.sh <feature>`（Emscripten 7.0.1 / Node.js 24.19.0、SIMD128）
 - 探索条件: ウォームアップ 1 回の後、毎回 `usinewgame` と `isready` を送ってから同一局面を `Threads=1`、`USI_Hash=16`（16 MiB）、`BookFile=no_book`、`go nodes 1000000` で 10 回計測
 - 計測局面: `sfen +B4g1nl/2g2k3/ppnppsbpp/4r1p2/5p2P/3S2P2/PPPPPP1P1/2GS2S2/LN2KG1NL w Lrp 32`
-- パリティ確認: Attic 10.0.1 の全 20 構成でネイティブ AVX2 と WASM SIMD128 の `nodes`・`score`・`bestmove` が完全一致。YaneuraOu 10.00beta 共通 9 構成（`ref_check_time` 付き）では `positions-ordered.tsv` 検索対象全 **20,233 局面 × 9 構成 = 182,097 / 182,097 局面**（`go nodes 10000`）および `cargo parity all`（10 構成 × 128 局面 = 1,280 / 1,280）で完全一致しています。YaneuraOu 側の 20,233 局面ゴールデンは [tests/fixtures/yaneuraou-parity-golden/](../tests/fixtures/yaneuraou-parity-golden/) に保存しています。
+- パリティ確認: Attic 10.0.1 の全 14 構成でネイティブ AVX2 と WASM SIMD128 の `nodes`・`score`・`bestmove` が完全一致。YaneuraOu 10.00beta 共通 9 構成（`ref_check_time` 付き）では `positions-ordered.tsv` 検索対象全 **20,233 局面 × 9 構成 = 182,097 / 182,097 局面**（`go nodes 10000`）および `cargo parity all`（10 構成 × 128 局面 = 1,280 / 1,280）で完全一致しています。YaneuraOu 側の 20,233 局面ゴールデンは [tests/fixtures/yaneuraou-parity-golden/](../tests/fixtures/yaneuraou-parity-golden/) に保存しています。
 
-## 特徴量・ネットワーク構成別パフォーマンス一覧（全 20 実測構成・Attic 10.0.1）
+## 特徴量・ネットワーク構成別パフォーマンス一覧（全 14 実測構成・Attic 10.0.1）
 
 各行の構成名は `crates/attic-eval/Cargo.toml` の Cargo feature 名（ネイティブ成果物および `@rshogi/attic-wasm-<feature>` と共通の特徴量＋ネットワーク構成名）です。C++ 参照 AVX2 比は平均探索時間の逆数比（`参照平均秒 / Attic平均秒`）です。
 
@@ -30,12 +30,6 @@ Intel Core Ultra 7 265KF（論理 CPU 7・P コア 1 スレッド固定）にお
 | `sfnn_halfkahm2_threat_1024_32_32_progress8` | 28 | 943,153 | 1.0613s | 558,986 | 1.7905s | 0.59× | — | — | — |
 | `sfnn_halfkahm2txd_768_15_32_k3k3` | 24 | 1,465,103 | 0.6835s | 891,412 | 1.1226s | 0.61× | 1,412,596 | 1.04× | 0.63× |
 | `p2nnue_halfkahm_1024_15_32_opn_kh` | 28 | 1,006,416 | 0.9945s | 645,052 | 1.5512s | 0.64× | 1,166,785 | 0.86× | 0.55× |
-| `synn_kp_256x2_32_32` | 16 | 1,041,705 | 0.9610s | 556,208 | 1.7992s | 0.53× | — | — | — |
-| `synn_token_128x2_32_32` | 16 | 1,269,106 | 0.7891s | 676,382 | 1.4798s | 0.53× | — | — | — |
-| `synn_token_128x2_32_32_pair16` | 16 | 1,202,355 | 0.8325s | 600,059 | 1.6677s | 0.50× | — | — | — |
-| `synn_token_128x2_32_32_pair16_o1` | 16 | 1,445,682 | 0.6926s | 603,491 | 1.6584s | 0.42× | — | — | — |
-| `hce_material_17` | 16 | 3,540,684 | 0.2832s | 2,374,451 | 0.4220s | 0.67× | — | — | — |
-| `hce_mobility_107_57` | 16 | 2,920,298 | 0.3432s | 2,027,464 | 0.4940s | 0.69× | — | — | — |
 
 - C++ 参照 AVX2 は、YaneuraOu 10.00beta 共通 10 構成（`sfnn_halfkahm2_1024_15_64_progress8ek` は非相入玉局面のため `progress8kpabs` と同一参照）、`sfnn_halfkahm2_threat_1024_15_64_8gp`（YaneuraOu 9.96 Sirius）、`sfnn_halfkahm2txd_768_15_32_k3k3`（YaneuraOu 9.96 BulletOu / Rijin）、`p2nnue_halfkahm_1024_15_32_opn_kh`（p2shogi v9 C++ PGO）を同一 265KF CPU 7・同一 `FV_SCALE` で計測した値です。
 
@@ -59,12 +53,6 @@ Intel Core Ultra 7 265KF（論理 CPU 7・P コア 1 スレッド固定）にお
 | `sfnn_halfkahm2_threat_1024_32_32_progress8` | 943,153 | — | — | — | — | — | — |
 | `sfnn_halfkahm2txd_768_15_32_k3k3` | 1,465,103 | — | — | 1,334,318 | 1,313,821 | 1.01× | 1.10× |
 | `p2nnue_halfkahm_1024_15_32_opn_kh` | 1,006,416 | — | — | 763,312 | 1,130,027 | 0.68× | 1.32× |
-| `synn_kp_256x2_32_32` | 1,041,705 | — | — | 967,238 | — | — | 1.08× |
-| `synn_token_128x2_32_32` | 1,269,106 | — | — | 1,200,754 | — | — | 1.06× |
-| `synn_token_128x2_32_32_pair16` | 1,202,355 | — | — | 1,083,025 | — | — | 1.11× |
-| `synn_token_128x2_32_32_pair16_o1` | 1,445,682 | — | — | 1,466,589 | — | — | 0.99× |
-| `hce_material_17` | 3,540,684 | — | — | 2,998,721 | — | — | 1.18× |
-| `hce_mobility_107_57` | 2,920,298 | — | — | 937,033 | — | — | 3.11× |
 
 `*` は同一環境（265KF 論理 CPU 7・同一局面・`go nodes 1000000` × 10 回）で記録済みの YaneuraOu 9.96 参照値（`v9.96.1` タグ時点の `results.csv`）です。
 
