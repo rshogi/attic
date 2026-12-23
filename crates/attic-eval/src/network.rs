@@ -25,18 +25,18 @@ use attic_state::{Color, Square};
 #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
 use crate::features::king_square;
 use crate::scale::fv_scale;
-use crate::simd::post_ft_kernel;
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+use crate::transformer::SparseInput;
 use crate::transformer::{Accumulator, FT_OUTPUT_DIMS};
-use crate::types::FcKernels;
-#[cfg(feature = "sfnn")]
-use crate::types::HIDDEN1_DIMS;
 #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
 use crate::types::LAYER_STACKS;
-use crate::types::{
-    FC_0_INPUT_DIMS, FC_0_OUTPUT_DIMS, FC_0_PADDED_INPUT_DIMS, FC_1_INPUT_DIMS, FC_1_OUTPUT_DIMS,
-    FC_1_PADDED_INPUT_DIMS, FC_2_INPUT_DIMS, FC_2_OUTPUT_DIMS, FC_2_PADDED_INPUT_DIMS,
-    NetworkStack, NnueNetwork,
-};
+use crate::types::{FC_0_INPUT_DIMS, NetworkStack, NnueNetwork};
+
+mod flow;
+use flow::per_layer_flow;
 
 /// `k*ToIndex` tables from `stack_index_for_nnue`: the own-king rank contributes
 /// the coarse third `{0,3,6}`, the enemy-king rank the fine third `{0,1,2}`.
@@ -125,87 +125,42 @@ pub fn evaluate(net: &NnueNetwork, pos: &Position) -> i32 {
 ///
 /// # Panics
 /// Panics if `pos` is missing either king (via bucket selection).
-#[cfg(all(
-    any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    ),
-    not(any(feature = "sfnn_threat", feature = "sfnn_txd")),
-    not(all(
-        feature = "sfnn_halfkahm2_1536_15_32_k3k3",
-        target_feature = "avx512f",
-        target_feature = "avx512bw",
-        target_feature = "avx512vnni"
-    ))
-))]
-#[repr(align(64))]
-struct AlignedTransformed([std::mem::MaybeUninit<u8>; FT_OUTPUT_DIMS]);
-
 #[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd")))]
 pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i32 {
     let bucket = layer_stack_index(pos);
     debug_assert!(bucket < net.stacks.len());
 
-    #[cfg(all(
-        any(
-            all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "wasm32", target_feature = "simd128")
-        ),
-        not(all(
-            feature = "sfnn_halfkahm2_1536_15_32_k3k3",
-            target_feature = "avx512f",
-            target_feature = "avx512bw",
-            target_feature = "avx512vnni"
-        ))
-    ))]
-    let score = {
-        let stack = &net.stacks[bucket];
-        if !stack.fc_0_weights_col.is_empty() {
-            let mut transformed_raw =
-                AlignedTransformed([std::mem::MaybeUninit::<u8>::uninit(); FT_OUTPUT_DIMS]);
-            let mut nnz_raw = [std::mem::MaybeUninit::<u16>::uninit(); FT_OUTPUT_DIMS / 4 + 8];
-            let nnz_count = acc.output_transform_uninit_with_nnz(
-                pos.side_to_move(),
-                &mut transformed_raw.0,
-                &mut nnz_raw,
-            );
-            // SAFETY: `output_transform_uninit_with_nnz` writes all `FT_OUTPUT_DIMS`
-            // bytes of `transformed_raw.0` and the first `nnz_count` elements of `nnz_raw`,
-            // each strictly `< FT_OUTPUT_DIMS / 4`.
-            let (transformed, nnz) = unsafe {
-                (
-                    &*transformed_raw.0.as_ptr().cast::<[u8; FT_OUTPUT_DIMS]>(),
-                    std::slice::from_raw_parts(nnz_raw.as_ptr().cast::<u16>(), nnz_count),
-                )
-            };
-            per_layer_flow_with_nnz(transformed, nnz, stack)
-        } else {
-            let mut transformed = [0u8; FT_OUTPUT_DIMS];
-            acc.output_transform(pos.side_to_move(), &mut transformed);
-            per_layer_flow(&transformed, stack)
-        }
-    };
-
-    #[cfg(not(all(
-        any(
-            all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "wasm32", target_feature = "simd128")
-        ),
-        not(all(
-            feature = "sfnn_halfkahm2_1536_15_32_k3k3",
-            target_feature = "avx512f",
-            target_feature = "avx512bw",
-            target_feature = "avx512vnni"
-        ))
-    )))]
-    let score = {
-        let mut transformed = [0u8; FT_OUTPUT_DIMS];
-        acc.output_transform(pos.side_to_move(), &mut transformed);
-        per_layer_flow(&transformed, &net.stacks[bucket])
-    };
-
     // The single FV_SCALE consumption site.
-    score / fv_scale()
+    raw_score(acc, pos, &net.stacks[bucket]) / fv_scale()
+}
+
+/// The score of `acc` through `stack`, before [`fv_scale`].
+#[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd")))]
+#[inline]
+fn raw_score(acc: &Accumulator, pos: &Position, stack: &NetworkStack) -> i32 {
+    let stm = pos.side_to_move();
+    #[cfg(all(
+        feature = "nnue_standard",
+        target_arch = "wasm32",
+        target_feature = "simd128"
+    ))]
+    if !stack.fc_0_weights_pairs.is_empty() {
+        let mut buf = SparseInput::new();
+        let (transformed, nnz) = acc.output_transform_pairs(stm, &mut buf);
+        return flow::per_layer_flow_pairs(transformed, nnz, stack);
+    }
+    #[cfg(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128", feature = "sfnn")
+    ))]
+    if flow::has_sparse_fc_0(stack) {
+        let mut buf = SparseInput::new();
+        let (transformed, nnz) = acc.output_transform_with_nnz(stm, &mut buf);
+        return flow::per_layer_flow_with_nnz(transformed, nnz, stack);
+    }
+    let mut transformed = [0u8; FT_OUTPUT_DIMS];
+    acc.output_transform(stm, &mut transformed);
+    per_layer_flow(&transformed, stack)
 }
 
 /// Sirius's evaluation from a current accumulator: the stack its game phase falls in, mixed
@@ -219,64 +174,51 @@ pub fn evaluate_with(net: &NnueNetwork, acc: &Accumulator, pos: &Position) -> i3
     let choice = crate::gp::choose(pos);
     debug_assert!(choice.stack < net.stacks.len());
 
+    // The single FV_SCALE consumption site.
+    (raw_score(net, acc, pos, &choice) / fv_scale()).clamp(-SCORE_LIMIT, SCORE_LIMIT)
+}
+
+/// The score of `acc` through the stacks of `choice`, before [`fv_scale`].
+#[cfg(feature = "sfnn_threat")]
+#[inline]
+fn raw_score(
+    net: &NnueNetwork,
+    acc: &Accumulator,
+    pos: &Position,
+    choice: &crate::gp::StackChoice,
+) -> i32 {
+    // Both stacks of a blend read the one transformed input.
+    #[inline(always)]
+    fn mixed(
+        net: &NnueNetwork,
+        choice: &crate::gp::StackChoice,
+        flow: impl Fn(&NetworkStack) -> i32,
+    ) -> i32 {
+        let raw = flow(&net.stacks[choice.stack]);
+        match choice.blend {
+            Some((other, weight)) => crate::gp::blend(raw, flow(&net.stacks[other]), weight),
+            None => raw,
+        }
+    }
+    let stm = pos.side_to_move();
     #[cfg(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
-    let raw = {
-        let stack = &net.stacks[choice.stack];
-        let blend_ok = choice
+    if flow::has_sparse_fc_0(&net.stacks[choice.stack])
+        && choice
             .blend
-            .is_none_or(|(other, _)| !net.stacks[other].fc_0_weights_col.is_empty());
-        if !stack.fc_0_weights_col.is_empty() && blend_ok {
-            let mut transformed = [std::mem::MaybeUninit::<u8>::uninit(); FT_OUTPUT_DIMS];
-            let mut nnz_buf = [std::mem::MaybeUninit::<u16>::uninit(); FT_OUTPUT_DIMS / 4 + 8];
-            let nnz_len = acc.output_transform_uninit_with_nnz(
-                pos.side_to_move(),
-                &mut transformed,
-                &mut nnz_buf,
-            );
-            // SAFETY: `output_transform_uninit_with_nnz` writes all `FT_OUTPUT_DIMS`
-            // bytes of `transformed` and `nnz_len` entries of `nnz_buf`.
-            let transformed = unsafe { &*(&raw const transformed).cast::<[u8; FT_OUTPUT_DIMS]>() };
-            let nnz =
-                unsafe { std::slice::from_raw_parts(nnz_buf.as_ptr().cast::<u16>(), nnz_len) };
-            let mut raw = per_layer_flow_with_nnz(transformed, nnz, stack);
-            if let Some((other, weight)) = choice.blend {
-                let raw_other = per_layer_flow_with_nnz(transformed, nnz, &net.stacks[other]);
-                raw = crate::gp::blend(raw, raw_other, weight);
-            }
-            raw
-        } else {
-            let mut transformed = [0u8; FT_OUTPUT_DIMS];
-            acc.output_transform(pos.side_to_move(), &mut transformed);
-            let mut raw = per_layer_flow(&transformed, stack);
-            if let Some((other, weight)) = choice.blend {
-                let raw_other = per_layer_flow(&transformed, &net.stacks[other]);
-                raw = crate::gp::blend(raw, raw_other, weight);
-            }
-            raw
-        }
-    };
-
-    #[cfg(not(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    )))]
-    let raw = {
-        let mut transformed = [0u8; FT_OUTPUT_DIMS];
-        acc.output_transform(pos.side_to_move(), &mut transformed);
-
-        let mut raw = per_layer_flow(&transformed, &net.stacks[choice.stack]);
-        if let Some((other, weight)) = choice.blend {
-            let raw_other = per_layer_flow(&transformed, &net.stacks[other]);
-            raw = crate::gp::blend(raw, raw_other, weight);
-        }
-        raw
-    };
-
-    // The single FV_SCALE consumption site.
-    (raw / fv_scale()).clamp(-SCORE_LIMIT, SCORE_LIMIT)
+            .is_none_or(|(other, _)| flow::has_sparse_fc_0(&net.stacks[other]))
+    {
+        let mut buf = SparseInput::new();
+        let (transformed, nnz) = acc.output_transform_with_nnz(stm, &mut buf);
+        return mixed(net, choice, |stack| {
+            flow::per_layer_flow_with_nnz(transformed, nnz, stack)
+        });
+    }
+    let mut transformed = [0u8; FT_OUTPUT_DIMS];
+    acc.output_transform(stm, &mut transformed);
+    mixed(net, choice, |stack| per_layer_flow(&transformed, stack))
 }
 
 /// Rijin's evaluation from a current accumulator: the HalfKA half the search keeps up to date,
@@ -306,37 +248,34 @@ pub fn evaluate_with_txd_rows(
     let bucket = layer_stack_index(pos);
     debug_assert!(bucket < net.stacks.len());
 
+    // The single FV_SCALE consumption site.
+    (raw_score(net, acc, pos, rows, &net.stacks[bucket]) / fv_scale())
+        .clamp(-SCORE_LIMIT, SCORE_LIMIT)
+}
+
+/// The score of `acc` with the threat rows `rows` through `stack`, before [`fv_scale`].
+#[cfg(feature = "sfnn_txd")]
+#[inline]
+fn raw_score(
+    net: &NnueNetwork,
+    acc: &Accumulator,
+    pos: &Position,
+    rows: &crate::threat_txd::ThreatRows,
+    stack: &NetworkStack,
+) -> i32 {
+    let stm = pos.side_to_move();
     #[cfg(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
-    let score = {
-        let mut transformed = [std::mem::MaybeUninit::<u8>::uninit(); FT_OUTPUT_DIMS];
-        let mut nnz_buf = [std::mem::MaybeUninit::<u16>::uninit(); FT_OUTPUT_DIMS / 4 + 8];
-        let nnz_len = acc.output_transform_txd_with_rows_uninit_with_nnz(
-            net,
-            pos.side_to_move(),
-            rows,
-            &mut transformed,
-            &mut nnz_buf,
-        );
-        // SAFETY: `output_transform_txd_with_rows_uninit_with_nnz` initializes
-        // all `FT_OUTPUT_DIMS` bytes of `transformed` and `nnz_len` entries of `nnz_buf`.
-        let transformed = unsafe { &*(transformed.as_ptr() as *const [u8; FT_OUTPUT_DIMS]) };
-        let nnz = unsafe { std::slice::from_raw_parts(nnz_buf.as_ptr().cast::<u16>(), nnz_len) };
-        per_layer_flow_with_nnz(transformed, nnz, &net.stacks[bucket])
-    };
-    #[cfg(not(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    )))]
-    let score = {
-        let mut transformed = [0u8; FT_OUTPUT_DIMS];
-        acc.output_transform_txd_with_rows(net, pos.side_to_move(), rows, &mut transformed);
-        per_layer_flow(&transformed, &net.stacks[bucket])
-    };
-    // The single FV_SCALE consumption site.
-    (score / fv_scale()).clamp(-SCORE_LIMIT, SCORE_LIMIT)
+    if flow::has_sparse_fc_0(stack) {
+        let mut buf = SparseInput::new();
+        let (transformed, nnz) = acc.output_transform_txd_with_nnz(net, stm, rows, &mut buf);
+        return flow::per_layer_flow_with_nnz(transformed, nnz, stack);
+    }
+    let mut transformed = [0u8; FT_OUTPUT_DIMS];
+    acc.output_transform_txd_with_rows(net, stm, rows, &mut transformed);
+    per_layer_flow(&transformed, stack)
 }
 
 /// The largest score magnitude Sirius lets the network produce (`VALUE_MAX_EVAL`, which
@@ -344,498 +283,37 @@ pub fn evaluate_with_txd_rows(
 #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
 pub const SCORE_LIMIT: i32 = 31_753;
 
-/// Layer-stack forward pass over the transformed byte buffer, returning the raw
-/// network output before [`fv_scale`].
-///
-/// A 1536 build with AVX-512 F + BW + VNNI runs the whole chain through the
-/// fused kernel; otherwise the per-layer flow below runs. The two are
-/// byte-for-byte equivalent. The fused kernel exists for that shape alone: the
-/// 64-wide shapes end their chain in a packed tail it has no port of.
-#[cfg(all(
-    feature = "sfnn_halfkahm2_1536_15_32_k3k3",
-    target_arch = "x86_64",
-    target_feature = "avx512f",
-    target_feature = "avx512bw",
-    target_feature = "avx512vnni"
-))]
+/// Whether this build's chain runs fc_0 on the sparse-input kernel (on a stack that has the
+/// column-major copy of its weights): an AVX2 or WASM SIMD128 build, the latter only from 512
+/// inputs up, and not the 1536 shape's fused AVX-512 VNNI chain, which is dense. The load-time
+/// lane order ([`crate::lane_order`]) pays only where this holds.
+// A dense standard-shape build reads it nowhere.
 #[allow(dead_code)]
-fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
-    // Scoped to this arm: a build without the features above compiles the arm
-    // below instead, where the kernel module has no caller.
-    use crate::simd::avx512_post_ft;
-
-    // SAFETY: this arm is compiled only into a build enabling avx512f +
-    // avx512bw + avx512vnni, exactly the features `fused_fc_chain` names, and
-    // such a build only ever runs on a host providing them: `-C
-    // target-cpu=native` means build and run happen on the same machine.
-    unsafe {
-        avx512_post_ft::fused_fc_chain(
-            transformed,
-            &stack.fc_0_biases,
-            &stack.fc_0_weights,
-            &stack.fc_1_biases,
-            &stack.fc_1_weights,
-            &stack.fc_2_biases,
-            &stack.fc_2_weights,
-        )
-    }
-}
-
-/// Layer-stack forward pass, every other SFNN build.
-#[cfg(all(
-    feature = "sfnn",
-    not(all(
+pub(crate) const SPARSE_FC_0: bool = cfg!(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+)) && (!cfg!(target_arch = "wasm32")
+    || FC_0_INPUT_DIMS >= 512)
+    && !cfg!(all(
         feature = "sfnn_halfkahm2_1536_15_32_k3k3",
         target_arch = "x86_64",
         target_feature = "avx512f",
         target_feature = "avx512bw",
         target_feature = "avx512vnni"
-    ))
-))]
-#[allow(dead_code)]
-fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
-    per_layer_flow_u7(transformed, stack)
-}
-
-/// The SFNN layer-stack forward pass on the 7-bit kernels.
-///
-/// Every byte this chain feeds a layer is at most 127: fc_0 reads the
-/// element-wise multiply, whose lane product `254 * 254 >> 9` tops out at 126,
-/// and fc_1 and fc_2 read a clipped or squared-clipped ReLU, both clamped to
-/// `[0, 127]`. That is the bound `affine_u7` needs (`maddubs` saturates above
-/// it), so the chain can use the AVX2 and AVX-VNNI kernels instead of the
-/// general scalar `affine` it was written against. The result is bit for bit
-/// that of [`per_layer_flow_unfused`], which stays as the reference.
-///
-/// fc_1 is handed the padded width, as the standard shapes' flow does: the two
-/// bytes between `FC_1_INPUT_DIMS` and the padded width are zero, so they add
-/// nothing whatever the file holds in the padding columns of the weights, and
-/// the kernel, which takes whole 32-byte chunks, still applies.
-/// SFNN layer-stack forward pass using precomputed `nnz` indices from the
-/// fused FT output transform (skipping the second pass over `transformed`).
-#[cfg(all(
-    feature = "sfnn",
-    any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    ),
-    not(all(
-        feature = "sfnn_halfkahm2_1536_15_32_k3k3",
-        target_feature = "avx512f",
-        target_feature = "avx512bw",
-        target_feature = "avx512vnni"
-    ))
-))]
-#[inline]
-fn per_layer_flow_with_nnz(
-    transformed: &[u8; FC_0_INPUT_DIMS],
-    nnz: &[u16],
-    stack: &NetworkStack,
-) -> i32 {
-    let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
-    // SAFETY: `nnz` came from `output_transform_uninit_with_nnz`, so every index
-    // is `< FC_0_INPUT_DIMS / 4`.
-    unsafe {
-        post_ft_kernel::affine_u7_sparse_with_nnz(
-            &mut fc_0_out,
-            &stack.fc_0_biases,
-            &stack.fc_0_weights_col,
-            transformed,
-            nnz,
-        );
-    }
-    let mut fc_1_in = [0u8; FC_1_PADDED_INPUT_DIMS];
-    post_ft_kernel::sqr_and_clipped_relu_into(&fc_0_out, &mut fc_1_in, HIDDEN1_DIMS);
-
-    const FC_1_ACTIVE_IN: usize = if FC_1_INPUT_DIMS == 16 {
-        16
-    } else {
-        FC_1_PADDED_INPUT_DIMS
-    };
-    let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
-    post_ft_kernel::affine_u7(
-        &mut fc_1_out,
-        &stack.fc_1_biases,
-        &stack.fc_1_weights,
-        &fc_1_in,
-        FC_1_ACTIVE_IN,
-        FC_1_PADDED_INPUT_DIMS,
-    );
-    let mut ac_1 = [0u8; FC_2_INPUT_DIMS];
-    post_ft_kernel::clipped_relu(&fc_1_out, &mut ac_1);
-
-    let mut fc_2_out = [0i32; FC_2_OUTPUT_DIMS];
-    post_ft_kernel::affine_u7(
-        &mut fc_2_out,
-        &stack.fc_2_biases,
-        &stack.fc_2_weights,
-        &ac_1,
-        FC_2_INPUT_DIMS,
-        FC_2_PADDED_INPUT_DIMS,
-    );
-    #[cfg(feature = "sfnn_ka2")]
-    {
-        fc_2_out[0]
-    }
-    #[cfg(not(feature = "sfnn_ka2"))]
-    {
-        fc_2_out[0].wrapping_add(fc_0_out[HIDDEN1_DIMS])
-    }
-}
-
-#[cfg(feature = "sfnn")]
-#[allow(dead_code)]
-fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
-    let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
-    #[cfg(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    ))]
-    let use_sparse = !stack.fc_0_weights_col.is_empty()
-        && (!cfg!(target_arch = "wasm32") || FC_0_INPUT_DIMS >= 512);
-    #[cfg(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    ))]
-    if use_sparse {
-        post_ft_kernel::affine_u7_sparse(
-            &mut fc_0_out,
-            &stack.fc_0_biases,
-            &stack.fc_0_weights_col,
-            transformed,
-        );
-    } else {
-        match stack.fc_kernels {
-            FcKernels::WideFc0 => post_ft_kernel::affine_u7_wide(
-                &mut fc_0_out,
-                &stack.fc_0_biases,
-                &stack.fc_0_weights,
-                transformed,
-                FC_0_INPUT_DIMS,
-                FC_0_PADDED_INPUT_DIMS,
-            ),
-            FcKernels::Plain => post_ft_kernel::affine_u7(
-                &mut fc_0_out,
-                &stack.fc_0_biases,
-                &stack.fc_0_weights,
-                transformed,
-                FC_0_INPUT_DIMS,
-                FC_0_PADDED_INPUT_DIMS,
-            ),
-            FcKernels::Mismatched => {
-                panic!("the network's dense layers are not the sizes this build's shape needs")
-            }
-        }
-    }
-    #[cfg(not(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    )))]
-    match stack.fc_kernels {
-        FcKernels::WideFc0 => post_ft_kernel::affine_u7_wide(
-            &mut fc_0_out,
-            &stack.fc_0_biases,
-            &stack.fc_0_weights,
-            transformed,
-            FC_0_INPUT_DIMS,
-            FC_0_PADDED_INPUT_DIMS,
-        ),
-        FcKernels::Plain => post_ft_kernel::affine_u7(
-            &mut fc_0_out,
-            &stack.fc_0_biases,
-            &stack.fc_0_weights,
-            transformed,
-            FC_0_INPUT_DIMS,
-            FC_0_PADDED_INPUT_DIMS,
-        ),
-        FcKernels::Mismatched => {
-            panic!("the network's dense layers are not the sizes this build's shape needs")
-        }
-    }
-
-    // The first HIDDEN1_DIMS outputs feed both activations; the next is reserved
-    // for the post-fc_2 shortcut.
-    let mut fc_1_in = [0u8; FC_1_PADDED_INPUT_DIMS];
-    post_ft_kernel::sqr_clipped_relu(&fc_0_out[..HIDDEN1_DIMS], &mut fc_1_in[..HIDDEN1_DIMS]);
-    post_ft_kernel::clipped_relu(
-        &fc_0_out[..HIDDEN1_DIMS],
-        &mut fc_1_in[HIDDEN1_DIMS..2 * HIDDEN1_DIMS],
-    );
-
-    const FC_1_ACTIVE_IN: usize = if FC_1_INPUT_DIMS == 16 {
-        16
-    } else {
-        FC_1_PADDED_INPUT_DIMS
-    };
-    let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
-    post_ft_kernel::affine_u7(
-        &mut fc_1_out,
-        &stack.fc_1_biases,
-        &stack.fc_1_weights,
-        &fc_1_in,
-        FC_1_ACTIVE_IN,
-        FC_1_PADDED_INPUT_DIMS,
-    );
-
-    let mut ac_1 = [0u8; FC_1_OUTPUT_DIMS];
-    post_ft_kernel::clipped_relu(&fc_1_out, &mut ac_1);
-
-    let mut fc_2_out = [0i32; FC_2_OUTPUT_DIMS];
-    post_ft_kernel::affine_u7(
-        &mut fc_2_out,
-        &stack.fc_2_biases,
-        &stack.fc_2_weights,
-        &ac_1,
-        FC_2_INPUT_DIMS,
-        FC_2_PADDED_INPUT_DIMS,
-    );
-
-    // K-A2 uses all eight outputs as activations and has no shortcut.
-    #[cfg(feature = "sfnn_ka2")]
-    {
-        fc_2_out[0]
-    }
-    #[cfg(not(feature = "sfnn_ka2"))]
-    {
-        fc_2_out[0].wrapping_add(fc_0_out[HIDDEN1_DIMS])
-    }
-}
-
-/// The unfused layer-stack forward pass. Compiled unconditionally so that the
-/// equivalence tests can hold it against the fused chain, which leaves it
-/// caller-less outside `cfg(test)` on a VNNI build.
-/// Standard NNUE layer-stack forward pass using precomputed `nnz` indices
-/// from the fused FT output transform.
-#[cfg(all(
-    feature = "nnue_standard",
-    any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    )
-))]
-#[inline]
-fn per_layer_flow_with_nnz(
-    transformed: &[u8; FC_0_INPUT_DIMS],
-    nnz: &[u16],
-    stack: &NetworkStack,
-) -> i32 {
-    let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
-    // SAFETY: `nnz` came from `output_transform_uninit_with_nnz`, so every index
-    // is `< FC_0_INPUT_DIMS / 4`.
-    unsafe {
-        post_ft_kernel::affine_u7_sparse_with_nnz(
-            &mut fc_0_out,
-            &stack.fc_0_biases,
-            &stack.fc_0_weights_col,
-            transformed,
-            nnz,
-        );
-    }
-    let mut act_0 = [0u8; FC_1_PADDED_INPUT_DIMS];
-    post_ft_kernel::clipped_relu(&fc_0_out, &mut act_0[..FC_1_INPUT_DIMS]);
-    const FC_1_ACTIVE_IN: usize = if FC_1_INPUT_DIMS == 16 {
-        16
-    } else {
-        FC_1_PADDED_INPUT_DIMS
-    };
-    let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
-    post_ft_kernel::affine_u7(
-        &mut fc_1_out,
-        &stack.fc_1_biases,
-        &stack.fc_1_weights,
-        &act_0,
-        FC_1_ACTIVE_IN,
-        FC_1_PADDED_INPUT_DIMS,
-    );
-    let mut act_1 = [0u8; FC_2_INPUT_DIMS];
-    post_ft_kernel::clipped_relu(&fc_1_out, &mut act_1);
-    let mut fc_2_out = [0i32; FC_2_OUTPUT_DIMS];
-    post_ft_kernel::affine_u7(
-        &mut fc_2_out,
-        &stack.fc_2_biases,
-        &stack.fc_2_weights,
-        &act_1,
-        FC_2_INPUT_DIMS,
-        FC_2_PADDED_INPUT_DIMS,
-    );
-    fc_2_out[0]
-}
-
-#[cfg(feature = "nnue_standard")]
-#[allow(dead_code)]
-fn per_layer_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
-    let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
-    #[cfg(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    ))]
-    let use_sparse = !stack.fc_0_weights_col.is_empty()
-        && (!cfg!(target_arch = "wasm32") || FC_0_INPUT_DIMS >= 512);
-    #[cfg(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    ))]
-    if use_sparse {
-        post_ft_kernel::affine_u7_sparse(
-            &mut fc_0_out,
-            &stack.fc_0_biases,
-            &stack.fc_0_weights_col,
-            transformed,
-        );
-    } else {
-        match stack.fc_kernels {
-            FcKernels::WideFc0 => post_ft_kernel::affine_u7_wide(
-                &mut fc_0_out,
-                &stack.fc_0_biases,
-                &stack.fc_0_weights,
-                transformed,
-                FC_0_INPUT_DIMS,
-                FC_0_PADDED_INPUT_DIMS,
-            ),
-            FcKernels::Plain => post_ft_kernel::affine_u7(
-                &mut fc_0_out,
-                &stack.fc_0_biases,
-                &stack.fc_0_weights,
-                transformed,
-                FC_0_INPUT_DIMS,
-                FC_0_PADDED_INPUT_DIMS,
-            ),
-            FcKernels::Mismatched => {
-                panic!("the network's dense layers are not the sizes this build's shape needs")
-            }
-        }
-    }
-    #[cfg(not(any(
-        all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
-    )))]
-    // The kernels below load by pointer and trust the layer sizes, which
-    // `NetworkStack` proved once when it was built. The widest layer, fc_0,
-    // adds eight chunks of `maddubs` results in `i16` when its weights were
-    // also proven to keep every such sum inside it for any 7-bit input.
-    match stack.fc_kernels {
-        FcKernels::WideFc0 => post_ft_kernel::affine_u7_wide(
-            &mut fc_0_out,
-            &stack.fc_0_biases,
-            &stack.fc_0_weights,
-            transformed,
-            FC_0_INPUT_DIMS,
-            FC_0_PADDED_INPUT_DIMS,
-        ),
-        FcKernels::Plain => post_ft_kernel::affine_u7(
-            &mut fc_0_out,
-            &stack.fc_0_biases,
-            &stack.fc_0_weights,
-            transformed,
-            FC_0_INPUT_DIMS,
-            FC_0_PADDED_INPUT_DIMS,
-        ),
-        FcKernels::Mismatched => {
-            panic!("the network's dense layers are not the sizes this build's shape needs")
-        }
-    }
-    // fc_1 is handed the padded width, not the live one. The bytes between the
-    // two stay zero, so they add nothing whatever the file holds in the padding
-    // columns of the weights, and the AVX2 kernel, which only takes inputs that
-    // are whole 32-byte chunks, still applies when fc_0 is narrower than that.
-    // The two are the same number for every shape but the 768, whose fc_0 has
-    // sixteen outputs.
-    let mut act_0 = [0u8; FC_1_PADDED_INPUT_DIMS];
-    post_ft_kernel::clipped_relu(&fc_0_out, &mut act_0[..FC_1_INPUT_DIMS]);
-    const FC_1_ACTIVE_IN: usize = if FC_1_INPUT_DIMS == 16 {
-        16
-    } else {
-        FC_1_PADDED_INPUT_DIMS
-    };
-    let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
-    post_ft_kernel::affine_u7(
-        &mut fc_1_out,
-        &stack.fc_1_biases,
-        &stack.fc_1_weights,
-        &act_0,
-        FC_1_ACTIVE_IN,
-        FC_1_PADDED_INPUT_DIMS,
-    );
-    let mut act_1 = [0u8; FC_2_INPUT_DIMS];
-    post_ft_kernel::clipped_relu(&fc_1_out, &mut act_1);
-    let mut fc_2_out = [0i32; FC_2_OUTPUT_DIMS];
-    post_ft_kernel::affine_u7(
-        &mut fc_2_out,
-        &stack.fc_2_biases,
-        &stack.fc_2_weights,
-        &act_1,
-        FC_2_INPUT_DIMS,
-        FC_2_PADDED_INPUT_DIMS,
-    );
-    fc_2_out[0]
-}
-#[cfg(feature = "sfnn")]
-#[allow(dead_code)]
-fn per_layer_flow_unfused(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
-    let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
-    post_ft_kernel::affine(
-        &mut fc_0_out,
-        &stack.fc_0_biases,
-        &stack.fc_0_weights,
-        transformed,
-        FC_0_INPUT_DIMS,
-        FC_0_PADDED_INPUT_DIMS,
-    );
-
-    // The first HIDDEN1_DIMS outputs feed both activations; the next is reserved
-    // for the post-fc_2 shortcut.
-    let mut ac_0 = [0u8; HIDDEN1_DIMS];
-    post_ft_kernel::clipped_relu(&fc_0_out[..HIDDEN1_DIMS], &mut ac_0);
-    let mut ac_sqr_0 = [0u8; HIDDEN1_DIMS];
-    post_ft_kernel::sqr_clipped_relu(&fc_0_out[..HIDDEN1_DIMS], &mut ac_sqr_0);
-
-    // fc_1 input layout: [SqrClippedReLU(15) | ClippedReLU(15) | 0_pad(2)].
-    let mut fc_1_in = [0u8; FC_1_PADDED_INPUT_DIMS];
-    fc_1_in[..HIDDEN1_DIMS].copy_from_slice(&ac_sqr_0);
-    fc_1_in[HIDDEN1_DIMS..2 * HIDDEN1_DIMS].copy_from_slice(&ac_0);
-
-    let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
-    post_ft_kernel::affine(
-        &mut fc_1_out,
-        &stack.fc_1_biases,
-        &stack.fc_1_weights,
-        &fc_1_in,
-        FC_1_INPUT_DIMS,
-        FC_1_PADDED_INPUT_DIMS,
-    );
-
-    let mut ac_1 = [0u8; FC_1_OUTPUT_DIMS];
-    post_ft_kernel::clipped_relu(&fc_1_out, &mut ac_1);
-
-    let mut fc_2_out = [0i32; FC_2_OUTPUT_DIMS];
-    post_ft_kernel::affine(
-        &mut fc_2_out,
-        &stack.fc_2_biases,
-        &stack.fc_2_weights,
-        &ac_1,
-        FC_2_INPUT_DIMS,
-        FC_2_PADDED_INPUT_DIMS,
-    );
-
-    // K-A2 uses all eight outputs as activations and has no shortcut.
-    #[cfg(feature = "sfnn_ka2")]
-    {
-        fc_2_out[0]
-    }
-    #[cfg(not(feature = "sfnn_ka2"))]
-    {
-        fc_2_out[0].wrapping_add(fc_0_out[HIDDEN1_DIMS])
-    }
-}
+    ));
 
 #[cfg(test)]
-#[allow(unused_imports, dead_code)]
 mod tests {
+    #[cfg(any(
+        feature = "sfnn",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    use super::flow::*;
     use super::*;
-    use crate::types::{LAYER_STACKS, NetDims, NetHeader, NnueNetworkBuilder};
+    use crate::types::*;
     use attic_state::parse_sfen;
 
-    pub(super) fn synthetic_header() -> NetHeader {
+    fn synthetic_header() -> NetHeader {
         NetHeader {
             version: 0,
             hash: 0,
@@ -846,7 +324,7 @@ mod tests {
     /// A single-stack builder with the standard FC dims but a tiny feature
     /// transformer, so that the FC forward pass runs unchanged without a 215 MiB
     /// allocation.
-    pub(super) fn builder_1stack_std() -> NnueNetworkBuilder {
+    fn builder_1stack_std() -> NnueNetworkBuilder {
         let dims = NetDims {
             layer_stacks: 1,
             num_features: 1,
@@ -856,7 +334,7 @@ mod tests {
     }
 
     /// A single-stack, all-zero network with the standard FC dims (tiny FT).
-    pub(super) fn zero_net_1stack() -> NnueNetwork {
+    fn zero_net_1stack() -> NnueNetwork {
         builder_1stack_std().build()
     }
 
@@ -985,8 +463,318 @@ mod tests {
             );
         }
     }
-}
 
-#[cfg(test)]
-#[path = "network_flow_tests.rs"]
-mod network_flow_tests;
+    /// The 7-bit flow against the general one over the whole `i8` weight range
+    /// and the whole input range the output transform can reach, at the edges
+    /// where `maddubs` is closest to saturating: weights of `-128` and `127`
+    /// under inputs of `126`.
+    #[cfg(feature = "sfnn")]
+    #[test]
+    fn the_7_bit_flow_matches_the_unfused_one_over_the_whole_weight_range() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        for round in 0..24 {
+            let mut b = builder_1stack_std();
+            for w in b.fc_0_weights_mut(0).iter_mut() {
+                *w = match round % 4 {
+                    0 => next() as i8,
+                    1 => i8::MIN,
+                    2 => i8::MAX,
+                    _ => {
+                        if next() & 1 == 0 {
+                            i8::MIN
+                        } else {
+                            i8::MAX
+                        }
+                    }
+                };
+            }
+            for bias in b.fc_0_biases_mut(0).iter_mut() {
+                *bias = (next() % 200_001) as i32 - 100_000;
+            }
+            for w in b.fc_1_weights_mut(0).iter_mut() {
+                *w = next() as i8;
+            }
+            for bias in b.fc_1_biases_mut(0).iter_mut() {
+                *bias = (next() % 20_001) as i32 - 10_000;
+            }
+            for w in b.fc_2_weights_mut(0).iter_mut() {
+                *w = next() as i8;
+            }
+            for bias in b.fc_2_biases_mut(0).iter_mut() {
+                *bias = (next() % 20_001) as i32 - 10_000;
+            }
+            let net = b.build();
+            let stack = &net.stacks[0];
+
+            let mut transformed = [0u8; FC_0_INPUT_DIMS];
+            for slot in transformed.iter_mut() {
+                *slot = match round % 3 {
+                    0 => (next() % 127) as u8,
+                    1 => 126,
+                    _ => {
+                        if next() & 1 == 0 {
+                            0
+                        } else {
+                            126
+                        }
+                    }
+                };
+            }
+            assert_eq!(
+                per_layer_flow_u7(&transformed, stack),
+                per_layer_flow_unfused(&transformed, stack),
+                "the 7-bit flow disagrees with the unfused reference (round {round})",
+            );
+        }
+    }
+
+    /// The layer chain written out with the always-scalar kernels, as a
+    /// reference for whichever kernels `per_layer_flow` selects.
+    #[cfg(feature = "nnue_standard")]
+    fn scalar_reference_flow(transformed: &[u8; FC_0_INPUT_DIMS], stack: &NetworkStack) -> i32 {
+        use crate::simd::scalar_post_ft as sc;
+        let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
+        sc::affine(
+            &mut fc_0_out,
+            &stack.fc_0_biases,
+            &stack.fc_0_weights,
+            transformed,
+            FC_0_INPUT_DIMS,
+            FC_0_PADDED_INPUT_DIMS,
+        );
+        let mut act_0 = [0u8; FC_1_INPUT_DIMS];
+        sc::clipped_relu(&fc_0_out, &mut act_0);
+        let mut fc_1_out = [0i32; FC_1_OUTPUT_DIMS];
+        sc::affine(
+            &mut fc_1_out,
+            &stack.fc_1_biases,
+            &stack.fc_1_weights,
+            &act_0,
+            FC_1_INPUT_DIMS,
+            FC_1_PADDED_INPUT_DIMS,
+        );
+        let mut act_1 = [0u8; FC_2_INPUT_DIMS];
+        sc::clipped_relu(&fc_1_out, &mut act_1);
+        let mut fc_2_out = [0i32; FC_2_OUTPUT_DIMS];
+        sc::affine(
+            &mut fc_2_out,
+            &stack.fc_2_biases,
+            &stack.fc_2_weights,
+            &act_1,
+            FC_2_INPUT_DIMS,
+            FC_2_PADDED_INPUT_DIMS,
+        );
+        fc_2_out[0]
+    }
+
+    /// Both fc_0 paths -- the `i16`-accumulating one that small weights qualify
+    /// for and the plain one that large weights fall back to -- agree with the
+    /// scalar chain, on random inputs and on the extreme all-127 / all-0 ones.
+    #[cfg(feature = "nnue_standard")]
+    #[test]
+    fn standard_flow_matches_the_scalar_chain_on_both_fc_0_paths() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11
+        };
+
+        for (magnitude, expect_wide) in [(6i64, true), (127, false)] {
+            let mut b = builder_1stack_std();
+            let mut fill_i8 = |w: &mut [i8], m: i64| {
+                for x in w.iter_mut() {
+                    *x = ((next() % (2 * m as u64 + 1)) as i64 - m) as i8;
+                }
+            };
+            fill_i8(b.fc_0_weights_mut(0), magnitude);
+            fill_i8(b.fc_1_weights_mut(0), 127);
+            fill_i8(b.fc_2_weights_mut(0), 127);
+            for bias in b.fc_0_biases_mut(0).iter_mut() {
+                *bias = (next() as i64 - (1 << 52)) as i32;
+            }
+            for bias in b.fc_1_biases_mut(0).iter_mut() {
+                *bias = (next() as i64 - (1 << 52)) as i32;
+            }
+            for bias in b.fc_2_biases_mut(0).iter_mut() {
+                *bias = (next() as i64 - (1 << 52)) as i32;
+            }
+            let net = b.build();
+            let stack = &net.stacks[0];
+            let want_kernels = if expect_wide {
+                FcKernels::WideFc0
+            } else {
+                FcKernels::Plain
+            };
+            assert_eq!(
+                stack.fc_kernels, want_kernels,
+                "magnitude {magnitude}: the build-time check decided differently"
+            );
+
+            let mut inputs: Vec<[u8; FC_0_INPUT_DIMS]> =
+                vec![[0u8; FC_0_INPUT_DIMS], [127u8; FC_0_INPUT_DIMS]];
+            for _ in 0..200 {
+                let mut t = [0u8; FC_0_INPUT_DIMS];
+                for x in t.iter_mut() {
+                    *x = match next() % 4 {
+                        0 => 0,
+                        1 => 127,
+                        _ => (next() % 128) as u8,
+                    };
+                }
+                inputs.push(t);
+            }
+            for t in &inputs {
+                assert_eq!(
+                    per_layer_flow(t, stack),
+                    scalar_reference_flow(t, stack),
+                    "magnitude {magnitude}"
+                );
+                // The WASM SIMD128 chain, whose fc_0 reads the same bytes as `i16` pairs.
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                {
+                    assert!(!stack.fc_0_weights_pairs.is_empty());
+                    let wide = t.map(i16::from);
+                    let nnz: Vec<u16> = (0..FC_0_INPUT_DIMS / 2)
+                        .filter(|&p| t[2 * p] != 0 || t[2 * p + 1] != 0)
+                        .map(|p| p as u16)
+                        .collect();
+                    assert_eq!(
+                        per_layer_flow_pairs(&wide, &nnz, stack),
+                        scalar_reference_flow(t, stack),
+                        "pairs, magnitude {magnitude}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A network whose dense layers are not the build's sizes (the loader tests
+    /// build such networks, which is legitimate) must refuse to evaluate: the
+    /// AVX2 kernels load by pointer and trust the sizes `NetworkStack` proved.
+    #[cfg(feature = "nnue_standard")]
+    #[test]
+    #[should_panic(expected = "not the sizes")]
+    fn a_network_with_other_dense_sizes_refuses_to_evaluate() {
+        let dims = NetDims {
+            layer_stacks: 1,
+            num_features: 1,
+            fc_0_output: 2,
+            fc_1_output: 2,
+            ..NetDims::STANDARD
+        };
+        let net = NnueNetworkBuilder::with_dims(synthetic_header(), [0u8; 32], &dims).build();
+        assert_eq!(net.stacks[0].fc_kernels, FcKernels::Mismatched);
+        per_layer_flow(&[0u8; FC_0_INPUT_DIMS], &net.stacks[0]);
+    }
+
+    #[test]
+    fn evaluate_zero_network_is_zero_for_both_sides() {
+        // Full-size zeroed FT weights, so that refresh's feature-column indexing
+        // stays in bounds; the positions below are sparse enough that only a few
+        // calloc pages are ever touched.
+        let net = NnueNetworkBuilder::new(synthetic_header(), [0u8; 32]).build();
+        for sfen in ["8K/9/9/9/9/9/9/9/8k b - 1", "8K/9/9/9/9/9/9/9/8k w - 1"] {
+            let pos = parse_sfen(sfen).unwrap();
+            assert_eq!(evaluate(&net, &pos), 0, "sfen `{sfen}`");
+        }
+    }
+
+    /// An SFEN-parsing oracle for the bucket index, sharing no code with
+    /// [`layer_stack_index`].
+    #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
+    fn oracle_bucket(sfen: &str) -> usize {
+        let mut parts = sfen.split_whitespace();
+        let board = parts.next().unwrap();
+        let stm = parts.next().unwrap();
+
+        let mut bk = None;
+        let mut wk = None;
+        for (rank_idx, rank_str) in board.split('/').enumerate() {
+            let mut chars = rank_str.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '1'..='9' => {}
+                    '+' => {
+                        let _ = chars.next();
+                    }
+                    'K' => bk = Some(rank_idx),
+                    'k' => wk = Some(rank_idx),
+                    _ => {}
+                }
+            }
+        }
+        let bk = bk.unwrap();
+        let wk = wk.unwrap();
+        let (f_rank, e_rank) = match stm {
+            "b" => (bk, 8 - wk),
+            "w" => (8 - wk, bk),
+            _ => unreachable!(),
+        };
+        (F_RANK_TO_INDEX[f_rank] + E_RANK_TO_INDEX[e_rank]).min(LAYER_STACKS - 1)
+    }
+
+    const BUCKET_FIXTURES: &[(usize, &str)] = &[
+        (0, "8K/9/9/9/9/9/9/9/8k b - 1"),
+        (1, "8K/9/9/9/9/8k/9/9/9 b - 1"),
+        (2, "8K/9/k8/9/9/9/9/9/9 b - 1"),
+        (3, "9/9/9/8K/9/9/9/9/8k b - 1"),
+        (4, "9/9/9/8K/9/8k/9/9/9 b - 1"),
+        (5, "9/9/k8/8K/9/9/9/9/9 b - 1"),
+        (6, "9/9/9/9/9/9/8K/9/8k b - 1"),
+        (7, "9/9/9/9/9/k8/8K/9/9 b - 1"),
+        (8, "9/9/8k/9/9/9/8K/9/9 b - 1"),
+    ];
+
+    // The three below pin `layer_stack_index` to the kings' ranks. That is the
+    // 1536 shape's rule; the progress shapes (1024 and 2304) bucket by game
+    // progress instead and never look at the kings, so these say nothing there. `oracle_bucket`
+    // itself stays valid as a statement about the reference's king rule — it is
+    // the *binding* to `layer_stack_index` that is shape-specific.
+    #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
+    #[test]
+    fn layer_stack_index_matches_oracle_on_each_bucket() {
+        for (expected, sfen) in BUCKET_FIXTURES {
+            let oracle = oracle_bucket(sfen);
+            assert_eq!(oracle, *expected, "oracle disagrees on `{sfen}`");
+            let pos = parse_sfen(sfen).unwrap();
+            assert_eq!(
+                layer_stack_index(&pos),
+                *expected,
+                "layer_stack_index mismatch on `{sfen}`"
+            );
+        }
+    }
+
+    #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
+    #[test]
+    fn layer_stack_index_white_to_move_mirrors_ranks() {
+        let sfen = "8k/9/9/9/9/9/9/9/8K w - 1";
+        assert_eq!(oracle_bucket(sfen), 8);
+        assert_eq!(layer_stack_index(&parse_sfen(sfen).unwrap()), 8);
+    }
+
+    #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
+    #[test]
+    fn layer_stack_index_startpos_is_eight() {
+        let startpos = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
+        assert_eq!(oracle_bucket(startpos), 8);
+        assert_eq!(layer_stack_index(&parse_sfen(startpos).unwrap()), 8);
+    }
+
+    #[test]
+    fn layer_stack_index_is_always_in_range() {
+        for (_, sfen) in BUCKET_FIXTURES {
+            let got = layer_stack_index(&parse_sfen(sfen).unwrap());
+            assert!(got < LAYER_STACKS);
+        }
+    }
+}

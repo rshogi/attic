@@ -38,11 +38,14 @@ pub mod scalar_post_ft;
 #[cfg(target_arch = "x86_64")]
 pub mod avx2;
 #[allow(dead_code)]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+mod avx2_kernels;
+#[allow(dead_code)]
 #[cfg(target_arch = "x86_64")]
 pub mod avx2_post_ft;
 #[allow(dead_code)]
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-pub mod wasm;
+pub mod wasm_ft;
 #[allow(dead_code)]
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub mod wasm_post_ft;
@@ -322,9 +325,9 @@ pub mod transformer_kernel {
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub mod transformer_kernel {
     #[cfg(feature = "sfnn_threat")]
-    pub use super::wasm::apply_threat_rows;
+    pub use super::wasm_ft::apply_threat_rows;
     #[allow(unused_imports)]
-    pub use super::wasm::{
+    pub use super::wasm_ft::{
         add_features, add_sub_features, add_sub_sub_features, apply_diff_and_copy, derive_features,
         refresh_and_copy, sub_features,
     };
@@ -387,7 +390,7 @@ pub mod transformer_kernel {
     feature = "sfnn_halfkahm2_1536_15_32_k3k3"
 ))]
 pub mod post_ft_kernel {
-    use crate::simd::{avx512_post_ft, scalar_post_ft};
+    use super::{avx512_post_ft, scalar_post_ft};
 
     /// Pairwise element-wise multiply for one perspective half.
     #[inline]
@@ -427,121 +430,95 @@ pub mod post_ft_kernel {
         scalar_post_ft::affine(output, biases, weights, input, in_dims, padded_in);
     }
 
-    /// [`affine`] for inputs of at most 127, which the KP/HalfKP chain
-    /// guarantees: the AVX2 kernel, since `avx512bw` implies `avx2`.
+    /// `avx512bw` implies `avx2`, so what has no 512-bit form is the AVX2 kernel. The sparse
+    /// fc_0 and its fused output transform run on a host without VNNI.
+    #[allow(unused_imports)]
+    pub use super::avx2_kernels::{
+        affine_u7, affine_u7_sparse, affine_u7_sparse_with_nnz, affine_u7_wide,
+        ewm_one_perspective_with_nnz_ptr, sqr_and_clipped_relu_into,
+    };
+}
+
+/// Output-transform and layer element-wise kernels — scalar arm (the AVX-512 arm
+/// above carries the selection rule).
+/// The AVX2 arm. Partial on purpose: `ewm_one_perspective` and `clipped_relu`
+/// are ported, `sqr_clipped_relu` is not.
+///
+/// That one squares into `i64` and needs `srai_epi64` / `min_epi64`, neither of
+/// which AVX2 has, plus an `i64 -> u8` narrowing with no direct instruction. It
+/// is the least frequent of the three, so it stays scalar until the two cheap
+/// ones are shown to pay.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    not(all(
+        target_feature = "avx512f",
+        target_feature = "avx512bw",
+        feature = "sfnn_halfkahm2_1536_15_32_k3k3"
+    ))
+))]
+pub mod post_ft_kernel {
+    pub use super::avx2_kernels::*;
+}
+
+/// The WebAssembly SIMD128 arm.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub mod post_ft_kernel {
+    #[allow(unused_imports)]
+    pub use super::scalar_post_ft::affine;
+    #[allow(unused_imports)]
+    pub use super::wasm_post_ft::{
+        affine_u7, affine_u7_pairs, affine_u7_sparse, affine_u7_sparse_with_nnz, affine_u7_wide,
+        clip_i16_to_u7, clip_i16_to_u7_pairs_with_nnz_ptr, clipped_relu, ewm_one_perspective,
+        ewm_one_perspective_with_nnz_ptr, sqr_and_clipped_relu_into, sqr_clipped_relu,
+    };
+    #[cfg(feature = "sfnn_threat")]
+    pub use super::wasm_post_ft::{
+        ewm_one_perspective_file_scale, ewm_one_perspective_file_scale_with_nnz_ptr,
+    };
+    #[cfg(feature = "sfnn_txd")]
+    pub use super::wasm_post_ft::{ewm_one_perspective_txd, ewm_one_perspective_txd_with_nnz_ptr};
+}
+
+/// The portable arm: neither AVX-512, AVX2, nor WASM SIMD128.
+#[cfg(not(any(
+    all(
+        target_arch = "x86_64",
+        any(
+            all(target_feature = "avx512f", target_feature = "avx512bw"),
+            target_feature = "avx2"
+        )
+    ),
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
+pub mod post_ft_kernel {
+    #[cfg(feature = "sfnn_threat")]
+    pub use super::scalar_post_ft::ewm_one_perspective_file_scale;
+    #[cfg(feature = "sfnn_txd")]
+    pub use super::scalar_post_ft::ewm_one_perspective_txd;
+    #[allow(unused_imports)]
+    pub use super::scalar_post_ft::{
+        affine, affine_u7, affine_u7_wide, clipped_relu, ewm_one_perspective, sqr_clipped_relu,
+    };
+
+    /// Clamp each `i16` lane of `half` to a `[0, 127]` byte.
     #[inline]
     #[allow(dead_code)]
-    pub fn affine_u7(
-        output: &mut [i32],
-        biases: &[i32],
-        weights: &[i8],
-        input: &[u8],
-        in_dims: usize,
-        padded_in: usize,
-    ) {
-        // SAFETY: a build enabling avx512bw enables avx2 with it, and only runs
-        // on a host providing both.
-        unsafe {
-            crate::simd::avx2_post_ft::affine_u7(output, biases, weights, input, in_dims, padded_in)
+    pub fn clip_i16_to_u7(half: &[i16], out: &mut [u8]) {
+        for (slot, &v) in out.iter_mut().zip(half) {
+            *slot = v.clamp(0, 127) as u8;
         }
     }
 
-    /// [`affine_u7`] with `i16` accumulation across eight chunks, for weights
-    /// that passed `scalar_post_ft::pair_sums_fit_i16`.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn affine_u7_wide(
-        output: &mut [i32],
-        biases: &[i32],
-        weights: &[i8],
-        input: &[u8],
-        in_dims: usize,
-        padded_in: usize,
-    ) {
-        // SAFETY: see `affine_u7`.
-        unsafe {
-            crate::simd::avx2_post_ft::affine_u7_wide(
-                output, biases, weights, input, in_dims, padded_in,
-            )
-        }
-    }
-
-    /// Sparse-input `fc_0` kernel over column-major `weights_col`.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn affine_u7_sparse(output: &mut [i32], biases: &[i32], weights_col: &[i8], input: &[u8]) {
-        // SAFETY: a build enabling avx512bw enables avx2 with it.
-        unsafe { crate::simd::avx2_post_ft::affine_u7_sparse(output, biases, weights_col, input) }
-    }
-
-    /// Sparse-input `fc_0` kernel consuming precomputed non-zero 4-byte chunk indices.
-    ///
-    /// # Safety
-    /// Every index in `nnz` must be `< input.len() / 4`.
-    #[inline]
-    #[allow(dead_code)]
-    pub unsafe fn affine_u7_sparse_with_nnz(
-        output: &mut [i32],
-        biases: &[i32],
-        weights_col: &[i8],
-        input: &[u8],
-        nnz: &[u16],
-    ) {
-        // SAFETY: `avx512bw` implies `avx2`; caller upholds `nnz` bounds.
-        unsafe {
-            crate::simd::avx2_post_ft::affine_u7_sparse_with_nnz(
-                output,
-                biases,
-                weights_col,
-                input,
-                nnz,
-            )
-        }
-    }
-
-    /// Pairwise element-wise multiply for one perspective fused with `find_nnz`.
-    ///
-    /// # Safety
-    /// See `avx2_post_ft::ewm_one_perspective_with_nnz_ptr`.
-    #[inline]
-    #[allow(dead_code)]
-    pub unsafe fn ewm_one_perspective_with_nnz_ptr(
-        half: *const i16,
-        out: *mut u8,
-        nnz_out: *mut u16,
-        base_chunk: u16,
-    ) -> usize {
-        // SAFETY: `avx512bw` implies `avx2`; caller upholds pointer bounds.
-        unsafe {
-            crate::simd::avx2_post_ft::ewm_one_perspective_with_nnz_ptr(
-                half, out, nnz_out, base_chunk,
-            )
-        }
-    }
-
-    /// Fused `sqr_clipped_relu` + `clipped_relu` into contiguous `[u8; 2 * hidden1]`.
+    /// Squared + linear clipped ReLU of `fc_0_out[..hidden1]`, one after the other in `fc_1_in`.
     #[inline]
     #[allow(dead_code)]
     pub fn sqr_and_clipped_relu_into(fc_0_out: &[i32], fc_1_in: &mut [u8], hidden1: usize) {
-        // SAFETY: `avx512bw` implies `avx2`.
-        unsafe { crate::simd::avx2_post_ft::sqr_and_clipped_relu_into(fc_0_out, fc_1_in, hidden1) }
+        let (sqr, linear) = fc_1_in.split_at_mut(hidden1);
+        sqr_clipped_relu(&fc_0_out[..hidden1], sqr);
+        clipped_relu(&fc_0_out[..hidden1], &mut linear[..hidden1]);
     }
 }
-
-#[cfg(not(all(
-    target_arch = "x86_64",
-    target_feature = "avx512f",
-    target_feature = "avx512bw",
-    feature = "sfnn_halfkahm2_1536_15_32_k3k3"
-)))]
-mod post_ft_dispatch;
-#[cfg(not(all(
-    target_arch = "x86_64",
-    target_feature = "avx512f",
-    target_feature = "avx512bw",
-    feature = "sfnn_halfkahm2_1536_15_32_k3k3"
-)))]
-pub use post_ft_dispatch::post_ft_kernel;
 
 #[cfg(test)]
 #[path = "mod_tests.rs"]

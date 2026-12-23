@@ -1,5 +1,7 @@
 //! The sparse kernels against the dense scalar reference.
 
+use std::mem::MaybeUninit;
+
 use super::super::forward::{first_layer_scalar, transform, transform_scalar};
 use super::super::net::{FT, OPN_W, pairs};
 use super::*;
@@ -110,4 +112,57 @@ fn sparse_first_layer_matches_the_dense_one() {
             }
         }
     }
+}
+
+/// The uninitialised form appends after `len` without reading or writing what is
+/// before it, at the narrowest widths with and without the threat columns.
+#[test]
+fn uninit_transform_appends_after_the_prefix() {
+    let mut rng = Rng(0x0fed_cba9_8765_4321);
+    for (w, with_thr) in [(32, false), (64, true), (FT, true), (OPN_W, false)] {
+        let half = w / 2;
+        let a = accumulator(&mut rng, w, 4);
+        let thr = [7i16; THREAT_OUT];
+        let thr = with_thr.then_some(&thr);
+        let mut want = vec![0i16; half];
+        transform_scalar(&a, thr, &mut want);
+        const PREFIX: usize = 3;
+        let mut out = vec![MaybeUninit::<i16>::uninit(); half];
+        let mut nnz = vec![MaybeUninit::<u16>::uninit(); PREFIX + half / 2 + NNZ_SLACK];
+        for (k, x) in nnz[..PREFIX].iter_mut().enumerate() {
+            x.write(1000 + k as u16);
+        }
+        let len = transform_nnz_uninit(&a, thr, &mut out, &mut nnz, PREFIX, 5);
+        // SAFETY: all of `out` and `nnz[..len]` are written.
+        let out: Vec<i16> = out.iter().map(|x| unsafe { x.assume_init() }).collect();
+        // SAFETY: as above.
+        let nnz: Vec<u16> = nnz[..len]
+            .iter()
+            .map(|x| unsafe { x.assume_init() })
+            .collect();
+        assert_eq!(out, want, "width {w}");
+        let listed = reference_nnz(&want).into_iter().map(|p| p + 5);
+        let expected: Vec<u16> = [1000, 1001, 1002].into_iter().chain(listed).collect();
+        assert_eq!(nnz, expected, "width {w}");
+    }
+}
+
+/// Calls the transform on uninitialised buffers sized for `w` columns.
+fn uninit_call(w: usize, thr: Option<&[i16; THREAT_OUT]>, len: usize) {
+    let a = vec![0i16; w];
+    let mut out = vec![MaybeUninit::<i16>::uninit(); w / 2];
+    let mut nnz = vec![MaybeUninit::<u16>::uninit(); w / 4 + NNZ_SLACK];
+    transform_nnz_uninit(&a, thr, &mut out, &mut nnz, len, 0);
+}
+
+#[test]
+#[should_panic(expected = "transform_nnz bounds")]
+fn threat_columns_wider_than_a_half_are_refused() {
+    uninit_call(32, Some(&[0; THREAT_OUT]), 0);
+}
+
+#[test]
+#[should_panic(expected = "transform_nnz bounds")]
+fn a_length_that_would_overflow_the_check_is_refused() {
+    uninit_call(FT, None, usize::MAX - 4);
 }

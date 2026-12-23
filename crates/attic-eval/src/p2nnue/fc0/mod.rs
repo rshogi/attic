@@ -75,23 +75,38 @@ static NNZ_LUT: [[u16; 8]; 256] = {
     table
 };
 
+/// The conditions the transform kernels rely on for soundness; O(1).
+#[inline(always)]
+fn check_bounds(half: usize, thr: bool, out: usize, nnz: usize, len: usize, base: u16) {
+    assert!(
+        out == half
+            && half.is_multiple_of(16)
+            && (!thr || half >= THREAT_OUT / 2)
+            && len <= nnz
+            && half / 2 + NNZ_SLACK <= nnz - len
+            && usize::from(base) + half / 2 <= 1 << 16,
+        "transform_nnz bounds"
+    );
+}
+
 /// One perspective's transform of `a` (`W` columns) into `out[..W / 2]`, with `thr`
 /// added to the first 32 columns of each half, as `forward::transform` does;
 /// and the non-zero pairs of `out`, numbered from `base`, appended to
-/// `nnz[len..]`. Returns the new length.
+/// `nnz[len..]`. Returns the new length. `out` and `nnz` may be uninitialised,
+/// which spares zeroing them on every evaluation: on return all of `out` and the
+/// appended entries are written, and `nnz[..len]` is left as it was.
 ///
 /// Every entry it appends is below `base + out.len() / 2`.
 ///
 /// # Panics
-/// Unless `out.len() == a.len() / 2`, that is a multiple of 16, `nnz` has room
-/// for `len + out.len() / 2 + NNZ_SLACK` entries, and `base + out.len() / 2` fits
-/// a `u16` index (`<= 65536`). These O(1) checks are what make the SIMD kernels
-/// sound: their loads stay inside `a` (and the 64 threat columns, read only below
-/// column 32), their stores inside `out`, and each step stores eight indices at
+/// Unless `out.len() == a.len() / 2`, that is a multiple of 16 (and at least 32
+/// with `thr`), `len <= nnz.len()` with room after it for
+/// `out.len() / 2 + NNZ_SLACK` entries, and `base + out.len() / 2` fits a `u16`
+/// index (`<= 65536`). These O(1) checks are what make the SIMD kernels sound:
+/// their loads stay inside `a` (and the 64 threat columns, read only below column
+/// 32), their stores inside `out`, and each step stores eight indices at
 /// `nnz[len..len + 8]` while `len` grows by at most eight per step of 16 columns,
 /// so the last store ends at or before `len + out.len() / 2`.
-/// Like [`transform_nnz`], writing into uninitialised `out` and `nnz` buffers to
-/// avoid redundant stack zeroing on every evaluation.
 #[inline]
 pub(super) fn transform_nnz_uninit(
     a: &[i16],
@@ -102,14 +117,9 @@ pub(super) fn transform_nnz_uninit(
     base: u16,
 ) -> usize {
     let half = a.len() / 2;
-    assert!(
-        out.len() == half
-            && half.is_multiple_of(16)
-            && len + half / 2 + NNZ_SLACK <= nnz.len()
-            && usize::from(base) + half / 2 <= 1 << 16
-    );
+    check_bounds(half, thr.is_some(), out.len(), nnz.len(), len, base);
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: AVX2 is enabled at compile time; bounds are asserted above and
+    // SAFETY: AVX2 is enabled at compile time; bounds are checked above and
     // `transform_nnz_ptr` writes every element of `out[..half]` and `nnz[len..new_len]`.
     unsafe {
         avx2::transform_nnz_ptr(
@@ -123,7 +133,7 @@ pub(super) fn transform_nnz_uninit(
         )
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    // SAFETY: WASM SIMD128 is enabled at compile time; bounds are asserted above.
+    // SAFETY: WASM SIMD128 is enabled at compile time; bounds are checked above.
     unsafe {
         wasm::transform_nnz_ptr(
             a.as_ptr(),
@@ -140,26 +150,28 @@ pub(super) fn transform_nnz_uninit(
         all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     {
+        // The slice kernels take initialised memory, and `nnz[..len]` need not be:
+        // they get the tail alone, as a list of its own.
+        let tail = &mut nnz[len..];
         for x in out.iter_mut() {
             x.write(0);
         }
-        for x in nnz[len..].iter_mut() {
+        for x in tail.iter_mut() {
             x.write(0);
         }
-        // SAFETY: `out` and `nnz[len..]` were just initialised above; `nnz[..len]` was
-        // initialised by prior calls.
-        let (out_init, nnz_init) = unsafe {
+        // SAFETY: every element of `out` and `tail` was just written.
+        let (out, tail) = unsafe {
             (
                 std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<i16>(), out.len()),
-                std::slice::from_raw_parts_mut(nnz.as_mut_ptr().cast::<u16>(), nnz.len()),
+                std::slice::from_raw_parts_mut(tail.as_mut_ptr().cast::<u16>(), tail.len()),
             )
         };
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        unsafe {
-            neon::transform_nnz(a, thr, out_init, nnz_init, len, base)
-        }
+        // SAFETY: NEON is enabled at compile time; `check_bounds` left room in `tail`.
+        let added = unsafe { neon::transform_nnz(a, thr, out, tail, 0, base) };
         #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-        portable::transform_nnz(a, thr, out_init, nnz_init, len, base)
+        let added = portable::transform_nnz(a, thr, out, tail, 0, base);
+        len + added
     }
 }
 
@@ -174,15 +186,10 @@ pub(super) fn transform_nnz(
     base: u16,
 ) -> usize {
     let half = a.len() / 2;
-    assert!(
-        out.len() == half
-            && half.is_multiple_of(16)
-            && len + half / 2 + NNZ_SLACK <= nnz.len()
-            && usize::from(base) + half / 2 <= 1 << 16
-    );
+    check_bounds(half, thr.is_some(), out.len(), nnz.len(), len, base);
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     // SAFETY: AVX2 is enabled at compile time; the bounds the kernel needs are
-    // asserted above (see `# Panics`).
+    // checked above (see [`transform_nnz_uninit`]).
     unsafe {
         avx2::transform_nnz(a, thr, out, nnz, len, base)
     }
