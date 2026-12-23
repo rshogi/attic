@@ -20,7 +20,7 @@ use super::simd::{self, Delta};
 /// `kThresholds`: the progress bucket is how many of these the sum reaches.
 /// Spelled as the reference spells them; each rounds to the same `f32` there.
 #[allow(clippy::excessive_precision)]
-const THRESHOLDS: [f32; 7] = [
+pub(super) const THRESHOLDS: [f32; 7] = [
     -1.945_910_096,
     -1.098_612_309,
     -0.510_825_574,

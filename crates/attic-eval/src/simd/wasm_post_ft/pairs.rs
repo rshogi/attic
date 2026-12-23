@@ -21,9 +21,6 @@
 //! every input in `0..=127`.
 
 use core::arch::wasm32::*;
-use core::mem::MaybeUninit;
-
-use super::sparse::collect_nnz;
 
 /// `i16` lanes per 4-output group of one input pair.
 const GROUP: usize = 8;
@@ -84,34 +81,38 @@ unsafe fn pass<const N: usize>(
 
 /// `output[o] = biases[o] + Σ weights[o][i] * input[i]` for inputs in `0..=127`,
 /// over `weights` laid out `[input pair][output][2]` (`i16`, from the row-major
-/// `i8` weights).
+/// `i8` weights). `nnz` lists the input pairs that are not both zero, as
+/// [`super::clip_i16_to_u7_pairs_with_nnz_ptr`] finds them.
 ///
-/// `input.len()` must be a multiple of 16 (`<= 2048`), `output.len()` a multiple
-/// of 4, and `weights.len() == input.len() * output.len()`.
+/// `output.len()` must be a multiple of 4, and `weights.len() == input.len() * output.len()`.
+///
+/// # Safety
+/// Every index in `nnz` must be `< input.len() / 2`.
 #[inline]
-pub fn affine_u7_pairs(output: &mut [i32], biases: &[i32], weights: &[i16], input: &[i16]) {
-    let in_dims = input.len();
+pub unsafe fn affine_u7_pairs(
+    output: &mut [i32],
+    biases: &[i32],
+    weights: &[i16],
+    input: &[i16],
+    nnz: &[u16],
+) {
     let out_dims = output.len();
     assert_eq!(biases.len(), out_dims);
-    assert_eq!(in_dims % 16, 0);
-    assert!(in_dims / 2 <= 1024);
     assert_eq!(out_dims % 4, 0);
-    assert_eq!(in_dims.checked_mul(out_dims), Some(weights.len()));
+    assert_eq!(input.len().checked_mul(out_dims), Some(weights.len()));
     debug_assert!(input.iter().all(|&x| (0..=127).contains(&x)));
-    if in_dims == 0 || out_dims == 0 {
+    debug_assert!(nnz.iter().all(|&i| (i as usize) < input.len() / 2));
+    if nnz.is_empty() || out_dims == 0 {
         output.copy_from_slice(biases);
         return;
     }
 
-    let mut nnz = [MaybeUninit::<u16>::uninit(); 1024];
-    // SAFETY: `input` is `2 * in_dims` bytes, a multiple of 32 and at most 4096;
-    // every index `collect_nnz` writes is `< in_dims / 2`, so each row read stays
-    // inside `weights` (`in_dims * out_dims` lanes, row stride `out_dims * 2`),
-    // and `biases`/`output` have `out_dims` (a multiple of 4) elements.
+    // SAFETY: every index is `< input.len() / 2`, so each row read stays inside `weights`
+    // (`input.len() * out_dims` lanes, row stride `out_dims * 2`), and `biases`/`output` have
+    // `out_dims` (a multiple of 4) elements.
     unsafe {
-        let bytes = core::slice::from_raw_parts(input.as_ptr().cast::<u8>(), in_dims * 2);
-        let count = collect_nnz(bytes, &mut nnz);
-        let nnz = nnz.as_ptr().cast::<u16>();
+        let count = nnz.len();
+        let nnz = nnz.as_ptr();
         let (inp, w) = (input.as_ptr(), weights.as_ptr());
         let (b, o) = (biases.as_ptr(), output.as_mut_ptr());
         let stride = out_dims * 2;
@@ -158,7 +159,12 @@ mod tests {
         let mut want = vec![0i32; out_dims];
         scalar_post_ft::affine(&mut want, &biases, weights, &bytes, in_dims, in_dims);
         let mut got = vec![0i32; out_dims];
-        affine_u7_pairs(&mut got, &biases, &pack(weights, out_dims, in_dims), input);
+        let nnz: Vec<u16> = (0..in_dims as u16 / 2)
+            .filter(|&p| input[p as usize * 2] != 0 || input[p as usize * 2 + 1] != 0)
+            .collect();
+        let packed = pack(weights, out_dims, in_dims);
+        // SAFETY: every index is below `in_dims / 2`.
+        unsafe { affine_u7_pairs(&mut got, &biases, &packed, input, &nnz) };
         assert_eq!(got, want, "out {out_dims} in {in_dims}");
     }
 

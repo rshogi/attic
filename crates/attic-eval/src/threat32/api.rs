@@ -15,7 +15,8 @@ use attic_state::{Color, Move, Position};
 
 use super::Threat32Network;
 use super::finny::Finny;
-use super::incremental::State;
+use super::incremental::{State, Status};
+use super::snapshot::kings_of;
 
 /// The per-ply accumulator: both perspectives' sums with a snapshot of the position
 /// they stand for. Boxed (about 4.2 KiB), so building or returning one puts little on
@@ -62,9 +63,8 @@ impl Accumulator {
     /// Writes the accumulator of `post_pos` into `dst`, by difference from `src` (the
     /// parent's, or any ancestor's: the derive reads the difference of the two
     /// positions, not a move). `src` is not touched. A perspective
-    /// whose own king moved, or every perspective of an invalid or empty `src`, is
-    /// reached through `cache` instead: by difference from the last sum it holds for
-    /// that king square, or rebuilt from the bias.
+    /// whose own king moved can use the cache.
+    /// 同じ深さの保存盤が近ければ、そこからの差分を優先する。
     pub fn derive_into_cached(
         src: &Accumulator,
         dst: &mut Accumulator,
@@ -73,13 +73,51 @@ impl Accumulator {
         _delta: &MoveDelta,
         cache: &mut FinnyCache,
     ) {
+        // 同じ深さに残った盤面も候補にする。玉位置・モデルの再照合を必須とする。
+        // 通常の親が近いときは追加の比較を避ける。
+        let mut source = src.state.as_ref();
+        if dst.state.status == Status::Valid
+            && dst.state.model_id == net.model.id
+            && let Some(kings) = kings_of(post_pos)
+            && dst.state.kings == kings
+        {
+            let dist = |s: &State| {
+                s.snapshot
+                    .changed_codes(post_pos.board().threat_codes())
+                    .popcount()
+            };
+            let d = if src.state.kings == kings {
+                dist(source)
+            } else {
+                7
+            };
+            if d > 2 && dist(&dst.state) < d.min(7) {
+                if dst.state.snapshot.hands
+                    == [*post_pos.hand(Color::Black), *post_pos.hand(Color::White)]
+                    && &dst.state.snapshot.codes == post_pos.board().threat_codes()
+                {
+                    return;
+                }
+                // 4KiBの合計をコピーせず、所有する箱を交換する。
+                let old = cache.1.get_or_insert_with(|| Box::new(State::EMPTY));
+                std::mem::swap(old, &mut dst.state);
+                source = old;
+            }
+        }
         State::derive_with(
-            &src.state,
+            source,
             &mut dst.state,
             &net.model,
             post_pos,
             Some(&mut cache.0),
         );
+    }
+
+    /// 親の玉位置と一致する子の累積値だけ逆更新に使う。
+    pub fn can_restore(&self, pos: &Position, net: &Threat32Network) -> bool {
+        self.state.model_id == net.model.id
+            && self.state.status == Status::Valid
+            && Some(self.state.kings) == kings_of(pos)
     }
 
     /// The queued-delta derive. Never reached: [`MoveDelta::is_both_incremental`] is
@@ -100,7 +138,7 @@ impl Accumulator {
 /// difference instead of being rebuilt from the bias (see [`super::finny`]). Empty
 /// until the first such derive, then about 350 KiB.
 #[derive(Clone, Default)]
-pub struct FinnyCache(Finny);
+pub struct FinnyCache(Finny, Option<Box<State>>);
 
 impl std::fmt::Debug for FinnyCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

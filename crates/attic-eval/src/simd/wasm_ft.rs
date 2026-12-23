@@ -8,7 +8,8 @@
 //! accumulator is processed in tiles of [`TILE_VECS`] vectors: each tile is
 //! loaded from `src` once, every column is applied to it in registers, and it
 //! is stored to `dst` once, however many features moved. In-place updates are
-//! the case `dst == src`.
+//! the case `dst == src`. The Finny forms store each tile a second time, to the
+//! accumulator the refreshed cache entry is copied into.
 
 use core::arch::wasm32::*;
 
@@ -38,11 +39,13 @@ fn check(weights: &[i16], lists: [&[FeatureIndex]; 3]) {
 /// Apply the three column lists to the `T` vectors at lane offset `off`.
 ///
 /// # Safety
-/// `dst`/`src` are valid for `off + T * LANES` lanes, and every index in the
+/// `dst`/`copy`/`src` are valid for `off + T * LANES` lanes, and every index in the
 /// lists satisfies `idx * HIDDEN_SIZE + off + T * LANES <= weights` length.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 unsafe fn tile<const T: usize>(
     dst: *mut i16,
+    copy: Option<*mut i16>,
     src: *const i16,
     weights: *const i16,
     added: &[FeatureIndex],
@@ -70,6 +73,9 @@ unsafe fn tile<const T: usize>(
         }
         for (k, a) in acc.into_iter().enumerate() {
             v128_store(dst.add(off + k * LANES).cast::<v128>(), a);
+            if let Some(copy) = copy {
+                v128_store(copy.add(off + k * LANES).cast::<v128>(), a);
+            }
         }
     }
 }
@@ -145,14 +151,17 @@ unsafe fn apply_fixed<const A: usize, const R: usize>(
     }
 }
 
-/// `dst = src + Σ added - Σ removed_a - Σ removed_b`, any list lengths.
+/// `dst = src + Σ added - Σ removed_a - Σ removed_b`, any list lengths, and the
+/// same to `copy` if there is one.
 ///
 /// # Safety
-/// `dst` and `src` are valid for `HIDDEN_SIZE` lanes, every index was checked
-/// against `weights` by [`check`], and `dst == src` or the two do not overlap.
+/// `dst`, `copy` and `src` are valid for `HIDDEN_SIZE` lanes, every index was checked
+/// against `weights` by [`check`], `dst == src` or the two do not overlap, and
+/// `copy` overlaps neither.
 #[inline(always)]
 unsafe fn apply(
     dst: *mut i16,
+    copy: Option<*mut i16>,
     src: *const i16,
     weights: &[i16],
     added: &[FeatureIndex],
@@ -165,11 +174,11 @@ unsafe fn apply(
     // covers the rest a vector at a time; each column is `HIDDEN_SIZE` long.
     unsafe {
         while off + TILE <= HIDDEN_SIZE {
-            tile::<TILE_VECS>(dst, src, w, added, removed_a, removed_b, off);
+            tile::<TILE_VECS>(dst, copy, src, w, added, removed_a, removed_b, off);
             off += TILE;
         }
         while off < HIDDEN_SIZE {
-            tile::<1>(dst, src, w, added, removed_a, removed_b, off);
+            tile::<1>(dst, copy, src, w, added, removed_a, removed_b, off);
             off += LANES;
         }
     }
@@ -195,7 +204,7 @@ unsafe fn apply_dispatch(
             ([a], [r0, r1]) => apply_fixed::<1, 2>(dst, src, weights, [*a], [*r0, *r1]),
             ([a0, a1], [r]) => apply_fixed::<2, 1>(dst, src, weights, [*a0, *a1], [*r]),
             ([a0, a1], [r0, r1]) => apply_fixed::<2, 2>(dst, src, weights, [*a0, *a1], [*r0, *r1]),
-            _ => apply(dst, src, weights, added, removed, &[]),
+            _ => apply(dst, None, src, weights, added, removed, &[]),
         }
     }
 }
@@ -207,7 +216,7 @@ pub fn add_features(out: &mut [i16], weights: &[i16], indices: &[FeatureIndex]) 
     check(weights, [indices, &[], &[]]);
     let p = out.as_mut_ptr();
     // SAFETY: `out` is `HIDDEN_SIZE` long, in place (`dst == src`); indices checked.
-    unsafe { apply(p, p, weights, indices, &[], &[]) }
+    unsafe { apply(p, None, p, weights, indices, &[], &[]) }
 }
 
 /// Subtract each feature's FT weight column from `out`.
@@ -217,7 +226,7 @@ pub fn sub_features(out: &mut [i16], weights: &[i16], indices: &[FeatureIndex]) 
     check(weights, [indices, &[], &[]]);
     let p = out.as_mut_ptr();
     // SAFETY: see `add_features`.
-    unsafe { apply(p, p, weights, &[], indices, &[]) }
+    unsafe { apply(p, None, p, weights, &[], indices, &[]) }
 }
 
 /// Fused add / sub update, in place.
@@ -251,7 +260,7 @@ pub fn add_sub_sub_features(
     unsafe {
         match (added, removed_a, removed_b) {
             ([a], [r0], [r1]) => apply_fixed::<1, 2>(p, p, weights, [*a], [*r0, *r1]),
-            _ => apply(p, p, weights, added, removed_a, removed_b),
+            _ => apply(p, None, p, weights, added, removed_a, removed_b),
         }
     }
 }
@@ -271,4 +280,83 @@ pub fn derive_features(
     // SAFETY: both slices are `HIDDEN_SIZE` long and, being a `&mut` and a `&`,
     // do not overlap; indices checked.
     unsafe { apply_dispatch(dst.as_mut_ptr(), src.as_ptr(), weights, added, removed) }
+}
+
+/// Finny diff update: apply `added`/`removed` to `entry_acc` in place and copy the result to
+/// `dst`, in one pass.
+#[inline]
+pub fn apply_diff_and_copy(
+    entry_acc: &mut [i16],
+    dst: &mut [i16],
+    weights: &[i16],
+    added: &[FeatureIndex],
+    removed: &[FeatureIndex],
+) {
+    assert_eq!(entry_acc.len(), HIDDEN_SIZE);
+    assert_eq!(dst.len(), HIDDEN_SIZE);
+    check(weights, [added, removed, &[]]);
+    let p = entry_acc.as_mut_ptr();
+    // SAFETY: as `add_features`; `dst`, a second `&mut`, overlaps neither.
+    unsafe { apply(p, Some(dst.as_mut_ptr()), p, weights, added, removed, &[]) }
+}
+
+/// Finny cold refresh: `entry_acc = biases + Σ indices`, copied to `dst`, in one pass.
+#[inline]
+pub fn refresh_and_copy(
+    entry_acc: &mut [i16],
+    dst: &mut [i16],
+    biases: &[i16],
+    weights: &[i16],
+    indices: &[FeatureIndex],
+) {
+    assert_eq!(entry_acc.len(), HIDDEN_SIZE);
+    assert_eq!(dst.len(), HIDDEN_SIZE);
+    assert_eq!(biases.len(), HIDDEN_SIZE);
+    check(weights, [indices, &[], &[]]);
+    let (p, copy) = (entry_acc.as_mut_ptr(), dst.as_mut_ptr());
+    // SAFETY: three distinct slices of `HIDDEN_SIZE` lanes; indices checked.
+    unsafe { apply(p, Some(copy), biases.as_ptr(), weights, indices, &[], &[]) }
+}
+
+/// Take the `removed` threat rows off `out` and put the `added` ones on, in place. A row is
+/// `HIDDEN_SIZE` signed bytes; one 16-byte load feeds two accumulator registers.
+#[cfg(feature = "sfnn_threat")]
+#[inline]
+pub fn apply_threat_rows(out: &mut [i16], weights: &[i8], removed: &[u32], added: &[u32]) {
+    const { assert!(HIDDEN_SIZE.is_multiple_of(TILE)) };
+    assert_eq!(out.len(), HIDDEN_SIZE);
+    let rows = weights.len() / HIDDEN_SIZE;
+    assert!(
+        removed.iter().chain(added).all(|&r| (r as usize) < rows),
+        "a threat row is out of range"
+    );
+    let (p, w) = (out.as_mut_ptr(), weights.as_ptr());
+    for off in (0..HIDDEN_SIZE).step_by(TILE) {
+        // SAFETY: `off + TILE <= HIDDEN_SIZE`, the length of `out` and of every row.
+        unsafe {
+            let mut acc = [i16x8_splat(0); TILE_VECS];
+            for (k, a) in acc.iter_mut().enumerate() {
+                *a = v128_load(p.add(off + k * LANES).cast::<v128>());
+            }
+            for &r in removed {
+                let row = w.add(r as usize * HIDDEN_SIZE + off);
+                for (k, a) in acc.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    let v = v128_load(row.add(k * 16).cast::<v128>());
+                    a[0] = i16x8_sub(a[0], i16x8_extend_low_i8x16(v));
+                    a[1] = i16x8_sub(a[1], i16x8_extend_high_i8x16(v));
+                }
+            }
+            for &r in added {
+                let row = w.add(r as usize * HIDDEN_SIZE + off);
+                for (k, a) in acc.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    let v = v128_load(row.add(k * 16).cast::<v128>());
+                    a[0] = i16x8_add(a[0], i16x8_extend_low_i8x16(v));
+                    a[1] = i16x8_add(a[1], i16x8_extend_high_i8x16(v));
+                }
+            }
+            for (k, a) in acc.into_iter().enumerate() {
+                v128_store(p.add(off + k * LANES).cast::<v128>(), a);
+            }
+        }
+    }
 }

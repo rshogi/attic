@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/attic", "crates/attic-eval", "crates/attic-gensfen", "crates/attic-numa", "crates/attic-protocol", "crates/attic-rescore", "crates/attic-search", "crates/attic-state", "crates/attic-storage", "crates/xtask"]
+# Shape-independent tests. xtask runs KP256 parity in an isolated feature graph.
+default-members = ["crates/attic-numa", "crates/attic-state", "crates/attic-storage", "crates/xtask"]
 
 [workspace.package]
 edition = "2024"
@@ -21,3 +23,9 @@ version = "10.0.1"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+# Keep the 128-position USI checks fast without the release profile's fat LTO.
+[profile.parity]
+inherits = "dev"
+opt-level = 2
+debug = false

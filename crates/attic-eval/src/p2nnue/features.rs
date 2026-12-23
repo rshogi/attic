@@ -76,21 +76,41 @@ pub(super) fn orient(sq: usize, persp: Color) -> usize {
     }
 }
 
+const MIRROR_FILE_LUT: [u8; 81] = {
+    let mut t = [0u8; 81];
+    let mut sq = 0;
+    while sq < 81 {
+        t[sq] = ((8 - sq / 9) * 9 + sq % 9) as u8;
+        sq += 1;
+    }
+    t
+};
+
+const KING_FRAME_LUT: [(u8, bool); 81] = {
+    let mut t = [(0u8, false); 81];
+    let mut sq = 0;
+    while sq < 81 {
+        let file = sq / 9;
+        let rank = sq % 9;
+        let mirror = file >= 5;
+        let file_m = if mirror { 8 - file } else { file };
+        t[sq] = ((file_m * 9 + rank) as u8, mirror);
+        sq += 1;
+    }
+    t
+};
+
 /// File `f` to `8 - f`, rank unchanged.
 #[inline(always)]
 pub(super) fn mirror_file(sq: usize) -> usize {
-    (8 - sq / 9) * 9 + sq % 9
+    MIRROR_FILE_LUT[sq] as usize
 }
 
 /// The king bucket and the mirror flag of `persp`'s frame.
 #[inline(always)]
 pub(super) fn king_frame(king: Square, persp: Color) -> (usize, bool) {
-    let sq = orient(king.index() as usize, persp);
-    let file = sq / 9;
-    let rank = sq % 9;
-    let mirror = file >= 5;
-    let file_m = if mirror { 8 - file } else { file };
-    (file_m * 9 + rank, mirror)
+    let (kb, mirror) = KING_FRAME_LUT[orient(king.index() as usize, persp)];
+    (kb as usize, mirror)
 }
 
 /// The `BonaPiece` of a board piece from `persp`'s point of view, unmirrored.

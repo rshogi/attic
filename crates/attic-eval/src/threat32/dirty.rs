@@ -17,11 +17,8 @@
 //!   squares that changed, and an attack through a square needs it empty while an
 //!   attack from or onto it needs it occupied), so nothing cancels.
 //!
-//! The attacks of a side are found in three disjoint groups: from a square of `D`;
-//! from outside `D` onto a square of `D` (each target's attackers, through the same
-//! reverse lookups as `attackers_to_both`); and from a slider outside `D` onto a piece
-//! outside `D` across a square of `D`. A square outside `D` holds the same piece in both
-//! positions, so its piece is read from `B`'s piece sets for either side.
+//! 変化升からの利き、不動の駒から変化升への短い利き、不動の駒からの
+//! 長い利きの3群を処理する。長い利きは端点の変更と遮蔽の変更を同時に扱う。
 //!
 //! The position is a whole, not a move: `A` may be any number of plies up. A sum is
 //! wrapping `i16` arithmetic, so the order of the rows does not matter.
@@ -30,9 +27,8 @@ use std::mem::MaybeUninit;
 
 use attic_state::Board;
 use attic_state::bitboard::{
-    between, bishop_attacks, bishop_step_effect, dragon_attacks, gold_attacks, horse_attacks,
-    king_attacks, knight_attacks, lance_attacks, lance_step_effect, pawn_attacks, rook_attacks,
-    rook_step_effect, silver_attacks,
+    bishop_attacks, bishop_step_effect, dragon_attacks, gold_attacks, horse_attacks, king_attacks,
+    knight_attacks, lance_attacks, pawn_attacks, rook_attacks, rook_step_effect, silver_attacks,
 };
 use attic_state::board::pat;
 use attic_state::{Bitboard, Color, Square};
@@ -164,9 +160,7 @@ impl Dirty {
             keep,
             side: SUB,
         };
-        emit.affected(board, a, changed)?;
-        emit.side = ADD;
-        emit.affected(board, b, changed)
+        emit.affected(board, a, b, changed)
     }
 
     fn primary_rows(
@@ -200,6 +194,9 @@ impl Dirty {
             row(add, king_bona(other, b_kings[other], p));
         }
         for c in 0..2 {
+            if a.hands[c] == b.hands[c] {
+                continue;
+            }
             for &(kind, f, e) in &HAND_INDEX {
                 let base = usize::from(if c == p { f } else { e });
                 let (was, is) = (a.hands[c].count(kind), b.hands[c].count(kind));
@@ -247,42 +244,84 @@ impl Emit<'_> {
         Ok(())
     }
 
-    /// Every attack of `x` with an end on `changed` or a slider's way across it.
-    fn affected(&mut self, board: &Board, x: &Snapshot, changed: Bitboard) -> Result<(), Fail> {
-        let (occupied, pieces) = (x.occupied, x.non_king);
-        for s in (changed & pieces).squares() {
-            let ac = x.codes[usize::from(s.index())];
-            for t in (attacks_by_code(ac, s, occupied) & pieces).squares() {
-                let t = usize::from(t.index());
-                self.attack(ac, x.codes[t], usize::from(s.index()), t)?;
-            }
-        }
-        for t in (changed & pieces).squares() {
-            let tc = x.codes[usize::from(t.index())];
-            for s in attackers_to(board, t, occupied).and_not(changed).squares() {
-                let s = usize::from(s.index());
-                self.attack(x.codes[s], tc, s, usize::from(t.index()))?;
-            }
-        }
-        let sliders = [pat::LANCE, pat::BISHOP, pat::ROOK, pat::HORSE, pat::DRAGON]
-            .into_iter()
-            .fold(Bitboard::EMPTY, |bb, k| {
-                bb | board.pieces_pattern(Color::Black, k) | board.pieces_pattern(Color::White, k)
-            });
-        for s in sliders.and_not(changed).squares() {
-            if (changed & (rook_step_effect(s) | bishop_step_effect(s))).is_empty() {
-                continue;
-            }
-            let ac = x.codes[usize::from(s.index())];
-            let reach = attacks_by_code(ac, s, occupied);
-            if (reach & changed).is_empty() {
-                continue;
-            }
-            for t in (reach & pieces).and_not(changed).squares() {
-                if !(between(s, t) & changed).is_empty() {
-                    let t_index = usize::from(t.index());
-                    self.attack(ac, x.codes[t_index], usize::from(s.index()), t_index)?;
+    // 旧新で同一の発着升でも駒が変われば両方の行を出す。
+    fn affected(
+        &mut self,
+        board: &Board,
+        a: &Snapshot,
+        b: &Snapshot,
+        changed: Bitboard,
+    ) -> Result<(), Fail> {
+        let fixed = b.non_king.and_not(changed);
+        let (mut diag, mut cross) = (Bitboard::EMPTY, Bitboard::EMPTY);
+        for sq in changed.squares() {
+            diag |= bishop_step_effect(sq);
+            cross |= rook_step_effect(sq);
+            let i = usize::from(sq.index());
+            let (old, new) = (a.codes[i], b.codes[i]);
+            // 変化升から出る利きはそのまま旧新で引き直す。玉は遮蔽にだけ使う。
+            if counted(old) {
+                self.side = SUB;
+                for t in (attacks_by_code(old, sq, a.occupied) & a.non_king).squares() {
+                    let j = usize::from(t.index());
+                    self.attack(old, a.codes[j], i, j)?;
                 }
+            }
+            if counted(new) {
+                self.side = ADD;
+                for t in (attacks_by_code(new, sq, b.occupied) & b.non_king).squares() {
+                    let j = usize::from(t.index());
+                    self.attack(new, b.codes[j], i, j)?;
+                }
+            }
+            if !counted(old) && !counted(new) {
+                continue;
+            }
+            // 変化升に届く短い利きは不動の駒だけを一度列挙する。
+            for s in (short_attackers(board, sq) & fixed).squares() {
+                let j = usize::from(s.index());
+                let pc = b.codes[j];
+                if counted(old) {
+                    self.side = SUB;
+                    self.attack(pc, old, j, i)?;
+                }
+                if counted(new) {
+                    self.side = ADD;
+                    self.attack(pc, new, j, i)?;
+                }
+            }
+        }
+        let both =
+            |k| board.pieces_pattern(Color::Black, k) | board.pieces_pattern(Color::White, k);
+        let sliders = (diag & (both(pat::BISHOP) | both(pat::HORSE)))
+            | (cross & (both(pat::ROOK) | both(pat::DRAGON) | both(pat::LANCE)));
+        for s in (sliders & fixed).squares() {
+            let i = usize::from(s.index());
+            let pc = b.codes[i];
+            // 馬・龍の短い利きは上で処理済み。長い利きは旧新の到達点を比較。
+            let view = |x: &Snapshot| {
+                let ray = match pc & 15 {
+                    2 => lance_attacks(
+                        if pc < 16 { Color::Black } else { Color::White },
+                        s,
+                        x.occupied,
+                    ),
+                    5 | 13 => bishop_attacks(s, x.occupied),
+                    _ => rook_attacks(s, x.occupied),
+                };
+                ray & x.non_king
+            };
+            let old = view(a);
+            let new = view(b);
+            self.side = SUB;
+            for t in old.and_not(new.and_not(changed)).squares() {
+                let j = usize::from(t.index());
+                self.attack(pc, a.codes[j], i, j)?;
+            }
+            self.side = ADD;
+            for t in new.and_not(old.and_not(changed)).squares() {
+                let j = usize::from(t.index());
+                self.attack(pc, b.codes[j], i, j)?;
             }
         }
         Ok(())
@@ -312,28 +351,21 @@ pub(super) fn attacks_by_code(code: u8, sq: Square, occ: Bitboard) -> Bitboard {
     }
 }
 
-/// The non-king pieces of `board` that attack `sq` with `occ` on the board (the
-/// reverse lookups of `attackers_to_both`, kings left out). Callers mask off squares
-/// whose piece is not `board`'s.
 #[inline]
-fn attackers_to(board: &Board, sq: Square, occ: Bitboard) -> Bitboard {
-    let bishop = bishop_attacks(sq, occ);
-    let rook = rook_attacks(sq, occ);
-    let ring = king_attacks(Color::Black, sq);
+fn short_attackers(board: &Board, sq: Square) -> Bitboard {
     let mut out = Bitboard::EMPTY;
-    for color in [Color::Black, Color::White] {
-        let opp = color.flip();
-        let of = |k| board.pieces_pattern(color, k);
+    let ring = king_attacks(Color::Black, sq);
+    for c in [Color::Black, Color::White] {
+        let opp = c.flip();
+        let of = |k| board.pieces_pattern(c, k);
         out = out
             | (pawn_attacks(opp, sq) & of(pat::PAWN))
-            | (rook & lance_step_effect(opp, sq) & of(pat::LANCE))
             | (knight_attacks(opp, sq) & of(pat::KNIGHT))
             | (silver_attacks(opp, sq) & of(pat::SILVER))
             | (gold_attacks(opp, sq) & of(pat::GOLD))
-            | (bishop & of(pat::BISHOP))
-            | ((bishop | ring) & of(pat::HORSE))
-            | (rook & of(pat::ROOK))
-            | ((rook | ring) & of(pat::DRAGON));
+            | (ring
+                & ((rook_step_effect(sq) & of(pat::HORSE))
+                    | (bishop_step_effect(sq) & of(pat::DRAGON))));
     }
     out
 }

@@ -34,12 +34,19 @@ pub(super) fn pair_row(a: FeatureIndex, b: FeatureIndex) -> usize {
 /// The most tokens a position holds, which is the most `others` a touch has to read
 /// rows against (a token is never its own other, so one fewer would do; the rest is
 /// slack for the padding to whole registers).
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 const MAX_OTHERS: usize = crate::tokens::MAX_ACTIVE_FEATURES;
 
 /// What [`row_offsets`] hands back: room for [`MAX_OTHERS`] offsets, in whole
 /// registers of eight.
-#[cfg(any(test, all(target_arch = "x86_64", target_feature = "avx2")))]
+#[cfg(any(
+    test,
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 pub(super) const OFFSETS: usize = crate::tokens::MAX_ACTIVE_FEATURES.next_multiple_of(8);
 
 /// `pair_row(token, other) · stride` for each of `others`, in order: where in the
@@ -56,7 +63,10 @@ pub(super) const OFFSETS: usize = crate::tokens::MAX_ACTIVE_FEATURES.next_multip
 /// # Panics
 /// Panics if `others` is longer than [`OFFSETS`], or if the table is so large that
 /// an offset does not fit in a `u32`.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline]
 pub(super) fn row_offsets(
     token: FeatureIndex,
@@ -71,9 +81,23 @@ pub(super) fn row_offsets(
         PAIR_ROWS * stride <= u32::MAX as usize,
         "an offset fits a u32"
     );
-    // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
-    unsafe { row_offsets_avx2(token, others, stride as u32) }
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
+        unsafe { row_offsets_avx2(token, others, stride as u32) }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { row_offsets_wasm(token, others, stride as u32) }
+    }
 }
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[path = "pair_wasm.rs"]
+mod pair_wasm;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use pair_wasm::{row_offsets_wasm, row_totals_wasm};
 
 /// [`row_offsets`] one row at a time, through [`pair_row`]: the reference the AVX2
 /// path is held to.
@@ -290,10 +314,18 @@ fn half_totals(table: &PairTable, token: FeatureIndex, others: &[FeatureIndex]) 
         // it runs on.
         unsafe { row_totals_avx2(table, token, others) }
     }
-    #[cfg(not(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        target_feature = "f16c"
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { row_totals_wasm(table, token, others) }
+    }
+    #[cfg(not(any(
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     {
         row_totals_scalar(table, token, others)
@@ -304,10 +336,13 @@ fn half_totals(table: &PairTable, token: FeatureIndex, others: &[FeatureIndex]) 
 /// the reference the AVX2 path is held to.
 #[cfg(any(
     test,
-    not(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        target_feature = "f16c"
+    not(any(
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
     ))
 ))]
 pub(super) fn row_totals_scalar(
@@ -341,65 +376,18 @@ pub(super) fn row_totals_scalar(
     std::array::from_fn(|channel| even[channel] + odd[channel])
 }
 
-/// [`row_totals_scalar`] with eight channels of a total in one register, each
-/// group of eight halves widened by `vcvtph2ps`, which is exact as the scalar
-/// widening is.
-///
-/// A pair16 row is thirty-two halves, sixty-four bytes, and the table is
-/// [`Aligned64`](crate::Aligned64), so a row is one cache line. The loads are
-/// unaligned all the same, so a table of another width is still read correctly.
-///
-/// # Safety
-/// The running CPU must support AVX2 and F16C. The `cfg` that compiles this in
-/// names both, and the build is for the host CPU, so it does.
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "avx2",
+    target_feature = "fma",
     target_feature = "f16c"
 ))]
-#[target_feature(enable = "avx2,f16c")]
-pub(super) unsafe fn row_totals_avx2(
-    table: &PairTable,
-    token: FeatureIndex,
-    others: &[FeatureIndex],
-) -> [f32; ROW] {
-    use std::arch::x86_64::*;
-
-    const GROUPS: usize = ROW / LANES;
-    let halves = table.halves();
-    // Every row read is `pair_row(token, other)`, which is below `PAIR_ROWS`, and
-    // the table is that many rows long.
-    assert_eq!(halves.len(), PAIR_ROWS * ROW);
-    let base = halves.as_ptr();
-    let offsets = row_offsets(token, others, ROW);
-    let row = |at: usize| -> *const u16 {
-        // SAFETY: the row starts `pair_row · ROW` in, and the whole row is in the
-        // table (asserted above).
-        unsafe { base.add(offsets[at] as usize) }
-    };
-    let mut even = [_mm256_setzero_ps(); GROUPS];
-    let mut odd = [_mm256_setzero_ps(); GROUPS];
-    // Group by group of eight halves: `group · 8 + 8 <= ROW`, inside the row.
-    let add_row = |totals: &mut [__m256; GROUPS], row: *const u16| {
-        for (group, total) in totals.iter_mut().enumerate() {
-            // SAFETY: see above; the row is in the table, and the load is unaligned.
-            let eight = unsafe { _mm_loadu_si128(row.add(group * LANES).cast()) };
-            *total = _mm256_add_ps(*total, _mm256_cvtph_ps(eight));
-        }
-    };
-    let mut at = 0;
-    while at + 2 <= others.len() {
-        add_row(&mut even, row(at));
-        add_row(&mut odd, row(at + 1));
-        at += 2;
-    }
-    if at < others.len() {
-        add_row(&mut even, row(at));
-    }
-    let mut out = [0.0f32; ROW];
-    for ((chunk, e), o) in out.as_chunks_mut::<LANES>().0.iter_mut().zip(even).zip(odd) {
-        // SAFETY: `chunk` is eight `f32`s long; the store is unaligned.
-        unsafe { _mm256_storeu_ps(chunk.as_mut_ptr(), _mm256_add_ps(e, o)) };
-    }
-    out
-}
+#[path = "pair_avx2.rs"]
+mod pair_avx2;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    target_feature = "fma",
+    target_feature = "f16c"
+))]
+pub(super) use pair_avx2::row_totals_avx2;

@@ -21,9 +21,7 @@
 //! slider whose ray the mover crossed, and every drop square the mover freed
 //! or filled — so there is no small delta to carry. [`Accumulator`] therefore
 //! holds nothing, `derive_into_cached` copies nothing, and [`evaluate_with`]
-//! recomputes the whole vector. That is a real cost and it is paid knowingly:
-//! the first thing to establish is that the numbers match the C++ engines,
-//! and the price of that is measurable with `bench` afterwards.
+//! recomputes the whole vector.
 //!
 //! ## Not divided by `FV_SCALE`
 //!
@@ -31,26 +29,11 @@
 //! into YaneuraOu's internal units. These weights were fitted **in** internal
 //! units (`PawnValue = 90`), so the sum is already the value the search wants
 //! and [`crate::fv_scale`] is deliberately not consulted here.
-//!
-//! ## What is not carried over
-//!
-//! `evaluate_material.cpp` also writes its learned values into `PieceValue` /
-//! `CapturePieceValue` / `ProDiffPieceValue`, so that SEE and the futility
-//! margins prune on the same ruler the evaluation uses. Attic's equivalents
-//! are `attic-state`'s `see.rs` table and `qsearch.rs`'s `PAWN_VALUE`, both
-//! `const`, and both already on the same 90-per-pawn scale. They keep
-//! YaneuraOu's default piece values rather than the fitted ones; that is a
-//! difference from the C++ side and it is left alone here on purpose, so that
-//! the first comparison changes one thing.
 
 use std::path::Path;
-use std::sync::LazyLock;
 
-use attic_state::bitboard::{
-    bishop_attacks, dragon_attacks, gold_attacks, horse_attacks, king_attacks, knight_attacks,
-    lance_attacks, pawn_attacks, rook_attacks, silver_attacks,
-};
-use attic_state::{Bitboard, Color, Move, Piece, PieceKind, Position, Square};
+use attic_state::board::pat;
+use attic_state::{Bitboard, Color, Move, PieceKind, Position};
 
 use crate::types::NnueError;
 
@@ -96,11 +79,6 @@ const MOBILITY_CLAMP: f64 = 3000.0;
 // ---------------------------------------------------------------------------
 
 /// The fourteen piece types as one index, in the order the fit used.
-///
-/// `attic-state` spells a piece as `(kind, promoted)` where YaneuraOu spells
-/// it as one of fourteen values, and the index tables below are keyed by the
-/// latter. Written as a match rather than as arithmetic so that a reader can
-/// check it against `humanlike_eval.cpp` line by line.
 fn pt_index(kind: PieceKind, promoted: bool) -> usize {
     match (kind, promoted) {
         (PieceKind::King, _) => 0,
@@ -122,29 +100,6 @@ fn pt_index(kind: PieceKind, promoted: bool) -> usize {
 
 const NUM_PIECE_TYPES: usize = 14;
 
-/// Attacks of `piece` standing on `sq` under occupancy `occ`, own pieces not
-/// excluded — `effects_from` does not exclude them either, so a piece
-/// defending its own is counted.
-fn attacks_from(piece: Piece, sq: Square, occ: Bitboard) -> Bitboard {
-    match (piece.kind, piece.promoted) {
-        (PieceKind::Pawn, false) => pawn_attacks(piece.color, sq),
-        (PieceKind::Lance, false) => lance_attacks(piece.color, sq, occ),
-        (PieceKind::Knight, false) => knight_attacks(piece.color, sq),
-        (PieceKind::Silver, false) => silver_attacks(piece.color, sq),
-        (PieceKind::Gold, _) => gold_attacks(piece.color, sq),
-        // The four gold-shaped promotions move as gold, which is also why they
-        // share gold's feature slots below.
-        (PieceKind::Pawn | PieceKind::Lance | PieceKind::Knight | PieceKind::Silver, true) => {
-            gold_attacks(piece.color, sq)
-        }
-        (PieceKind::Bishop, false) => bishop_attacks(sq, occ),
-        (PieceKind::Rook, false) => rook_attacks(sq, occ),
-        (PieceKind::Bishop, true) => horse_attacks(sq, occ),
-        (PieceKind::Rook, true) => dragon_attacks(sq, occ),
-        (PieceKind::King, _) => king_attacks(piece.color, sq),
-    }
-}
-
 /// The seven hand kinds, in Material's and Mobility's shared 歩香桂銀金角飛
 /// order.
 const HAND_KINDS: [PieceKind; 7] = [
@@ -157,90 +112,160 @@ const HAND_KINDS: [PieceKind; 7] = [
     PieceKind::Rook,
 ];
 
-/// The occupancy bitboard, rebuilt from the mailbox.
-///
-/// `Board::occupied` is crate-private to `attic-state`, and the scan is
-/// eighty-one reads once per evaluation — next to the drop scan below it does
-/// not show up.
-fn occupancy(pos: &Position) -> Bitboard {
-    let mut occ = Bitboard::empty();
-    for index in 0..Square::COUNT as u8 {
-        let sq = Square::from_index(index).expect("index < Square::COUNT is valid");
-        if pos.board().get(sq).is_some() {
-            occ.set(sq);
-        }
-    }
-    occ
-}
-
 // ---------------------------------------------------------------------------
 // Material
 // ---------------------------------------------------------------------------
 
-/// Material's board slots. The king has none, and と金・成香・成桂・成銀 share
-/// one (`mat_board_index` in `evaluate_material.cpp:37-52`).
-fn material_board_slot(kind: PieceKind, promoted: bool) -> Option<usize> {
-    Some(match (kind, promoted) {
-        (PieceKind::Pawn, false) => 0,
-        (PieceKind::Lance, false) => 1,
-        (PieceKind::Knight, false) => 2,
-        (PieceKind::Silver, false) => 3,
-        (PieceKind::Gold, _) => 4,
-        (PieceKind::Bishop, false) => 5,
-        (PieceKind::Rook, false) => 6,
-        (PieceKind::Pawn | PieceKind::Lance | PieceKind::Knight | PieceKind::Silver, true) => 7,
-        (PieceKind::Bishop, true) => 8,
-        (PieceKind::Rook, true) => 9,
-        (PieceKind::King, _) => return None,
-    })
+/// Integer material counts, exact and identical to [`extract_material`].
+#[inline]
+fn extract_material_i32(pos: &Position) -> [i32; NUM_MATERIAL] {
+    let board = pos.board();
+    let mut mat = [0i32; NUM_MATERIAL];
+
+    let diff = |p: usize| -> i32 {
+        board.pieces_pattern(Color::Black, p).popcount() as i32
+            - board.pieces_pattern(Color::White, p).popcount() as i32
+    };
+
+    mat[0] = diff(pat::PAWN);
+    mat[1] = diff(pat::LANCE);
+    mat[2] = diff(pat::KNIGHT);
+    mat[3] = diff(pat::SILVER);
+    mat[5] = diff(pat::BISHOP);
+    mat[6] = diff(pat::ROOK);
+    mat[8] = diff(pat::HORSE);
+    mat[9] = diff(pat::DRAGON);
+
+    // `pat::GOLD` merges unpromoted Gold (slot 4) with the four gold-shaped
+    // promotions (slot 7), so walk only `pat::GOLD` to separate them.
+    let mut b_gold = 0i32;
+    let mut b_pro = 0i32;
+    for sq in board.pieces_pattern(Color::Black, pat::GOLD).squares() {
+        let piece = board.get(sq).expect("occupied square holds a piece");
+        if piece.kind == PieceKind::Gold {
+            b_gold += 1;
+        } else {
+            b_pro += 1;
+        }
+    }
+    let mut w_gold = 0i32;
+    let mut w_pro = 0i32;
+    for sq in board.pieces_pattern(Color::White, pat::GOLD).squares() {
+        let piece = board.get(sq).expect("occupied square holds a piece");
+        if piece.kind == PieceKind::Gold {
+            w_gold += 1;
+        } else {
+            w_pro += 1;
+        }
+    }
+    mat[4] = b_gold - w_gold;
+    mat[7] = b_pro - w_pro;
+
+    let bh = pos.hand(Color::Black);
+    let wh = pos.hand(Color::White);
+    for (slot, &kind) in HAND_KINDS.iter().enumerate() {
+        mat[10 + slot] = i32::from(bh.count(kind)) - i32::from(wh.count(kind));
+    }
+    mat
 }
 
 /// Material's 17 counts, from Black's point of view whichever side is to move.
 pub fn extract_material(pos: &Position) -> [f32; NUM_MATERIAL] {
-    let mut mat = [0.0f32; NUM_MATERIAL];
-
-    for index in 0..Square::COUNT as u8 {
-        let sq = Square::from_index(index).expect("index < Square::COUNT is valid");
-        let Some(piece) = pos.board().get(sq) else {
-            continue;
-        };
-        if let Some(at) = material_board_slot(piece.kind, piece.promoted) {
-            mat[at] += sign_of(piece.color);
-        }
-    }
-
-    for color in [Color::Black, Color::White] {
-        let sign = sign_of(color);
-        let hand = pos.hand(color);
-        for (slot, &kind) in HAND_KINDS.iter().enumerate() {
-            mat[10 + slot] += sign * f32::from(hand.count(kind));
-        }
-    }
-
-    mat
-}
-
-#[inline]
-fn sign_of(color: Color) -> f32 {
-    match color {
-        Color::Black => 1.0,
-        Color::White => -1.0,
-    }
+    extract_material_i32(pos).map(|v| v as f32)
 }
 
 // ---------------------------------------------------------------------------
 // Mobility
 // ---------------------------------------------------------------------------
 
-/// `df` is taken absolute and `dr` is signed, both within a board's reach.
 const OFFSET_RANGE: usize = 17;
 const OFFSET_BIAS: i32 = 8;
 
-/// `(piece, |df|, dr)` to feature index, or -1. One table for a piece standing
-/// on the board and one for a piece dropped onto an empty square.
+/// Magic multipliers to pack strided bits in `p0` (files 0..=6) into bits 56..63.
+/// - Rank (stride 9): bits at 0, 9, 18, 27, 36, 45, 54 -> shifts 56 - 8*k
+const MAGIC_RANK_P0: u64 = 0x0101_0101_0101_0100;
+const RANK0_P0_MASK: u64 = 0x0040_2010_0804_0201;
+/// - Backslash diagonal (stride 10): bits at 0, 10, 20, 30, 40, 50, 60 -> shifts 56 - 9*k
+const MAGIC_BS_P0: u64 = (1u64 << 56)
+    | (1u64 << 47)
+    | (1u64 << 38)
+    | (1u64 << 29)
+    | (1u64 << 20)
+    | (1u64 << 11)
+    | (1u64 << 2);
+/// - Slash diagonal (stride 8): bits at 0, 8, 16, 24, 32, 40, 48 -> shifts 56 - 7*k
+const MAGIC_FS_P0: u64 = (1u64 << 56)
+    | (1u64 << 49)
+    | (1u64 << 42)
+    | (1u64 << 35)
+    | (1u64 << 28)
+    | (1u64 << 21)
+    | (1u64 << 14);
+
+/// Descriptor for extracting a diagonal's occupancy bits into a contiguous
+/// `len`-bit mask (bit `k` corresponds to the `k`-th square in increasing file order).
+#[derive(Clone, Copy)]
+struct DiagSpec {
+    p0_shift: u8,
+    p0_mask: u64,
+    n_p0: u8,
+    /// Bit index in `p1` for file 7 (or `0xff` if this diagonal does not touch file 7).
+    p1_b0: u8,
+    /// Bit index in `p1` for file 8 (or `0xff` if this diagonal does not touch file 8).
+    p1_b1: u8,
+    /// Base offset into `line_lo` / `line_hi` for this diagonal's length `L in 2..=9`.
+    lut_base: u16,
+    /// True for `\` diagonals (rank increases with file), false for `/` diagonals.
+    is_backslash: bool,
+}
+
+/// Total entries across lengths L = 2..=9: sum_{L=2}^9 2^L = 1020.
+const LINE_LUT_LEN: usize = 1020;
+
+/// Precomputed mobility lookup tables for fast integer extraction.
 struct IndexTables {
-    board: Vec<i16>,
-    hand: Vec<i16>,
+    // Bitboard edge masks for branchless board step-piece counting.
+    not_r0: Bitboard,
+    not_r8: Bitboard,
+    not_f0: Bitboard,
+    not_f8: Bitboard,
+    not_r0_f0: Bitboard,
+    not_r0_f8: Bitboard,
+    not_r8_f0: Bitboard,
+    not_r8_f8: Bitboard,
+    not_r01_f0: Bitboard,
+    not_r01_f8: Bitboard,
+    not_r78_f0: Bitboard,
+    not_r78_f8: Bitboard,
+
+    // Board feature indices (exact layout verified by assertions in `index_tables`).
+    board_lance_base: usize,
+    board_bishop_at: Box<[u8; 81 * 81]>,
+    board_rook_at: Box<[u8; 81 * 81]>,
+
+    // Hand step-piece legal masks and per-direction valid_from masks.
+    hand_step_legal: [[Bitboard; 4]; 2],
+    hand_step_dirs: [[[(u8, Bitboard); 6]; 4]; 2],
+    hand_step_len: [[usize; 4]; 2],
+
+    // Hand lance 9-bit file LUTs: `[mask_9bit][d - 1]` for Black and White.
+    hand_lance_base: usize,
+    hand_lance_b: Box<[[u8; 8]; 512]>,
+    hand_lance_w: Box<[[u8; 8]; 512]>,
+
+    // Generic 1D line LUTs for lengths L = 2..=9 (offset `line_len_offset[L]`):
+    // `line_lo[off + mask][d - 1]` = count of empty `k` reaching `k - d`
+    // `line_hi[off + mask][d - 1]` = count of empty `k` reaching `k + d`
+    // `line9_both[mask][d - 1]`    = `line_lo[off9 + mask][d - 1] + line_hi[off9 + mask][d - 1]`
+    line_lo: Box<[[u8; 8]; LINE_LUT_LEN]>,
+    line_hi: Box<[[u8; 8]; LINE_LUT_LEN]>,
+    line9_both: Box<[[u8; 8]; 512]>,
+    diags: [DiagSpec; 30],
+
+    // Base indices for hand bishop (`d = 1..=8`: `(d,-d)` at `base + 2*(d-1)`, `(d,d)` at `+1`)
+    // and hand rook (`d = 1..=8`: `(0,-d)`, `(0,d)`, `(d,0)` at `base + 3*(d-1) + {0,1,2}`).
+    hand_bishop_base: usize,
+    hand_rook_base: usize,
 }
 
 fn slot(pt: usize, df: i32, dr: i32) -> usize {
@@ -248,146 +273,7 @@ fn slot(pt: usize, df: i32, dr: i32) -> usize {
         + (dr + OFFSET_BIAS) as usize
 }
 
-/// Builds the tables in shielune's registration order
-/// (`humanlike_eval.cpp:82-194`).
-///
-/// The order **is** the layout: a fit against a different order produces
-/// weights that are wrong in a way no number in the output would show. So it
-/// is written out in the same sequence as the C++ rather than derived from the
-/// attack patterns, which would renumber silently if the two ever disagreed
-/// about one of them.
-fn index_tables() -> IndexTables {
-    let mut board = vec![-1i16; NUM_PIECE_TYPES * OFFSET_RANGE * OFFSET_RANGE];
-    let mut hand = vec![-1i16; NUM_PIECE_TYPES * OFFSET_RANGE * OFFSET_RANGE];
-    let mut idx: i16 = 0;
-
-    {
-        let mut add = |pt: usize, df: i32, dr: i32| {
-            let at = slot(pt, df, dr);
-            if board[at] < 0 {
-                board[at] = idx;
-                idx += 1;
-            }
-        };
-        let pawn = pt_index(PieceKind::Pawn, false);
-        let lance = pt_index(PieceKind::Lance, false);
-        let knight = pt_index(PieceKind::Knight, false);
-        let silver = pt_index(PieceKind::Silver, false);
-        let gold = pt_index(PieceKind::Gold, false);
-        let king = pt_index(PieceKind::King, false);
-        let bishop = pt_index(PieceKind::Bishop, false);
-        let rook = pt_index(PieceKind::Rook, false);
-        let horse = pt_index(PieceKind::Bishop, true);
-        let dragon = pt_index(PieceKind::Rook, true);
-
-        add(pawn, 0, -1);
-        for d in 1..=8 {
-            add(lance, 0, -d);
-        }
-        add(knight, 1, -2);
-        add(silver, 0, -1);
-        add(silver, 1, -1);
-        add(silver, 1, 1);
-        for (df, dr) in [(0, -1), (1, -1), (1, 0), (0, 1)] {
-            add(gold, df, dr);
-        }
-        add(king, 0, -1);
-        add(king, 1, -1);
-        add(king, 1, 0);
-        add(king, 1, 1);
-        add(king, 0, 1);
-        for d in 1..=8 {
-            add(bishop, d, -d);
-            add(bishop, d, d);
-        }
-        for d in 1..=8 {
-            add(rook, 0, -d);
-            add(rook, 0, d);
-            add(rook, d, 0);
-        }
-        for d in 1..=8 {
-            add(horse, d, -d);
-            add(horse, d, d);
-        }
-        add(horse, 0, -1);
-        add(horse, 0, 1);
-        add(horse, 1, 0);
-        for d in 1..=8 {
-            add(dragon, 0, -d);
-            add(dragon, 0, d);
-            add(dragon, d, 0);
-        }
-        add(dragon, 1, -1);
-        add(dragon, 1, 1);
-    }
-    assert_eq!(idx as usize, NUM_BOARD_FEATURES, "board feature count");
-
-    // と金・成香・成桂・成銀 have no slots of their own; they share gold's four
-    // (`alias_to` in `humanlike_eval.cpp:102-105`). Gold's row holds exactly
-    // those four entries, so copying the row is the aliasing.
-    let gold = pt_index(PieceKind::Gold, false);
-    for kind in [
-        PieceKind::Pawn,
-        PieceKind::Lance,
-        PieceKind::Knight,
-        PieceKind::Silver,
-    ] {
-        let to = pt_index(kind, true);
-        for k in 0..OFFSET_RANGE * OFFSET_RANGE {
-            board[to * OFFSET_RANGE * OFFSET_RANGE + k] =
-                board[gold * OFFSET_RANGE * OFFSET_RANGE + k];
-        }
-    }
-
-    {
-        let mut add = |pt: usize, df: i32, dr: i32| {
-            let at = slot(pt, df, dr);
-            if hand[at] < 0 {
-                hand[at] = idx;
-                idx += 1;
-            }
-        };
-        let pawn = pt_index(PieceKind::Pawn, false);
-        let lance = pt_index(PieceKind::Lance, false);
-        let knight = pt_index(PieceKind::Knight, false);
-        let silver = pt_index(PieceKind::Silver, false);
-        let gold = pt_index(PieceKind::Gold, false);
-        let bishop = pt_index(PieceKind::Bishop, false);
-        let rook = pt_index(PieceKind::Rook, false);
-
-        add(pawn, 0, -1);
-        for d in 1..=8 {
-            add(lance, 0, -d);
-        }
-        add(knight, 1, -2);
-        add(silver, 0, -1);
-        add(silver, 1, -1);
-        add(silver, 1, 1);
-        for (df, dr) in [(0, -1), (1, -1), (1, 0), (0, 1)] {
-            add(gold, df, dr);
-        }
-        for d in 1..=8 {
-            add(bishop, d, -d);
-            add(bishop, d, d);
-        }
-        for d in 1..=8 {
-            add(rook, 0, -d);
-            add(rook, 0, d);
-            add(rook, d, 0);
-        }
-    }
-    assert_eq!(idx as usize, NUM_MOBILITY, "total feature count");
-
-    IndexTables { board, hand }
-}
-
-static TABLES: LazyLock<IndexTables> = LazyLock::new(index_tables);
-
 /// A pawn or lance may not sit on the last rank, a knight not on the last two.
-///
-/// Nothing else about the drop is checked, matching
-/// `humanlike_eval.cpp:229-236`: no drop-pawn-mate test, and no legality of
-/// the resulting position.
 #[inline]
 fn drop_legal_rank(color: Color, kind: PieceKind, rank: i32) -> bool {
     let rel = match color {
@@ -401,99 +287,31 @@ fn drop_legal_rank(color: Color, kind: PieceKind, rank: i32) -> bool {
     }
 }
 
-/// Mobility's 164 counts, from Black's point of view whichever side is to
-/// move.
-///
-/// Black's pieces count positive either way; the caller negates the result
-/// instead, which is what `evaluate_mobility.cpp:48-58` does at the other end.
-pub fn extract_mobility(pos: &Position) -> [f32; NUM_MOBILITY] {
-    let mut mob = [0.0f32; NUM_MOBILITY];
-    let tables = &*TABLES;
-    let occ = occupancy(pos);
-
-    // Files each side already has a pawn on, so a pawn drop can skip them.
-    let mut pawn_files = [[false; 9]; Color::COUNT];
-
-    for sq in occ.squares() {
-        let piece = pos.board().get(sq).expect("occupancy came from the board");
-        let sign = sign_of(piece.color);
-
-        if piece.kind == PieceKind::Pawn && !piece.promoted {
-            pawn_files[piece.color.index()][sq.file() as usize] = true;
-        }
-
-        let row = pt_index(piece.kind, piece.promoted) * OFFSET_RANGE * OFFSET_RANGE;
-        let (sf, sr) = (i32::from(sq.file()), i32::from(sq.rank()));
-        for target in attacks_from(piece, sq, occ).squares() {
-            let df = i32::from(target.file()) - sf;
-            let mut dr = i32::from(target.rank()) - sr;
-            if piece.color == Color::White {
-                dr = -dr;
-            }
-            let at = tables.board[row
-                + (df.abs() + OFFSET_BIAS) as usize * OFFSET_RANGE
-                + (dr + OFFSET_BIAS) as usize];
-            if at >= 0 {
-                mob[at as usize] += sign;
-            }
-        }
-    }
-
-    for color in [Color::Black, Color::White] {
-        let sign = sign_of(color);
-        let pawn_files = &pawn_files[color.index()];
-        let hand = pos.hand(color);
-
-        for &kind in &HAND_KINDS {
-            let count = hand.count(kind);
-            if count == 0 {
-                continue;
-            }
-            let piece = Piece::new(kind, color);
-            let row = pt_index(kind, false) * OFFSET_RANGE * OFFSET_RANGE;
-
-            for index in 0..Square::COUNT as u8 {
-                let sq = Square::from_index(index).expect("index < Square::COUNT is valid");
-                if occ.test(sq) {
-                    continue;
-                }
-                let (sf, sr) = (i32::from(sq.file()), i32::from(sq.rank()));
-                if !drop_legal_rank(color, kind, sr) {
-                    continue;
-                }
-                if kind == PieceKind::Pawn && pawn_files[sq.file() as usize] {
-                    continue;
-                }
-                for target in attacks_from(piece, sq, occ).squares() {
-                    let df = i32::from(target.file()) - sf;
-                    let mut dr = i32::from(target.rank()) - sr;
-                    if color == Color::White {
-                        dr = -dr;
-                    }
-                    let at = tables.hand[row
-                        + (df.abs() + OFFSET_BIAS) as usize * OFFSET_RANGE
-                        + (dr + OFFSET_BIAS) as usize];
-                    if at >= 0 {
-                        mob[at as usize] += sign * f32::from(count);
-                    }
-                }
-            }
-        }
-    }
-
-    mob
+/// Offset into `line_lo`/`line_hi` for a 1D line of length `len in 2..=9`.
+const fn line_len_offset(len: usize) -> usize {
+    (1usize << len) - 4
 }
 
-// ---------------------------------------------------------------------------
-// The search-facing surface
-// ---------------------------------------------------------------------------
+#[path = "hce_index_tables.rs"]
+mod hce_index_tables;
+#[path = "hce_line_luts.rs"]
+mod hce_line_luts;
+#[path = "hce_mobility.rs"]
+mod hce_mobility;
+pub use hce_mobility::extract_mobility;
+#[cfg(all(test, feature = "hce_mobility_107_57"))]
+use hce_mobility::extract_mobility_i32;
+#[cfg(feature = "hce_mobility_107_57")]
+#[path = "hce_fast_eval.rs"]
+mod hce_fast_eval;
+#[cfg(feature = "hce_mobility_107_57")]
+#[path = "hce_fast_tables.rs"]
+mod hce_fast_tables;
+#[cfg(feature = "hce_mobility_107_57")]
+use hce_fast_eval::evaluate_mobility_fast;
 
 /// The compiled-in coefficients, wrapped so the search's `NnueNetwork` name
 /// has something to bind to.
-///
-/// There is nothing to own: the weights are a `const` in the binary. The type
-/// exists so that `Search::new(net)`, `replicate` and the rest read the same
-/// whichever evaluator is compiled in.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HceNetwork;
 
@@ -510,11 +328,6 @@ impl HceNetwork {
 }
 
 /// Loads nothing and succeeds.
-///
-/// The weights are compiled in, so there is no `EvalDir` to honour. It still
-/// returns `Ok` rather than being removed because the driver refuses to answer
-/// `readyok` unless a load succeeded (`isready_heavy_job` in `attic-protocol`),
-/// and a shape that carries no file should not have to change that contract.
 pub fn load_network(_path: &Path) -> Result<HceNetwork, NnueError> {
     Ok(HceNetwork)
 }
@@ -531,17 +344,20 @@ pub fn load_network_with_warnings(path: &Path) -> Result<(HceNetwork, Vec<String
 /// the two agree on the last unit rather than nearly agreeing.
 pub fn evaluate(net: &HceNetwork, pos: &Position) -> i32 {
     #[cfg(feature = "hce_material_17")]
-    let (features, clamp) = (extract_material(pos), None::<f64>);
+    let sum = {
+        let features = extract_material_i32(pos);
+        let mut s = 0.0f64;
+        for (w, f) in net.weights().iter().zip(features.iter()) {
+            s += f64::from(*w) * f64::from(*f);
+        }
+        s
+    };
     #[cfg(feature = "hce_mobility_107_57")]
-    let (features, clamp) = (extract_mobility(pos), Some(MOBILITY_CLAMP));
+    let sum = {
+        let _ = net;
+        evaluate_mobility_fast(pos).clamp(-MOBILITY_CLAMP, MOBILITY_CLAMP)
+    };
 
-    let mut sum = 0.0f64;
-    for (w, f) in net.weights().iter().zip(features.iter()) {
-        sum += f64::from(*w) * f64::from(*f);
-    }
-    if let Some(limit) = clamp {
-        sum = sum.clamp(-limit, limit);
-    }
     let score = sum as i32;
     match pos.side_to_move() {
         Color::Black => score,
@@ -550,18 +366,11 @@ pub fn evaluate(net: &HceNetwork, pos: &Position) -> i32 {
 }
 
 /// Static evaluation from an already-built accumulator.
-///
-/// There is no accumulator to read: this is [`evaluate`], and the argument is
-/// here because the search's seam has it.
 pub fn evaluate_with(net: &HceNetwork, _acc: &Accumulator, pos: &Position) -> i32 {
     evaluate(net, pos)
 }
 
 /// What NNUE carries down the tree and this carries nothing in.
-///
-/// A move changes the attack map far beyond the squares it touches, so there
-/// is no small delta to accumulate and nothing worth caching between plies.
-/// The type stays because the search declares a stack of them.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Accumulator;
 
@@ -574,9 +383,6 @@ impl Accumulator {
     pub fn refresh(&mut self, _net: &HceNetwork, _pos: &Position) {}
 
     /// The accumulator for the position after `mv`, which is the same nothing.
-    ///
-    /// `pos` is left byte-for-byte unchanged, as the NNUE and Manaka forms
-    /// promise: here that is easy, because it is never touched.
     pub fn update_after_move(
         &self,
         _net: &HceNetwork,
@@ -608,9 +414,7 @@ impl Accumulator {
     }
 }
 
-/// Where NNUE keeps its king-bucket refresh cache. There is no refresh to
-/// cache; the search allocates one per worker and hands it to every derive, so
-/// the name stays and the storage does not.
+/// Where NNUE keeps its king-bucket refresh cache.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FinnyCache;
 
@@ -656,5 +460,38 @@ impl MoveDelta {
     /// Reads neither the position nor the move.
     pub fn from_move(_pos: &Position, _mv: Move) -> MoveDelta {
         MoveDelta
+    }
+}
+
+#[cfg(all(test, feature = "hce_mobility_107_57"))]
+mod tests {
+    use super::*;
+    use attic_state::parse_sfen;
+
+    #[test]
+    fn fast_mobility_eval_matches_exact_dot_on_golden_fixture() {
+        let text = include_str!("../tests/data/hce-dump-v2.txt");
+        let net = HceNetwork;
+        let mut count = 0usize;
+        for line in text.lines() {
+            let Some(sfen) = line.strip_prefix("sfen ") else {
+                continue;
+            };
+            let pos = parse_sfen(sfen.trim()).expect("valid sfen");
+            let feats = extract_mobility_i32(&pos);
+            let mut exact = 0.0f64;
+            for (w, f) in net.weights().iter().zip(feats.iter()) {
+                exact += f64::from(*w) * f64::from(*f);
+            }
+            let exact_score = exact.clamp(-MOBILITY_CLAMP, MOBILITY_CLAMP) as i32;
+            let exact_stm = match pos.side_to_move() {
+                Color::Black => exact_score,
+                Color::White => -exact_score,
+            };
+            let fast_stm = evaluate(&net, &pos);
+            assert_eq!(fast_stm, exact_stm, "mismatch on {sfen}");
+            count += 1;
+        }
+        assert_eq!(count, 300);
     }
 }
