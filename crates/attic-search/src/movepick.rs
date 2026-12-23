@@ -63,6 +63,7 @@ use std::hint::select_unpredictable;
 use std::sync::atomic::{AtomicI16, Ordering};
 
 use attic_state::board::{PATTERN_COUNT, pat};
+#[allow(unused_imports)]
 use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Piece, Position, piece_value};
 
 use crate::history::{LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_TO_LEN, move16_index, piece_to_index};
@@ -140,14 +141,21 @@ const BRANCHLESS_SORT_MIN_LEN: usize = 16;
 /// whose length varies) mispredict about once per element on the quiet lists
 /// the main search sorts.
 fn partial_insertion_sort(a: &mut [ExtMove], limit: i32) {
+    if limit == i32::MIN {
+        stable_sort_desc(a);
+        return;
+    }
     if crate::tune::YO10 {
-        // V10 also tests the first move against the limit.
-        let mut count = 0;
+        // V10 also tests the first move against the limit. Branch-free
+        // promotion swap produces the exact same prefix and tail order.
+        let mut count = 0usize;
         for i in 0..a.len() {
-            if a[i].value >= limit {
-                a.swap(count, i);
-                count += 1;
-            }
+            let cur = a[i];
+            let front = a[count];
+            let promote = cur.value >= limit;
+            a[i] = select_unpredictable(promote, front, cur);
+            a[select_unpredictable(promote, count, i)] = cur;
+            count += promote as usize;
         }
         stable_sort_desc(&mut a[..count]);
         return;
@@ -192,7 +200,7 @@ fn stable_sort_desc(a: &mut [ExtMove]) {
     if m < 2 {
         return;
     }
-    if m > SORT_CAPACITY {
+    if m <= 4 || m > SORT_CAPACITY {
         insertion_sort_desc(a);
         return;
     }
@@ -412,13 +420,40 @@ struct QuietScorer<'a> {
     /// Rijin's `threatByLesser`, per attack pattern of the moving piece (`ENG_YP2`); empty
     /// in every other build.
     lesser: [Bitboard; PATTERN_COUNT],
+    /// Precomputed squares of `us`'s pieces currently threatened by a lesser piece.
+    from_threatened: Bitboard,
 }
 
 impl<'a> QuietScorer<'a> {
+    #[cfg(test)]
     fn new(pos: &Position, ply: i32, hist: &'a WorkerHistories, cont_planes: [usize; 6]) -> Self {
+        let mut cached = None;
+        Self::new_with_threats(pos, ply, hist, cont_planes, &mut cached)
+    }
+
+    fn new_with_threats(
+        pos: &Position,
+        ply: i32,
+        hist: &'a WorkerHistories,
+        cont_planes: [usize; 6],
+        cached_threats: &mut Option<crate::rijin::Threats>,
+    ) -> Self {
         let cont = hist.continuation();
+        let us = pos.side_to_move();
+        let (lesser, from_threatened) = if crate::tune::RIJIN_OR_V10 {
+            let t = cached_threats.get_or_insert_with(|| crate::rijin::threats(pos));
+            let lesser = crate::rijin::threat_by_lesser(t);
+            let board = pos.board();
+            let mut from_bb = Bitboard::EMPTY;
+            for (p, &threat_bb) in lesser.iter().enumerate() {
+                from_bb |= board.pieces_pattern(us, p) & threat_bb;
+            }
+            (lesser, from_bb)
+        } else {
+            ([Bitboard::EMPTY; PATTERN_COUNT], Bitboard::EMPTY)
+        };
         QuietScorer {
-            main: hist.main.row(pos.side_to_move()),
+            main: hist.main.row(us),
             pawn: hist.shared.pawn_plane(pos.pawn_key()),
             cont: [
                 cont.plane(cont_planes[0]),
@@ -430,62 +465,113 @@ impl<'a> QuietScorer<'a> {
             low_ply: ((ply as usize) < LOW_PLY_HISTORY_SIZE)
                 .then(|| hist.low_ply.row(ply as usize)),
             ply,
-            lesser: if crate::tune::RIJIN_OR_V10 {
-                crate::rijin::threat_by_lesser(&crate::rijin::threats(pos))
-            } else {
-                [Bitboard::EMPTY; PATTERN_COUNT]
-            },
+            lesser,
+            from_threatened,
         }
     }
 
     #[inline(always)]
-    fn score(&self, pos: &Position, m: Move, check_squares: &CheckSquares) -> i32 {
-        let raw = move16_index(m);
+    fn score_base(&self, pos: &Position, m: Move, check_squares: &CheckSquares, raw: usize) -> i32 {
+        const EXACT_INT_WEIGHTS: bool =
+            T.mp_quiet_main_q8 % 256 == 0 && T.mp_quiet_pawn_q8 % 256 == 0;
         let pc_to = piece_to_index(m);
 
         // In 1/256ths, divided once at the end (p2shogi and Rijin tune the main
         // and pawn weights in that resolution; YaneuraOu's 2 and 2 are 512 and 512).
-        let mut q8 = T.mp_quiet_main_q8 * self.main[raw] as i32;
-        q8 += T.mp_quiet_pawn_q8 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
-        q8 += 256 * self.cont[0][pc_to].load(Ordering::Relaxed) as i32;
-        q8 += 256 * self.cont[1][pc_to].load(Ordering::Relaxed) as i32;
-        q8 += 256 * self.cont[2][pc_to].load(Ordering::Relaxed) as i32;
-        q8 += 256 * self.cont[3][pc_to].load(Ordering::Relaxed) as i32;
-        q8 += 256 * self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
-
-        // A bonus for a direct check that is not a losing sacrifice, read off the
-        // `checkSquares` snapshot taken once at `QUIET_INIT` entry.
-        if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
-            q8 += 256 * T.mp_quiet_check_bonus;
-        }
-        let mut value = q8 / 256;
+        let mut value = if EXACT_INT_WEIGHTS {
+            let mut v = (T.mp_quiet_main_q8 / 256) * self.main[raw] as i32
+                + (T.mp_quiet_pawn_q8 / 256) * self.pawn[pc_to].load(Ordering::Relaxed) as i32
+                + self.cont[0][pc_to].load(Ordering::Relaxed) as i32
+                + self.cont[1][pc_to].load(Ordering::Relaxed) as i32
+                + self.cont[2][pc_to].load(Ordering::Relaxed) as i32
+                + self.cont[3][pc_to].load(Ordering::Relaxed) as i32
+                + self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
+            if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
+                v += T.mp_quiet_check_bonus;
+            }
+            v
+        } else {
+            let mut q8 = T.mp_quiet_main_q8 * self.main[raw] as i32;
+            q8 += T.mp_quiet_pawn_q8 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
+            q8 += 256 * self.cont[0][pc_to].load(Ordering::Relaxed) as i32;
+            q8 += 256 * self.cont[1][pc_to].load(Ordering::Relaxed) as i32;
+            q8 += 256 * self.cont[2][pc_to].load(Ordering::Relaxed) as i32;
+            q8 += 256 * self.cont[3][pc_to].load(Ordering::Relaxed) as i32;
+            q8 += 256 * self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
+            if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
+                q8 += 256 * T.mp_quiet_check_bonus;
+            }
+            q8 / 256
+        };
 
         // Rijin (`ENG_YP2`): move toward or away from an attack by a lesser piece.
         if crate::tune::RIJIN_OR_V10 {
-            let moved = m.moved_piece_after();
-            let from_threatened = !m.is_drop() && {
-                let from = m.from_sq();
-                let before = pos
-                    .board()
-                    .get(from)
-                    .expect("a board move has a piece on `from`");
-                self.lesser[pattern_of(before)].test(from)
-            };
-            let to_threatened = self.lesser[pattern_of(moved)].test(m.to_sq());
-            value += piece_value(moved) * 20 * (from_threatened as i32 - to_threatened as i32);
-        }
-
-        // `lowPlyHistory` near the root.
-        if let Some(low_ply) = self.low_ply {
-            value += T.mp_lowply_q8 * low_ply[raw] as i32 / (256 * (1 + self.ply));
+            let pt = ((m.to_bits() >> 16) & 0x0F) as usize;
+            let from_threatened = !m.is_drop() && self.from_threatened.test(m.from_sq());
+            let to_threatened = self.lesser[PAT_OF_PT[pt]].test(m.to_sq());
+            value += VALUE_X20_OF_PT[pt] * (from_threatened as i32 - to_threatened as i32);
         }
 
         value
     }
+
+    #[cfg(test)]
+    #[inline(always)]
+    fn score(&self, pos: &Position, m: Move, check_squares: &CheckSquares) -> i32 {
+        let raw = move16_index(m);
+        let mut value = self.score_base(pos, m, check_squares, raw);
+        if let Some(low_ply) = self.low_ply {
+            value += T.mp_lowply_q8 * low_ply[raw] as i32 / (256 * (1 + self.ply));
+        }
+        value
+    }
 }
+
+/// Direct attack-pattern lookup indexed by the 4-bit piece-type nibble of a
+/// packed `Move` (`(m.to_bits() >> 16) & 0x0F`), matching [`pattern_of`].
+const PAT_OF_PT: [usize; 16] = [
+    PATTERN_COUNT, // 0: invalid
+    pat::PAWN,     // 1: PAWN
+    pat::LANCE,    // 2: LANCE
+    pat::KNIGHT,   // 3: KNIGHT
+    pat::SILVER,   // 4: SILVER
+    pat::BISHOP,   // 5: BISHOP
+    pat::ROOK,     // 6: ROOK
+    pat::GOLD,     // 7: GOLD
+    pat::KING,     // 8: KING
+    pat::GOLD,     // 9: PRO_PAWN
+    pat::GOLD,     // 10: PRO_LANCE
+    pat::GOLD,     // 11: PRO_KNIGHT
+    pat::GOLD,     // 12: PRO_SILVER
+    pat::HORSE,    // 13: HORSE
+    pat::DRAGON,   // 14: DRAGON
+    PATTERN_COUNT, // 15: invalid
+];
+
+/// Direct `piece_value(moved) * 20` lookup indexed by the 4-bit piece-type
+/// nibble of a packed `Move`, matching `attic_state::piece_value`.
+const VALUE_X20_OF_PT: [i32; 16] = [
+    0,       // 0: invalid
+    90 * 20, // 1: PAWN
+    315 * 20,
+    405 * 20,
+    495 * 20,
+    855 * 20,
+    990 * 20,
+    540 * 20,
+    15000 * 20,
+    540 * 20,
+    540 * 20,
+    540 * 20,
+    540 * 20,
+    945 * 20,
+    1395 * 20,
+    0, // 15: invalid
+];
 
 /// The attack pattern a piece moves with ([`pat`]): its kind, the four small promotions as a
 /// gold, a promoted bishop or rook as a horse or dragon.
+#[cfg(test)]
 #[inline(always)]
 fn pattern_of(p: attic_state::Piece) -> usize {
     use attic_state::PieceKind;
@@ -629,6 +715,8 @@ pub struct MovePicker {
     end_captures: usize,
     /// The end of all generated moves.
     end_generated: usize,
+    /// Cached Rijin/V10 enemy threats for this node, shared across capture and quiet scoring.
+    threats: Option<crate::rijin::Threats>,
 }
 
 impl Drop for MovePicker {
@@ -768,6 +856,7 @@ impl MovePicker {
             // starts empty.
             end_captures: 0,
             end_generated: 0,
+            threats: None,
         }
     }
 
@@ -799,7 +888,9 @@ impl MovePicker {
         let evasion = self.kind == Kind::Evasion;
         // Rijin splits the capture history by whether the target square is attacked.
         let threats = if crate::tune::RIJIN_OR_V10 && !evasion && self.end_captures > 0 {
-            crate::rijin::threats(pos).all
+            self.threats
+                .get_or_insert_with(|| crate::rijin::threats(pos))
+                .all
         } else {
             Bitboard::EMPTY
         };
@@ -852,9 +943,48 @@ impl MovePicker {
         // The board is fixed for the picker's lifetime, so one snapshot serves
         // the whole quiet region.
         let check_squares = pos.check_squares();
-        let scorer = QuietScorer::new(pos, self.ply, hist, self.cont_planes);
-        for e in &mut self.scratch.buf[self.end_captures..self.end_generated] {
-            e.value = scorer.score(pos, e.mv, &check_squares);
+        let scorer =
+            QuietScorer::new_with_threats(pos, self.ply, hist, self.cont_planes, &mut self.threats);
+        let slice = &mut self.scratch.buf[self.end_captures..self.end_generated];
+        let len = slice.len();
+        if let Some(low_ply) = scorer.low_ply {
+            let div = 256 * (1 + scorer.ply);
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..len {
+                #[cfg(target_arch = "x86_64")]
+                if i + 2 < len {
+                    let next_pc_to = piece_to_index(slice[i + 2].mv);
+                    // SAFETY: `next_pc_to < PIECE_TO_LEN` is guaranteed by `piece_to_index`.
+                    unsafe {
+                        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+                        _mm_prefetch(scorer.pawn.as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                        _mm_prefetch(scorer.cont[0].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                        _mm_prefetch(scorer.cont[1].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                    }
+                }
+                let mv = slice[i].mv;
+                let raw = move16_index(mv);
+                slice[i].value = scorer.score_base(pos, mv, &check_squares, raw)
+                    + T.mp_lowply_q8 * low_ply[raw] as i32 / div;
+            }
+        } else {
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..len {
+                #[cfg(target_arch = "x86_64")]
+                if i + 2 < len {
+                    let next_pc_to = piece_to_index(slice[i + 2].mv);
+                    // SAFETY: `next_pc_to < PIECE_TO_LEN` is guaranteed by `piece_to_index`.
+                    unsafe {
+                        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+                        _mm_prefetch(scorer.pawn.as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                        _mm_prefetch(scorer.cont[0].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                        _mm_prefetch(scorer.cont[1].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
+                    }
+                }
+                let mv = slice[i].mv;
+                let raw = move16_index(mv);
+                slice[i].value = scorer.score_base(pos, mv, &check_squares, raw);
+            }
         }
     }
 
@@ -1013,336 +1143,9 @@ impl MovePicker {
     }
 }
 
-/// A multi-`Vec` `MovePicker` twin. The single-buffer production picker must
-/// yield an **identical** move sequence to it in every state.
 #[cfg(test)]
-mod twin {
-    use std::cell::RefCell;
-
-    use attic_state::{Move, Position};
-
-    use super::{
-        ExtMove, GOOD_CAPTURE_SEE_DIV, GOOD_QUIET_THRESHOLD, Kind, QUIET_SORT_LIMIT,
-        partial_insertion_sort, score_capture, score_evasion, score_quiet,
-    };
-    use crate::update::WorkerHistories;
-
-    /// The twin's multi-`Vec` scratch.
-    #[derive(Default)]
-    struct PickerScratch {
-        raw_captures: Vec<Move>,
-        raw_quiets: Vec<Move>,
-        good_captures: Vec<Move>,
-        bad_captures: Vec<Move>,
-        good_quiets: Vec<Move>,
-        bad_quiets: Vec<Move>,
-        scored: Vec<ExtMove>,
-    }
-
-    impl PickerScratch {
-        fn clear(&mut self) {
-            self.raw_captures.clear();
-            self.raw_quiets.clear();
-            self.good_captures.clear();
-            self.bad_captures.clear();
-            self.good_quiets.clear();
-            self.bad_quiets.clear();
-            self.scored.clear();
-        }
-    }
-
-    thread_local! {
-        static SCRATCH_POOL: RefCell<Vec<PickerScratch>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn take_scratch() -> PickerScratch {
-        let mut scratch = SCRATCH_POOL
-            .with(|pool| pool.borrow_mut().pop())
-            .unwrap_or_default();
-        scratch.clear();
-        scratch
-    }
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Stage {
-        Tt,
-        CaptureInit,
-        GoodCapture,
-        QuietInit,
-        GoodQuiet,
-        BadCapture,
-        BadQuiet,
-        Done,
-    }
-
-    pub(super) struct TwinMovePicker {
-        kind: Kind,
-        tt: Option<Move>,
-        depth: i32,
-        ply: i32,
-        threshold: i32,
-        cont_planes: [usize; 6],
-        scratch: PickerScratch,
-        skip_quiets: bool,
-        stage: Stage,
-        idx: usize,
-    }
-
-    impl Drop for TwinMovePicker {
-        fn drop(&mut self) {
-            let scratch = std::mem::take(&mut self.scratch);
-            SCRATCH_POOL.with(|pool| pool.borrow_mut().push(scratch));
-        }
-    }
-
-    impl TwinMovePicker {
-        pub(super) fn new_qsearch(
-            pos: &Position,
-            tt_move: Option<Move>,
-            cont_planes: [usize; 6],
-            all: bool,
-        ) -> Self {
-            let in_check = pos.in_check();
-            let tt = tt_move.filter(|&m| m.is_ok() && pos.pseudo_legal(m, all) && pos.is_legal(m));
-            let mut scratch = take_scratch();
-            Self::generate_into(pos, in_check, tt, all, &mut scratch.raw_captures);
-            Self::from_parts(
-                if in_check {
-                    Kind::Evasion
-                } else {
-                    Kind::QSearch
-                },
-                tt,
-                0,
-                0,
-                0,
-                cont_planes,
-                scratch,
-            )
-        }
-
-        pub(super) fn new_main_search(
-            pos: &Position,
-            tt_move: Option<Move>,
-            depth: i32,
-            ply: i32,
-            cont_planes: [usize; 6],
-            all: bool,
-        ) -> Self {
-            let in_check = pos.in_check();
-            let tt = tt_move.filter(|&m| m.is_ok() && pos.pseudo_legal(m, all) && pos.is_legal(m));
-            let mut scratch = take_scratch();
-            if in_check {
-                Self::generate_into(pos, true, tt, all, &mut scratch.raw_captures);
-                return Self::from_parts(Kind::Evasion, tt, depth, ply, 0, cont_planes, scratch);
-            }
-            Self::generate_into(pos, false, tt, all, &mut scratch.raw_captures);
-            let mut tmp: Vec<ExtMove> = Vec::new();
-            pos.generate_quiets(all, &mut tmp);
-            scratch.raw_quiets.extend(tmp.into_iter().map(|e| e.mv));
-            Self::from_parts(Kind::Main, tt, depth, ply, 0, cont_planes, scratch)
-        }
-
-        pub(super) fn new_probcut(
-            pos: &Position,
-            tt_move: Option<Move>,
-            threshold: i32,
-            all: bool,
-        ) -> Self {
-            let is_capture = |m: Move| !m.is_drop() && pos.board().get(m.to_sq()).is_some();
-            let tt = tt_move.filter(|&m| {
-                m.is_ok() && is_capture(m) && pos.pseudo_legal(m, all) && pos.is_legal(m)
-            });
-            let mut scratch = take_scratch();
-            Self::generate_into(pos, false, tt, all, &mut scratch.raw_captures);
-            Self::from_parts(Kind::ProbCut, tt, 0, 0, threshold, [0; 6], scratch)
-        }
-
-        fn generate_into(
-            pos: &Position,
-            in_check: bool,
-            tt: Option<Move>,
-            all: bool,
-            out: &mut Vec<Move>,
-        ) {
-            // The twin keeps its raw list as `Move`, so the generators' extra
-            // field is dropped at this boundary.
-            let mut tmp: Vec<ExtMove> = Vec::new();
-            if in_check {
-                pos.generate_evasions(all, &mut tmp);
-            } else {
-                pos.generate_captures(all, &mut tmp);
-            }
-            for e in tmp {
-                if pos.is_legal(e.mv) && Some(e.mv) != tt {
-                    out.push(e.mv);
-                }
-            }
-        }
-
-        fn from_parts(
-            kind: Kind,
-            tt: Option<Move>,
-            depth: i32,
-            ply: i32,
-            threshold: i32,
-            cont_planes: [usize; 6],
-            scratch: PickerScratch,
-        ) -> Self {
-            TwinMovePicker {
-                kind,
-                tt,
-                depth,
-                ply,
-                threshold,
-                cont_planes,
-                scratch,
-                skip_quiets: false,
-                stage: Stage::Tt,
-                idx: 0,
-            }
-        }
-
-        fn init_captures(&mut self, pos: &Position, hist: &WorkerHistories) {
-            self.scratch.scored.clear();
-            for i in 0..self.scratch.raw_captures.len() {
-                let m = self.scratch.raw_captures[i];
-                let value = if self.kind == Kind::Evasion {
-                    score_evasion(pos, m, hist, self.cont_planes[0])
-                } else {
-                    let threats = if crate::tune::RIJIN_OR_V10 {
-                        crate::rijin::threats(pos).all
-                    } else {
-                        attic_state::Bitboard::EMPTY
-                    };
-                    score_capture(pos, m, hist, threats)
-                };
-                self.scratch.scored.push(ExtMove { mv: m, value });
-            }
-            partial_insertion_sort(&mut self.scratch.scored, i32::MIN);
-
-            match self.kind {
-                Kind::Main => {
-                    for i in 0..self.scratch.scored.len() {
-                        let e = self.scratch.scored[i];
-                        if pos.see_ge(e.mv, -e.value / GOOD_CAPTURE_SEE_DIV) {
-                            self.scratch.good_captures.push(e.mv);
-                        } else {
-                            self.scratch.bad_captures.push(e.mv);
-                        }
-                    }
-                }
-                Kind::ProbCut => {
-                    for i in 0..self.scratch.scored.len() {
-                        let e = self.scratch.scored[i];
-                        if pos.see_ge(e.mv, self.threshold) {
-                            self.scratch.good_captures.push(e.mv);
-                        }
-                    }
-                }
-                Kind::QSearch | Kind::Evasion => {
-                    for i in 0..self.scratch.scored.len() {
-                        let mv = self.scratch.scored[i].mv;
-                        self.scratch.good_captures.push(mv);
-                    }
-                }
-            }
-        }
-
-        fn init_quiets(&mut self, pos: &Position, hist: &WorkerHistories) {
-            self.scratch.scored.clear();
-            let check_squares = pos.check_squares();
-            for i in 0..self.scratch.raw_quiets.len() {
-                let m = self.scratch.raw_quiets[i];
-                let value = score_quiet(pos, m, self.ply, hist, self.cont_planes, &check_squares);
-                self.scratch.scored.push(ExtMove { mv: m, value });
-            }
-            partial_insertion_sort(&mut self.scratch.scored, QUIET_SORT_LIMIT * self.depth);
-            for i in 0..self.scratch.scored.len() {
-                let e = self.scratch.scored[i];
-                if e.value > GOOD_QUIET_THRESHOLD {
-                    self.scratch.good_quiets.push(e.mv);
-                } else {
-                    self.scratch.bad_quiets.push(e.mv);
-                }
-            }
-        }
-
-        pub(super) fn next_move(&mut self, pos: &Position, hist: &WorkerHistories) -> Option<Move> {
-            loop {
-                match self.stage {
-                    Stage::Tt => {
-                        self.stage = Stage::CaptureInit;
-                        if let Some(m) = self.tt {
-                            return Some(m);
-                        }
-                    }
-                    Stage::CaptureInit => {
-                        self.init_captures(pos, hist);
-                        self.stage = Stage::GoodCapture;
-                        self.idx = 0;
-                    }
-                    Stage::GoodCapture => {
-                        if let Some(&m) = self.scratch.good_captures.get(self.idx) {
-                            self.idx += 1;
-                            return Some(m);
-                        }
-                        self.stage = Stage::QuietInit;
-                        self.idx = 0;
-                    }
-                    Stage::QuietInit => {
-                        if self.kind == Kind::Main && !self.skip_quiets {
-                            self.init_quiets(pos, hist);
-                        }
-                        self.stage = Stage::GoodQuiet;
-                        self.idx = 0;
-                    }
-                    Stage::GoodQuiet => {
-                        if self.skip_quiets {
-                            self.stage = Stage::BadCapture;
-                            self.idx = 0;
-                            continue;
-                        }
-                        while let Some(&m) = self.scratch.good_quiets.get(self.idx) {
-                            self.idx += 1;
-                            if Some(m) != self.tt && pos.is_legal(m) {
-                                return Some(m);
-                            }
-                        }
-                        self.stage = Stage::BadCapture;
-                        self.idx = 0;
-                    }
-                    Stage::BadCapture => {
-                        if let Some(&m) = self.scratch.bad_captures.get(self.idx) {
-                            self.idx += 1;
-                            return Some(m);
-                        }
-                        self.stage = Stage::BadQuiet;
-                        self.idx = 0;
-                    }
-                    Stage::BadQuiet => {
-                        if self.skip_quiets {
-                            self.stage = Stage::Done;
-                            continue;
-                        }
-                        while let Some(&m) = self.scratch.bad_quiets.get(self.idx) {
-                            self.idx += 1;
-                            if Some(m) != self.tt && pos.is_legal(m) {
-                                return Some(m);
-                            }
-                        }
-                        self.stage = Stage::Done;
-                    }
-                    Stage::Done => return None,
-                }
-            }
-        }
-
-        pub(super) fn skip_quiet_moves(&mut self) {
-            self.skip_quiets = true;
-        }
-    }
-}
+#[path = "movepick_twin.rs"]
+mod twin;
 
 #[cfg(test)]
 mod tests {

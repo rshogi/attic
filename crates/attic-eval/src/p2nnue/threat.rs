@@ -44,7 +44,7 @@ const CLASSES: usize = 9;
 const PATTERNS: usize = 14;
 const ATTACKS_PER_CLASS: [usize; CLASSES] = [72, 324, 112, 328, 416, 816, 1296, 1104, 1552];
 
-struct Tables {
+pub(super) struct Tables {
     pair_base: [u32; 2 * CLASSES * 2 * CLASSES],
     from_offset: [[u32; 81]; PATTERNS],
     order: Box<[[[u8; 81]; 81]; PATTERNS]>,
@@ -118,7 +118,7 @@ fn attacks_empty_board(tc: usize, black: bool, from: usize) -> Vec<usize> {
     out
 }
 
-fn tables() -> &'static Tables {
+pub(super) fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(|| {
         let mut pair_base = [0u32; 2 * CLASSES * 2 * CLASSES];
@@ -206,9 +206,9 @@ pub(super) fn attacks_of(piece: Piece, sq: Square, occ: Bitboard) -> Bitboard {
     }
 }
 
-/// One edge: `(from * 81 + to) << 10 | ac << 6 | acolor << 5 | dc << 1 | dcolor`.
+/// One edge: `(from << 17) | (to << 10) | ac << 6 | acolor << 5 | dc << 1 | dcolor`.
 /// The key in the high bits makes a position's list ascending in the order it is
-/// enumerated, so two lists diff by a merge.
+/// enumerated, so two lists diff by a merge, and unpacks without division.
 pub(super) type Edge = u32;
 
 /// A position's edges, ascending.
@@ -254,26 +254,24 @@ impl EdgeList {
     pub(super) fn push_from(&mut self, pos: &Position, pc: Piece, from: Square, targets: Bitboard) {
         let board = pos.board();
         let a_bits = (class_of(pc) << 6) | ((pc.color as u32) << 5);
-        let fk = u32::from(from.index()) * 81;
+        let fk = (u32::from(from.index()) << 17) | a_bits;
         let mut n = self.len;
         for to in targets.squares() {
             let tp = board.get(to).expect("occupied square holds a piece");
-            self.edges[n] = ((fk + u32::from(to.index())) << 10)
-                | a_bits
-                | (class_of(tp) << 1)
-                | tp.color as u32;
+            self.edges[n] =
+                fk | (u32::from(to.index()) << 10) | (class_of(tp) << 1) | tp.color as u32;
             n += 1;
         }
         self.len = n;
     }
 }
 
-/// The row `edge` has for `persp` in the frame given by `mirror`.
+/// The row `edge` has for `persp` in the frame given by `mirror`, using a
+/// caller-cached `Tables` reference to avoid repeated `OnceLock` checks.
 #[inline(always)]
-pub(super) fn row(edge: Edge, persp: Color, mirror: bool) -> usize {
-    let t = tables();
-    let key = (edge >> 10) as usize;
-    let (from, to) = (key / 81, key % 81);
+pub(super) fn row_with(t: &Tables, edge: Edge, persp: Color, mirror: bool) -> usize {
+    let from = (edge >> 17) as usize;
+    let to = ((edge >> 10) & 0x7f) as usize;
     let ac = ((edge >> 6) & 0xf) as usize;
     let acol = (edge >> 5) & 1;
     let dc = ((edge >> 1) & 0xf) as usize;
@@ -297,6 +295,12 @@ pub(super) fn row(edge: Edge, persp: Color, mirror: bool) -> usize {
     t.pair_base[a_s * 162 + ac * 18 + d_s * 9 + dc] as usize
         + t.from_offset[pattern][f] as usize
         + order as usize
+}
+
+/// The row `edge` has for `persp` in the frame given by `mirror`.
+#[inline(always)]
+pub(super) fn row(edge: Edge, persp: Color, mirror: bool) -> usize {
+    row_with(tables(), edge, persp, mirror)
 }
 
 /// Call `f(edge, -1)` for each edge in `old` and not in `new` and `f(edge, 1)` for

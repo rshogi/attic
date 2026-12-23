@@ -91,7 +91,13 @@ pub(super) fn first_layer_scalar<const N: usize>(
 }
 
 /// `out[o] = bias[o] + w[o] . x` for a row-major `w` whose rows are `x.len()` long.
-#[cfg_attr(all(target_arch = "x86_64", target_feature = "avx2"), allow(dead_code))]
+#[cfg_attr(
+    any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ),
+    allow(dead_code)
+)]
 fn affine_scalar<const N: usize>(x: &[i16], w: &[i8], bias: &[i32; N], out: &mut [i32; N]) {
     let inp = x.len();
     for o in 0..N {
@@ -131,7 +137,15 @@ fn tail<const M: usize, const OUT2: usize, const PAD: usize>(
     unsafe {
         avx2::affine_pairs::<OUT2>(&l2in.0, w1_pairs, b1, &mut l2out);
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: wasm32 + SIMD128 is enabled at compile time; `w1_pairs` is `[PAD / 2][OUT2][2]`.
+    unsafe {
+        wasm::affine_pairs::<OUT2>(&l2in.0, w1_pairs, b1, &mut l2out);
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     {
         let _ = w1_pairs;
         affine_scalar::<OUT2>(&l2in.0, w1, b1, &mut l2out);
@@ -281,6 +295,63 @@ mod avx2 {
         for (g, &a) in acc.iter().enumerate().take(ng) {
             // SAFETY: `out` has `N` elements.
             unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(g * 8) as *mut __m256i, a) };
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm {
+    use std::arch::wasm32::*;
+
+    /// `out[o] = bias[o] + w[o] . x`, with `w` interleaved as `[x.len() / 2][N][2]`
+    /// `i16`. Input pairs that are both zero are skipped.
+    #[target_feature(enable = "simd128")]
+    pub(super) unsafe fn affine_pairs<const N: usize>(
+        x: &[i16],
+        w: &[i16],
+        bias: &[i32; N],
+        out: &mut [i32; N],
+    ) {
+        const { assert!(N.is_multiple_of(4) && N <= 64) };
+        let pairs = x.len() / 2;
+        assert!(x.len() == pairs * 2 && pairs.is_multiple_of(4) && w.len() >= pairs * N * 2);
+        let ng = N / 4;
+        let zero = i32x4_splat(0);
+        let mut acc = [zero; 16];
+        for (g, a) in acc.iter_mut().enumerate().take(ng) {
+            // SAFETY: `bias` has `N` elements.
+            unsafe {
+                *a = v128_load(bias.as_ptr().add(g * 4) as *const v128);
+            }
+        }
+        let xp = x.as_ptr() as *const i32;
+        let wp = w.as_ptr();
+        let mut p0 = 0;
+        while p0 < pairs {
+            // SAFETY: `x` has `2 * pairs` elements and `pairs` is a multiple of 4.
+            let v = unsafe { v128_load(xp.add(p0) as *const v128) };
+            let nz = (!(i32x4_bitmask(i32x4_eq(v, zero)) as u32)) & 0xf;
+            let mut m = nz;
+            while m != 0 {
+                let p = p0 + m.trailing_zeros() as usize;
+                m &= m - 1;
+                // SAFETY: `p < pairs` and `w` has at least `pairs * N * 2` elements.
+                unsafe {
+                    let xv = i32x4_splat(std::ptr::read_unaligned(xp.add(p)));
+                    let wb = wp.add(p * N * 2);
+                    for (g, a) in acc.iter_mut().enumerate().take(ng) {
+                        *a = i32x4_add(
+                            *a,
+                            i32x4_dot_i16x8(xv, v128_load(wb.add(g * 8) as *const v128)),
+                        );
+                    }
+                }
+            }
+            p0 += 4;
+        }
+        for (g, &a) in acc.iter().enumerate().take(ng) {
+            // SAFETY: `out` has `N` elements.
+            unsafe { v128_store(out.as_mut_ptr().add(g * 4) as *mut v128, a) };
         }
     }
 }

@@ -499,19 +499,24 @@ pub struct QSearch<'a> {
     /// live top of the do/undo stack). Incremented per `do_move`, decremented per
     /// `undo_move`; `0` at every root node.
     acc_depth: usize,
-    /// Highest depth `<= acc_depth` whose [`Self::acc_stack`] slot is already
-    /// materialized. Pending incremental deltas for `(acc_computed_depth + 1)..=acc_depth`
-    /// sit in [`Self::acc_deltas`] and are applied lazily only when
-    /// [`Self::static_eval`] (or a king-move rebuild) needs them.
+    /// Per-perspective lazy materialization table: `acc_nearest_valid[d][c]` is
+    /// the deepest depth `<= d` on the current path whose [`Self::acc_stack`]
+    /// slot holds perspective `c`. On a king move, only the moving king's
+    /// perspective is Finny-refreshed into `d` (without materializing pending
+    /// ancestors for either side); the opponent's perspective stays lazy.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
         feature = "p2nnue"
     )))]
-    acc_computed_depth: usize,
+    acc_nearest_valid: [[u16; Color::COUNT]; ACC_LEN],
     /// Pending per-ply incremental deltas for lazy accumulator evaluation. Under
     /// p2nnue, `acc_deltas[d]` is the move from slot `d - 1` to slot `d` (see
     /// [`Accumulator::materialize`]), whether or not slot `d` is materialized.
-    #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+    #[cfg(not(any(
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "sfnn_threat",
+        feature = "hce"
+    )))]
     acc_deltas: Box<[MoveDelta; ACC_LEN]>,
     /// 各深さから見て最も近い計算済みの祖先。評価要求時に子を実体化し、
     /// 逆算で未計算の親を復元したときはその親だけを更新する。
@@ -787,8 +792,12 @@ impl<'a> QSearch<'a> {
                 feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
                 feature = "p2nnue"
             )))]
-            acc_computed_depth: 0,
-            #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+            acc_nearest_valid: [[0; Color::COUNT]; ACC_LEN],
+            #[cfg(not(any(
+                feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+                feature = "sfnn_threat",
+                feature = "hce"
+            )))]
             acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
             #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             acc_nearest_valid: [0; ACC_LEN],
@@ -1154,24 +1163,56 @@ impl<'a> QSearch<'a> {
         &self.acc_stack[self.acc_depth]
     }
 
-    /// Materialize any pending lazy accumulator deltas up to `self.acc_depth`.
+    /// Materialize any pending lazy accumulator deltas (or deferred per-perspective
+    /// Finny king-move refreshes) up to `self.acc_depth`.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
         feature = "p2nnue"
     )))]
     #[inline]
     fn ensure_accumulator(&mut self, _pos: &Position) {
-        let target = self.acc_depth;
-        let mut d = self.acc_computed_depth;
-        if d < target {
+        #[cfg(feature = "sym")]
+        {
+            let target = self.acc_depth;
+            let mut d = usize::from(self.acc_nearest_valid[target][0]);
+            if d == target {
+                return;
+            }
             let net = self.net;
             while d < target {
                 let delta = &self.acc_deltas[d + 1];
                 let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
                 Accumulator::derive_incremental(&parent_slots[d], &mut child_slots[0], net, delta);
                 d += 1;
+                self.acc_nearest_valid[d] = [d as u16; Color::COUNT];
             }
-            self.acc_computed_depth = target;
+        }
+        #[cfg(not(any(feature = "sfnn_threat", feature = "hce", feature = "sym")))]
+        {
+            let target = self.acc_depth;
+            let valid = self.acc_nearest_valid[target];
+            let target_u16 = target as u16;
+            if valid[0] == target_u16 && valid[1] == target_u16 {
+                return;
+            }
+            let net = self.net;
+            for color in [Color::Black, Color::White] {
+                let i = color.index();
+                let mut d = usize::from(valid[i]);
+                while d < target {
+                    let delta = &self.acc_deltas[d + 1];
+                    let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
+                    Accumulator::derive_incremental_perspective(
+                        &parent_slots[d],
+                        &mut child_slots[0],
+                        net,
+                        delta,
+                        color,
+                    );
+                    d += 1;
+                    self.acc_nearest_valid[d][i] = d as u16;
+                }
+            }
         }
     }
 
@@ -1285,7 +1326,7 @@ impl<'a> QSearch<'a> {
             feature = "p2nnue"
         )))]
         {
-            self.acc_computed_depth = 0;
+            self.acc_nearest_valid[0] = [0; Color::COUNT];
         }
         #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         {
@@ -1354,29 +1395,76 @@ impl<'a> QSearch<'a> {
             feature = "p2nnue"
         )))]
         {
-            #[cfg(not(any(feature = "sfnn_threat", feature = "hce")))]
-            if delta.is_both_incremental() {
-                let next = self.acc_depth + 1;
+            #[cfg(not(any(feature = "sfnn_threat", feature = "hce", feature = "sym")))]
+            {
+                let d = self.acc_depth;
+                let next = d + 1;
                 self.acc_deltas[next] = *delta;
+                let parent_valid = self.acc_nearest_valid[d];
+                let next_u16 = next as u16;
+                let mut child_valid = parent_valid;
+                if delta.half(Color::Black).is_none() {
+                    self.acc_stack[next].refresh_perspective_cached(
+                        self.net,
+                        post_pos,
+                        Color::Black,
+                        &mut self.finny,
+                    );
+                    child_valid[0] = next_u16;
+                }
+                if delta.half(Color::White).is_none() {
+                    self.acc_stack[next].refresh_perspective_cached(
+                        self.net,
+                        post_pos,
+                        Color::White,
+                        &mut self.finny,
+                    );
+                    child_valid[1] = next_u16;
+                }
+                self.acc_nearest_valid[next] = child_valid;
                 self.acc_depth = next;
-                return;
             }
-
-            // Materializes the parent slot (`post_pos` is unused off threat32).
-            self.ensure_accumulator(post_pos);
-            let net = self.net;
-            let d = self.acc_depth;
-            let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
-            Accumulator::derive_into_cached(
-                &parent_slots[d],
-                &mut child_slots[0],
-                net,
-                post_pos,
-                delta,
-                &mut self.finny,
-            );
-            self.acc_depth = d + 1;
-            self.acc_computed_depth = d + 1;
+            #[cfg(feature = "sym")]
+            {
+                let d = self.acc_depth;
+                let next = d + 1;
+                if delta.is_both_incremental() {
+                    self.acc_deltas[next] = *delta;
+                    self.acc_nearest_valid[next] = self.acc_nearest_valid[d];
+                    self.acc_depth = next;
+                } else {
+                    self.ensure_accumulator(post_pos);
+                    let net = self.net;
+                    let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
+                    Accumulator::derive_into_cached(
+                        &parent_slots[d],
+                        &mut child_slots[0],
+                        net,
+                        post_pos,
+                        delta,
+                        &mut self.finny,
+                    );
+                    self.acc_depth = next;
+                    self.acc_nearest_valid[next] = [next as u16; Color::COUNT];
+                }
+            }
+            #[cfg(any(feature = "sfnn_threat", feature = "hce"))]
+            {
+                let net = self.net;
+                let d = self.acc_depth;
+                let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
+                Accumulator::derive_into_cached(
+                    &parent_slots[d],
+                    &mut child_slots[0],
+                    net,
+                    post_pos,
+                    delta,
+                    &mut self.finny,
+                );
+                let next = d + 1;
+                self.acc_depth = next;
+                self.acc_nearest_valid[next] = [next as u16; Color::COUNT];
+            }
         }
     }
 
@@ -1413,13 +1501,6 @@ impl<'a> QSearch<'a> {
     #[inline]
     fn pop_accumulator(&mut self) {
         self.acc_depth -= 1;
-        #[cfg(not(any(
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "p2nnue"
-        )))]
-        if self.acc_computed_depth > self.acc_depth {
-            self.acc_computed_depth = self.acc_depth;
-        }
     }
 
     /// `drawValueTable[rs][c]`, whose `REPETITION_DRAW` row is overwritten from
@@ -4590,6 +4671,7 @@ impl QSearch<'_> {
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
     ))
 ))]
+#[allow(unused_imports, dead_code)]
 mod tests {
     use super::*;
     use attic_eval::{NetHeader, NnueNetwork, NnueNetworkBuilder};
@@ -4598,7 +4680,7 @@ mod tests {
 
     // A network whose every position evaluates to 0, so that the qsearch
     // arithmetic can be exercised against a known static eval.
-    fn zero_net() -> NnueNetwork {
+    pub(super) fn zero_net() -> NnueNetwork {
         // Every array starts zeroed and the builder is given nothing else, so no
         // position can evaluate to anything but 0 — in every shape. (There used
         // to be a pair of fc_0 weights here routing two accumulator lanes to the
@@ -4612,23 +4694,23 @@ mod tests {
         NnueNetworkBuilder::new(header, [0u8; 32]).build()
     }
 
-    fn pos(sfen: &str) -> Position {
+    pub(super) fn pos(sfen: &str) -> Position {
         parse_sfen(sfen).expect("valid SFEN")
     }
 
-    fn fresh_tt() -> TranspositionTable {
+    pub(super) fn fresh_tt() -> TranspositionTable {
         let mut t = TranspositionTable::new();
         t.resize(1); // 1 MiB is plenty for these tiny trees.
         t
     }
 
-    fn legal_moves(p: &Position) -> Vec<Move> {
+    pub(super) fn legal_moves(p: &Position) -> Vec<Move> {
         let mut v = Vec::new();
         p.generate_legal_all(&mut v);
         v
     }
 
-    fn captures(p: &Position) -> Vec<Move> {
+    pub(super) fn captures(p: &Position) -> Vec<Move> {
         legal_moves(p)
             .into_iter()
             .filter(|&m| !m.is_drop() && p.board().get(m.to_sq()).is_some())
@@ -4636,7 +4718,7 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn prewrite(
+    pub(super) fn prewrite(
         table: &mut TranspositionTable,
         p: &Position,
         value: Value,
@@ -4653,7 +4735,7 @@ mod tests {
         w.write(key, value, pv, bound, depth, mv, eval, generation);
     }
 
-    fn probe_root(table: &mut TranspositionTable, p: &Position) -> (bool, TTData) {
+    pub(super) fn probe_root(table: &mut TranspositionTable, p: &Position) -> (bool, TTData) {
         let (f, d, _w) = table.probe(p.key(), p.side_to_move().index() as u8, |m| {
             p.to_move(m).is_some()
         });
@@ -4661,7 +4743,7 @@ mod tests {
     }
 
     /// Path to the real, never-committed SFNN-1536 network.
-    fn real_nn_bin() -> std::path::PathBuf {
+    pub(super) fn real_nn_bin() -> std::path::PathBuf {
         let crate_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         crate_dir.join("../../eval/nn.bin")
     }
@@ -4672,7 +4754,7 @@ mod tests {
     /// zero one a wrong accumulator would not change the eval.
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn differential_accumulator_matches_refresh_at_every_eval_site() {
+    pub(super) fn differential_accumulator_matches_refresh_at_every_eval_site() {
         let path = real_nn_bin();
         if !path.exists() {
             eprintln!("skipping: {} not present", path.display());
@@ -4741,7 +4823,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn draw_value_table_matches_defaults_and_contempt() {
+    pub(super) fn draw_value_table_matches_defaults_and_contempt() {
         let net = zero_net();
         let table = fresh_tt();
         let mut q = QSearch::new(&net, &table);
@@ -4770,7 +4852,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn set_draw_value_signs_the_repetition_draw_row_per_side() {
+    pub(super) fn set_draw_value_signs_the_repetition_draw_row_per_side() {
         // The `REPETITION_DRAW` row is `+contempt` for the root side and
         // `-contempt` for the opponent.
         let net = zero_net();
@@ -4807,11 +4889,11 @@ mod tests {
     // Stand-pat.
     // -----------------------------------------------------------------
 
-    const TWO_KINGS: &str = "4k4/9/9/9/9/9/9/9/4K4 b - 1";
+    pub(super) const TWO_KINGS: &str = "4k4/9/9/9/9/9/9/9/4K4 b - 1";
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn stand_pat_cutoff_adjusts_and_writes_unsearched_lower_bound() {
+    pub(super) fn stand_pat_cutoff_adjusts_and_writes_unsearched_lower_bound() {
         let net = zero_net();
         let mut table = fresh_tt();
         let p = pos(TWO_KINGS);
@@ -4844,9 +4926,9 @@ mod tests {
     // The position's one capture, a lance taking a defended pawn, has
     // `SEE == PawnValue - LanceValue`. It is non-checking, and there is no
     // 1-ply mate.
-    const LANCE_SEE: &str = "g7k/p8/L8/9/9/9/9/9/8K b - 1";
+    pub(super) const LANCE_SEE: &str = "g7k/p8/L8/9/9/9/9/9/8K b - 1";
 
-    fn lance_capture(p: &Position) -> Move {
+    pub(super) fn lance_capture(p: &Position) -> Move {
         // Landing on the enemy second rank, the capture has both a promoting and
         // a non-promoting variant. They share a `from` and a `to`, hence the same
         // SEE and victim, so either stands for the one the picker searches.
@@ -4878,7 +4960,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn futility_first_prune_floors_bestvalue_at_futility_value() {
+    pub(super) fn futility_first_prune_floors_bestvalue_at_futility_value() {
         // alpha == 395 == futilityBase(305) + PawnValue(90): the first futility
         // test `futilityValue <= alpha` fires, flooring bestValue at 395. The
         // base is one below 306 because the fresh correction tables put the
@@ -4895,7 +4977,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn futility_see_branch_floors_bestvalue_at_min_alpha_base() {
+    pub(super) fn futility_see_branch_floors_bestvalue_at_min_alpha_base() {
         // alpha == 200: futilityValue(395) > alpha, but SEE(-225) < alpha -
         // futilityBase (== -105), so the SEE branch fires with the floor
         // `min(alpha, futilityBase) == min(200, 305) == 200`.
@@ -4911,7 +4993,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn see_minus_74_skips_a_losing_capture() {
+    pub(super) fn see_minus_74_skips_a_losing_capture() {
         // alpha == 0: futility does not prune (futilityValue 395 > 0, SEE clears
         // alpha - base == -305), so the capture reaches the `!see_ge(m, -74)`
         // gate and is skipped there (SEE -225 < -74). No node is searched, and
@@ -4934,7 +5016,7 @@ mod tests {
     // pawn 90), none checking, and no 1-ply mate. After either of the two
     // top-MVV captures White has no capture, so those children stand pat
     // immediately.
-    const THREE_CAPTURES: &str = "6k2/9/9/9/b3R3g/9/4p4/9/K8 b - 1";
+    pub(super) const THREE_CAPTURES: &str = "6k2/9/9/9/b3R3g/9/4p4/9/K8 b - 1";
 
     #[cfg_attr(
         any(feature = "rijin", feature = "yo10"),
@@ -4942,7 +5024,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn movecount_prune_drops_the_third_capture() {
+    pub(super) fn movecount_prune_drops_the_third_capture() {
         let p = pos(THREE_CAPTURES);
         assert!(!p.in_check());
         assert!(p.mate_1ply().is_none());
@@ -4964,7 +5046,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn prevsq_exemption_lets_a_recapture_past_movecount_pruning() {
+    pub(super) fn prevsq_exemption_lets_a_recapture_past_movecount_pruning() {
         // Same position, but drive qsearch directly with `(ss-1)->currentMove`
         // set so `prevSq == 5g` (the pawn-capture's target). The 3rd capture is
         // then a "recapture" (to == prevSq), exempt from the moveCount block, so
@@ -4998,7 +5080,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn correction_value_on_fresh_tables() {
+    pub(super) fn correction_value_on_fresh_tables() {
         // On fresh correction tables (unified channels all -5,
         // continuation-correction all 5), the correction lowers the eval by 1 at
         // ply 0 (prev move not ok ⇒ the continuation term is the constant 80695)
@@ -5064,7 +5146,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn leaf_qsearch_correction_value_reads_live_worker_update() {
+    pub(super) fn leaf_qsearch_correction_value_reads_live_worker_update() {
         // A leaf `correction_value` read must reflect an update made to the one
         // live worker correction table *before* the call — there is
         // no qsearch-private correction duplicate to fall out of sync.
@@ -5091,7 +5173,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn leaf_qsearch_value_reflects_worker_correction_update() {
+    pub(super) fn leaf_qsearch_value_reflects_worker_correction_update() {
         // End-to-end: a quiet, not-in-check startpos qsearch stand-pats to the
         // corrected static eval. With the zero-eval network the uncorrected eval
         // is 0 and the fresh tables correct it to -1, so a correction update
@@ -5132,11 +5214,11 @@ mod tests {
     }
 
     // A gold capture that delivers checkmate, backed by a lance behind it.
-    const CAPTURE_MATE: &str = "k8/p8/G8/9/9/9/9/9/L7K b - 1";
+    pub(super) const CAPTURE_MATE: &str = "k8/p8/G8/9/9/9/9/9/L7K b - 1";
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn givescheck_exemption_searches_a_checking_capture_under_futility() {
+    pub(super) fn givescheck_exemption_searches_a_checking_capture_under_futility() {
         let p = pos(CAPTURE_MATE);
         assert!(!p.in_check());
         let caps = captures(&p);
@@ -5173,11 +5255,11 @@ mod tests {
     // Quiet-move skip (a quiet TT move dropped by `!capture`).
     // -----------------------------------------------------------------
 
-    const QUIET_CHECK: &str = "k8/9/9/9/4R4/9/9/9/8K b - 1";
+    pub(super) const QUIET_CHECK: &str = "k8/9/9/9/4R4/9/9/9/8K b - 1";
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn quiet_tt_move_is_dropped_by_the_capture_filter() {
+    pub(super) fn quiet_tt_move_is_dropped_by_the_capture_filter() {
         let p = pos(QUIET_CHECK);
         assert!(!p.in_check());
         assert!(captures(&p).is_empty(), "no captures in this position");
@@ -5218,11 +5300,11 @@ mod tests {
     // -----------------------------------------------------------------
 
     // Black to move and checkmated: a head-gold wall backed by the white king.
-    const BLACK_MATED: &str = "4K4/3ggg3/4k4/9/9/9/9/9/9 b - 1";
+    pub(super) const BLACK_MATED: &str = "4K4/3ggg3/4k4/9/9/9/9/9/9 b - 1";
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn no_evasion_in_check_returns_mated_in_ply() {
+    pub(super) fn no_evasion_in_check_returns_mated_in_ply() {
         let p = pos(BLACK_MATED);
         assert!(p.in_check());
         assert!(legal_moves(&p).is_empty(), "fixture must be checkmate");
@@ -5238,11 +5320,11 @@ mod tests {
     }
 
     // Black to move with a 1-ply gold-drop mate (G*8a).
-    const MATE_IN_1: &str = "k8/9/G1N6/9/9/9/9/9/8K b G 1";
+    pub(super) const MATE_IN_1: &str = "k8/9/G1N6/9/9/9/9/9/8K b G 1";
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn mate_1ply_short_circuits_with_exact_tt_write() {
+    pub(super) fn mate_1ply_short_circuits_with_exact_tt_write() {
         let p = pos(MATE_IN_1);
         assert!(!p.in_check());
         assert!(p.mate_1ply().is_some());
@@ -5271,7 +5353,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn max_ply_returns_draw_with_dither() {
+    pub(super) fn max_ply_returns_draw_with_dither() {
         let net = zero_net();
         let table = fresh_tt();
         let mut p = pos(TWO_KINGS);
@@ -5289,7 +5371,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn repetition_draw_is_detected_with_dither() {
+    pub(super) fn repetition_draw_is_detected_with_dither() {
         let net = zero_net();
         let table = fresh_tt();
         // A four-ply king shuffle, so the position after six plies repeats the
@@ -5347,7 +5429,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn read_tt_false_ignores_a_cutoff_entry() {
+    pub(super) fn read_tt_false_ignores_a_cutoff_entry() {
         let net = zero_net();
         let mut table = fresh_tt();
         let p = pos(TWO_KINGS);
@@ -5374,7 +5456,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn search_is_deterministic_across_runs() {
+    pub(super) fn search_is_deterministic_across_runs() {
         let net = zero_net();
         let run_once = || {
             let table = fresh_tt();
@@ -5389,7 +5471,7 @@ mod tests {
     // each, on the main thread only.
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn fold_best_move_changes_sums_and_zeroes_every_slot() {
+    pub(super) fn fold_best_move_changes_sums_and_zeroes_every_slot() {
         let net = zero_net();
         let table = fresh_tt();
 
@@ -5434,7 +5516,7 @@ mod tests {
     // decision, not merely the next checkpoint.
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn sync_ponderhit_copies_the_stamped_instant_before_the_budget_decision() {
+    pub(super) fn sync_ponderhit_copies_the_stamped_instant_before_the_budget_decision() {
         let net = zero_net();
         let table = fresh_tt();
         let start = Instant::now();
@@ -5500,7 +5582,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn run_root_resigns_with_no_legal_move() {
+    pub(super) fn run_root_resigns_with_no_legal_move() {
         let net = zero_net();
         let table = fresh_tt();
         let p = pos("4K4/3ggg3/4k4/9/9/9/9/9/9 b - 1");
@@ -5516,7 +5598,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn run_root_declares_a_nyugyoku_win() {
+    pub(super) fn run_root_declares_a_nyugyoku_win() {
         let net = zero_net();
         let table = fresh_tt();
         // An entering king with a declaring score, and legal moves available so
@@ -5536,7 +5618,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn qsearch_forced_draw_past_max_moves_to_draw_is_exact() {
+    pub(super) fn qsearch_forced_draw_past_max_moves_to_draw_is_exact() {
         // With the horizon below the game ply, the ply-0 node adjudicates an
         // unconditional draw before any eval or `do_move`, returning exactly
         // `draw_value(REPETITION_DRAW, root_us) + value_draw(0)`.
@@ -5557,7 +5639,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn qsearch_default_horizon_does_not_force_draw() {
+    pub(super) fn qsearch_default_horizon_does_not_force_draw() {
         // Under the default horizon the same position runs a real qsearch, which
         // stands pat at -1 (the fresh correction tables) — so the horizon is
         // what changed the outcome above.
@@ -5576,7 +5658,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn run_root_max_moves_to_draw_suppresses_a_mate() {
+    pub(super) fn run_root_max_moves_to_draw_suppresses_a_mate() {
         // A gold-drop head mate at a high game ply. Under the default horizon
         // the search finds it; with the horizon below the game ply every
         // interior node adjudicates a draw first, so the score collapses to the
@@ -5624,7 +5706,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn reductions_table_and_reduction_formula() {
+    pub(super) fn reductions_table_and_reduction_formula() {
         let net = zero_net();
         let table = fresh_tt();
         let q = QSearch::new(&net, &table);
@@ -5711,7 +5793,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn move_stat_score_capture_and_quiet() {
+    pub(super) fn move_stat_score_capture_and_quiet() {
         let net = zero_net();
         let table = fresh_tt();
         let q = QSearch::new(&net, &table);
@@ -5743,7 +5825,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn razoring_boundary_returns_qsearch_without_do_move() {
+    pub(super) fn razoring_boundary_returns_qsearch_without_do_move() {
         let net = zero_net();
         // At `eval == -1` and depth 1, razoring fires at an all node above
         // `alpha == 341` and returns a qsearch that, for two bare kings, makes
@@ -5781,7 +5863,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn futility_boundary_returns_the_weighted_beta_eval_mean() {
+    pub(super) fn futility_boundary_returns_the_weighted_beta_eval_mean() {
         let net = zero_net();
         // At depth 1 on a TT miss the multiplier is `min(45 + 4, 85) - 20 = 29`
         // and the margin `29 - 335 * 29 / 1024 = 20` (the opponent is
@@ -5811,7 +5893,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn null_move_boundary_returns_null_value() {
+    pub(super) fn null_move_boundary_returns_null_value() {
         let net = zero_net();
         let p = pos(TWO_KINGS);
         // A quiet TT move suppresses the futility return, letting the null-move
@@ -5869,7 +5951,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn probcut_returns_value_minus_margin() {
+    pub(super) fn probcut_returns_value_minus_margin() {
         let net = zero_net();
         // One undefended capture, with the enemy king too far to recapture. The
         // ttPv-marked non-cutoff entry sets `ss->ttPv`, which skips the Step-8
@@ -5909,7 +5991,7 @@ mod tests {
     )]
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn fail_low_writes_the_documented_bonuses() {
+    pub(super) fn fail_low_writes_the_documented_bonuses() {
         let net = zero_net();
         let tt = fresh_tt();
         let mut q = QSearch::new(&net, &tt);
@@ -5967,7 +6049,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn interior_smoke_runs_and_leaves_state_balanced() {
+    pub(super) fn interior_smoke_runs_and_leaves_state_balanced() {
         let net = zero_net();
         const SFEN: &str =
             "l7l/1r1sg2k1/2nppgsp1/p1p3p1p/1p2N4/2P1P1P2/PPSP1PB1P/3GG1SR1/LN2K3L b BNPp 1";
@@ -6008,7 +6090,7 @@ mod tests {
 
     /// The six parity-fixture SFENs, which cover both an in-check position and
     /// several hand-heavy ones; the test asserts that coverage below.
-    const TORN_ENTRY_SFENS: &[&str] = &[
+    pub(super) const TORN_ENTRY_SFENS: &[&str] = &[
         // startpos
         "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
         // drop-heavy — pieces in hand for both sides
@@ -6023,7 +6105,7 @@ mod tests {
         "9/4k4/9/9/9/9/9/4K4/9 b 9P9p 1",
     ];
 
-    fn total_hand_count(p: &Position) -> u32 {
+    pub(super) fn total_hand_count(p: &Position) -> u32 {
         let h = p.hand(p.side_to_move());
         [
             PieceKind::Pawn,
@@ -6041,7 +6123,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn torn_tt_move_decode_is_total_over_all_patterns() {
+    pub(super) fn torn_tt_move_decode_is_total_over_all_patterns() {
         let positions: Vec<Position> = TORN_ENTRY_SFENS.iter().map(|s| pos(s)).collect();
 
         assert!(
@@ -6135,287 +6217,6 @@ mod tests {
     //     are repetition-blind, so the strict search-legal set is a subset of
     //     the all-legal set with NO perpetual-check exception.
     // -----------------------------------------------------------------
-
-    /// The strict search-generated legal set — the moves `pseudo_legal(_, false)`
-    /// admits, i.e. the moves the search generators actually produce (and thus
-    /// the only moves that can ever be stored as a TT move). Evasions when in
-    /// check, else captures ∪ quiets, filtered by [`Position::is_legal`]. Unlike
-    /// [`Position::generate_legal_all`] (the lenient all-legal set) it prunes
-    /// the "useless" non-promotions and drops onto cannot-move squares.
-    fn strict_search_legal(p: &Position) -> Vec<Move> {
-        let mut pseudo: Vec<attic_state::ExtMove> = Vec::new();
-        if p.in_check() {
-            p.generate_evasions(false, &mut pseudo);
-        } else {
-            p.generate_captures(false, &mut pseudo);
-            p.generate_quiets(false, &mut pseudo);
-        }
-        pseudo
-            .into_iter()
-            .map(|e| e.mv)
-            .filter(|&m| p.is_legal(m))
-            .collect()
-    }
-
-    /// The round-trip oracle at one position: every strict search-legal move
-    /// (the only moves that reach the TT) round-trips through `to_move`, is
-    /// `pseudo_legal(all=false)`, and the widen chain accepts exactly it.
-    fn legal_move_chain_oracle(p: &Position, ctx: &str) {
-        for m in strict_search_legal(p) {
-            let f = move16_of(m);
-            assert_eq!(
-                p.to_move(f),
-                Some(m),
-                "{ctx}: to_move({f:#06x}) != its own move"
-            );
-            assert!(
-                p.pseudo_legal(m, false),
-                "{ctx}: strict-legal {m:?} is not pseudo_legal(all=false)"
-            );
-            assert!(
-                p.pseudo_legal(m, true),
-                "{ctx}: strict-legal {m:?} is not pseudo_legal(all=true)"
-            );
-            assert!(p.is_legal(m), "{ctx}: strict-legal {m:?} is not legal");
-            // The widen chain (all=false) accepts exactly `m` for `f`.
-            let accepted = p
-                .to_move(f)
-                .filter(|&mm| mm.is_ok() && p.pseudo_legal(mm, false) && p.is_legal(mm));
-            assert_eq!(
-                accepted,
-                Some(m),
-                "{ctx}: chain does not accept {m:?} for {f:#06x}"
-            );
-        }
-    }
-
-    /// The totality check plus the widen-oracle equivalence at one position.
-    fn widen_chain_full_gates(p: &Position, ctx: &str) {
-        legal_move_chain_oracle(p, ctx);
-
-        // The all-legal set is exactly what the generate-and-match widen oracle
-        // accepts, and the strict set is what the widen chain admits.
-        let mut perft_legal = Vec::new();
-        p.generate_legal_all(&mut perft_legal);
-        let perft_set: std::collections::HashSet<Move> = perft_legal.iter().copied().collect();
-        let strict: std::collections::HashSet<Move> = strict_search_legal(p).into_iter().collect();
-
-        // Drive every fragment through the chain, both `all` modes. The
-        // loop completing proves totality (no panic); the `if` guard makes the
-        // acceptance predicate pseudo-legal ∧ legal by construction. (A torn
-        // drop fragment carrying a stray promote bit widens to the same clean
-        // drop, so `move16` is not asserted to round-trip over the full sweep —
-        // only over real moves, in `legal_move_chain_oracle`.) The count sanity
-        // confirms the sweep actually reaches the real moves rather than
-        // short-circuiting: every strict-legal move must be among the accepted.
-        for all in [false, true] {
-            let mut accepted = 0usize;
-            for bits in 0u32..=0xFFFF {
-                let m16 = bits as u16;
-                if let Some(m) = p.to_move(m16)
-                    && m.is_ok()
-                    && p.pseudo_legal(m, all)
-                    && p.is_legal(m)
-                {
-                    accepted += 1;
-                }
-            }
-            assert!(
-                accepted >= strict.len(),
-                "{ctx}: {accepted} acceptances (all={all}) < {} strict-legal moves",
-                strict.len()
-            );
-        }
-
-        // Oracle equivalence: every fragment the widen oracle accepts (a
-        // perft-legal move — lenient promotion rules, so compared under
-        // `all == true`) is accepted by the chain with the SAME move.
-        // `select_tt_move` over the generated list is the oracle without 65536
-        // re-generations (tied to `widen_tt_move` by the sibling test).
-        for bits in 0u32..=0xFFFF {
-            let m16 = bits as u16;
-            if let Some(old) = QSearch::select_tt_move(&perft_legal, m16) {
-                let new = p
-                    .to_move(m16)
-                    .filter(|&m| m.is_ok() && p.pseudo_legal(m, true) && p.is_legal(m));
-                assert_eq!(
-                    new,
-                    Some(old),
-                    "{ctx}: the widen oracle accepts {old:?} for {m16:#06x}, the chain gives {new:?}"
-                );
-            }
-        }
-
-        // `strict ⊆ perft` with NO exception: the all-legal set
-        // (`generate_legal_all`) and the strict search set are both
-        // repetition-blind, so the only reason `strict` is
-        // smaller is its promotion / cannot-move pruning — every strict-legal
-        // move is an all-legal move.
-        let missing: Vec<Move> = strict.difference(&perft_set).copied().collect();
-        assert!(
-            missing.is_empty(),
-            "{ctx}: strict search-legal moves absent from the all-legal set: {missing:?}"
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn to_move_widen_chain_totality_and_oracle() {
-        for sfen in TORN_ENTRY_SFENS {
-            let p = pos(sfen);
-            widen_chain_full_gates(&p, sfen);
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn to_move_widen_chain_oracle_over_playouts() {
-        // The legal-move oracle must hold along a deterministic
-        // playout of >= 30 plies from each fixture. The move choice rotates by
-        // ply so the line advances rather than shuffling in place.
-        for sfen in TORN_ENTRY_SFENS {
-            let mut p = pos(sfen);
-            for ply in 0..30usize {
-                legal_move_chain_oracle(&p, &format!("{sfen} @ ply {ply}"));
-                let mut legal = Vec::new();
-                p.generate_legal_all(&mut legal);
-                if legal.is_empty() {
-                    break; // terminal position (mate / stalemate)
-                }
-                let pick = legal[ply % legal.len()];
-                let _ = p.do_move(pick);
-            }
-        }
-    }
-
-    // -----------------------------------------------------------------
-    // Aborted searches and PV reporting.
-    // -----------------------------------------------------------------
-
-    /// Three distinct root moves of the start position, scored.
-    fn scored_lines(scores: [Value; 3]) -> Vec<RootMove> {
-        let p = pos("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1");
-        legal_moves(&p)
-            .into_iter()
-            .take(3)
-            .zip(scores)
-            .map(|(m, score)| {
-                let mut rm = RootMove::new(m);
-                rm.score = score;
-                rm.uci_score = score;
-                rm
-            })
-            .collect()
-    }
-
-    #[test]
-    fn aborted_line_restores_an_exact_previous_score_no_better_than_the_line_before() {
-        // Line 0 is a proven loss; the aborted line 1 claims a better score.
-        let mut rms = scored_lines([mated_in(10), 100, -VALUE_INFINITE]);
-        rms[1].previous_score = mated_in(8);
-        rms[1].previous_score_exact = true;
-        rms[1].previous_pv = vec![rms[1].mv, rms[0].mv];
-        rms[1].inexact_lower = true;
-        settle_aborted_line(&mut rms, 1, 3);
-        assert_eq!(rms[1].score, mated_in(8));
-        assert_eq!(rms[1].uci_score, mated_in(8));
-        assert_eq!(rms[1].previous_score, -VALUE_INFINITE);
-        assert_eq!(rms[1].pv, rms[1].previous_pv);
-        assert!(!rms[1].is_inexact());
-    }
-
-    #[test]
-    fn aborted_line_without_a_usable_previous_score_is_capped_or_bounded() {
-        // Behind a proven loss: capped at that loss, PV cut to the move, upper
-        // bound.
-        let mut rms = scored_lines([mated_in(10), 100, -VALUE_INFINITE]);
-        let reply = rms[0].mv;
-        rms[1].pv.push(reply);
-        rms[1].previous_score = 50;
-        rms[1].previous_score_exact = false;
-        settle_aborted_line(&mut rms, 1, 3);
-        assert_eq!(rms[1].score, mated_in(10));
-        assert_eq!(rms[1].pv.len(), 1);
-        assert!(rms[1].inexact_upper && !rms[1].inexact_lower);
-
-        // Its own exact loss behind a normal line: a lower bound, score kept.
-        let mut rms = scored_lines([30, mated_in(8), -VALUE_INFINITE]);
-        settle_aborted_line(&mut rms, 1, 3);
-        assert_eq!(rms[1].score, mated_in(8));
-        assert!(rms[1].inexact_lower && !rms[1].inexact_upper);
-        assert!(!rms[1].is_exact_loss());
-    }
-
-    #[test]
-    fn aborted_line_marks_later_exact_losses_inexact_and_leaves_others() {
-        let mut rms = scored_lines([30, 20, mated_in(6)]);
-        settle_aborted_line(&mut rms, 1, 3);
-        assert!(!rms[1].is_inexact(), "a normal aborted line is left alone");
-        assert!(rms[2].inexact_lower, "a later exact loss becomes a bound");
-        // Beyond `multi_pv` nothing is touched.
-        let mut rms = scored_lines([30, 20, mated_in(6)]);
-        settle_aborted_line(&mut rms, 1, 2);
-        assert!(!rms[2].is_inexact());
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn pv_lines_report_previous_scores_with_their_own_pv() {
-        let net = zero_net();
-        let table = fresh_tt();
-        let q = QSearch::new(&net, &table);
-        let root = pos("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1");
-        let mut rms = scored_lines([40, -VALUE_INFINITE, 10]);
-        rms[0].inexact_lower = true;
-        rms[0].uci_score = 35;
-        rms[1].previous_score = 25;
-        rms[1].previous_pv = vec![rms[1].mv, rms[0].mv];
-        rms[2].inexact_upper = true;
-
-        let infos = q.build_pv_infos(&root, &rms, 6, 3, 0);
-        assert_eq!(infos.len(), 3);
-        // A scored line carries its bound whatever its index.
-        assert_eq!((infos[0].depth, infos[0].score), (6, 35));
-        assert_eq!(infos[0].bound, PvBound::Lower);
-        assert_eq!(infos[2].bound, PvBound::Upper);
-        // An unscored line reports its previous score and PV, one ply
-        // shallower and exact.
-        assert_eq!((infos[1].depth, infos[1].score), (5, 25));
-        assert_eq!(infos[1].bound, PvBound::Exact);
-        assert_eq!(infos[1].pv, rms[1].previous_pv);
-
-        // At depth 1 an unscored non-first line is skipped.
-        assert_eq!(q.build_pv_infos(&root, &rms, 1, 3, 0).len(), 2);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn ponder_falls_back_to_the_candidate_on_a_moveless_tt_hit() {
-        let net = zero_net();
-        let mut table = fresh_tt();
-        let root = pos("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1");
-        let best = legal_moves(&root)[0];
-        let mut child = root.clone();
-        let _ = child.do_move(best);
-        let candidate = legal_moves(&child)[0];
-        // A score-only entry for the child position.
-        prewrite(
-            &mut table,
-            &child,
-            12,
-            false,
-            Bound::Lower,
-            4,
-            0,
-            VALUE_NONE,
-        );
-        assert!(probe_root(&mut table, &child).0);
-
-        let mut q = QSearch::new(&net, &table);
-        let mut rm = RootMove::new(best);
-        q.extract_ponder(&mut root.clone(), &mut rm, candidate);
-        assert_eq!(rm.pv, vec![best, candidate]);
-    }
 }
 
 #[cfg(all(test, feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
@@ -6425,3 +6226,19 @@ mod threat32_lazy_acc_tests;
 #[cfg(all(test, feature = "p2nnue"))]
 #[path = "p2nnue_tests.rs"]
 mod p2nnue_tests;
+
+// Manaka's shapes have no synthetic-network builder: their networks exist only
+// as trained `nn.bin` files, so there is nothing for these tests to evaluate with.
+// The hand-crafted shapes have no network to build at all, and the evaluation
+// they would give these tests is not zero.
+#[cfg(all(
+    test,
+    not(any(
+        feature = "sym",
+        feature = "hce",
+        feature = "p2nnue",
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    ))
+))]
+#[path = "qsearch_widen_pv_tests.rs"]
+mod qsearch_widen_pv_tests;

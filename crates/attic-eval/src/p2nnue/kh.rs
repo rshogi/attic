@@ -21,11 +21,10 @@
 
 use std::path::Path;
 
-use attic_state::{Bitboard, Color, PieceKind, Position, Square};
-
-use super::features::orient;
 use super::threat::{EdgeList, THREAT_OUT, attacks_of};
 use crate::types::NnueError;
+use attic_state::bitboard::king_attacks;
+use attic_state::{Bitboard, Color, PieceKind, Position, Square};
 
 const K1_DIMS: usize = 64;
 const H_DIMS: usize = 78;
@@ -44,6 +43,29 @@ const NEIGH: [(i32, i32); 8] = [
     (1, 0),
     (1, 1),
 ];
+
+/// Precomputed neighbour squares for each king square `k` in Black's orientation
+/// (`u8::MAX` if off-board). Because `NEIGH[7 - d] == -NEIGH[d]`, White's
+/// perspective direction `d` is `KING_NEIGH[k][7 - d]`.
+const KING_NEIGH: [[u8; 8]; 81] = {
+    let mut table = [[u8::MAX; 8]; 81];
+    let mut k = 0;
+    while k < 81 {
+        let kf = (k / 9) as i32;
+        let kr = (k % 9) as i32;
+        let mut d = 0;
+        while d < 8 {
+            let tf = kf + NEIGH[d].0;
+            let tr = kr + NEIGH[d].1;
+            if tf >= 0 && tf < 9 && tr >= 0 && tr < 9 {
+                table[k][d] = (tf * 9 + tr) as u8;
+            }
+            d += 1;
+        }
+        k += 1;
+    }
+    table
+};
 
 pub(super) struct Kh {
     weights: Box<[[i16; THREAT_OUT]; DIMS]>,
@@ -222,27 +244,30 @@ impl Kh {
     ) {
         let board = pos.board();
         let occ = board.occupied();
+        let king_sq = [pos.king_square(Color::Black), pos.king_square(Color::White)];
         let mut kings = Bitboard::EMPTY;
-        for c in [Color::Black, Color::White] {
-            if let Some(k) = pos.king_square(c) {
+        let mut king_empty_neigh = [Bitboard::EMPTY; 2];
+        for (ci, kc) in [Color::Black, Color::White].into_iter().enumerate() {
+            if let Some(k) = king_sq[ci] {
                 kings.set(k);
+                if self.k_on {
+                    king_empty_neigh[ci] = king_attacks(kc, k).and_not(occ);
+                }
             }
         }
         let nonking = occ.and_not(kings);
         if let Some(e) = edges.as_deref_mut() {
             e.len = 0;
         }
-        // Per colour: the squares it attacks, and (for K) how many times, as a
-        // bit-sliced counter saturating at 3: `b0 + 2 b1`, or 3 where `sat`.
+        // Per colour: the squares it attacks, and (for K) how many times on the
+        // enemy king's empty neighbour squares, as a 3-bit saturating counter.
         let mut any = [Bitboard::EMPTY; 2];
         let mut b0 = [Bitboard::EMPTY; 2];
         let mut b1 = [Bitboard::EMPTY; 2];
         let mut sat = [Bitboard::EMPTY; 2];
-        let mut own = [Bitboard::EMPTY; 2];
         for sq in occ.squares() {
             let pc = board.get(sq).expect("occupied square holds a piece");
             let c = pc.color.index();
-            own[c].set(sq);
             let a = attacks_of(pc, sq, occ);
             any[c] |= a;
             if let Some(e) = edges.as_deref_mut()
@@ -251,11 +276,14 @@ impl Kh {
                 e.push_from(pos, pc, sq, a & nonking);
             }
             if self.k_on {
-                let c0 = b0[c] & a;
-                b0[c] ^= a;
-                let c1 = b1[c] & c0;
-                b1[c] ^= c0;
-                sat[c] |= c1;
+                let ka = a & king_empty_neigh[1 - c];
+                if !ka.is_empty() {
+                    let c0 = b0[c] & ka;
+                    b0[c] ^= ka;
+                    let c1 = b1[c] & c0;
+                    b1[c] ^= c0;
+                    sat[c] |= c1;
+                }
             }
         }
         let count3 = |c: usize, t: Square| -> u16 {
@@ -266,30 +294,27 @@ impl Kh {
             }
         };
         if self.k_on {
-            for p in [Color::Black, Color::White] {
-                for kc in [Color::Black, Color::White] {
-                    let Some(k) = pos.king_square(kc) else {
+            for (kci, kc) in [Color::Black, Color::White].into_iter().enumerate() {
+                let Some(k) = king_sq[kci] else {
+                    continue;
+                };
+                let enemy = 1 - kci;
+                let neigh = &KING_NEIGH[k.index() as usize];
+                let side_b = u16::from(kc != Color::Black);
+                let side_w = 1 - side_b;
+                for (d, &sq_idx) in neigh.iter().enumerate() {
+                    if sq_idx == u8::MAX {
                         continue;
-                    };
-                    let side = u16::from(kc != p);
-                    let enemy = kc.flip().index();
-                    let ko = orient(k.index() as usize, p) as i32;
-                    let (kf, kr) = (ko / 9, ko % 9);
-                    for (d, &(df, dr)) in NEIGH.iter().enumerate() {
-                        let (tf, tr) = (kf + df, kr + dr);
-                        if !(0..9).contains(&tf) || !(0..9).contains(&tr) {
-                            continue;
-                        }
-                        let t = Square::from_index(orient((tf * 9 + tr) as usize, p) as u8)
-                            .expect("in range");
-                        if occ.test(t) {
-                            continue;
-                        }
-                        let e = count3(enemy, t);
-                        let i = p.index();
-                        out[i][n[i]] = side * 32 + d as u16 * 4 + e;
-                        n[i] += 1;
                     }
+                    let t = Square::from_index(sq_idx).expect("in range");
+                    if occ.test(t) {
+                        continue;
+                    }
+                    let e = count3(enemy, t);
+                    out[0][n[0]] = side_b * 32 + d as u16 * 4 + e;
+                    n[0] += 1;
+                    out[1][n[1]] = side_w * 32 + (7 - d) as u16 * 4 + e;
+                    n[1] += 1;
                 }
             }
         }
@@ -297,7 +322,7 @@ impl Kh {
             for c in [Color::Black, Color::White] {
                 let ci = c.index();
                 // Hanging: the other side attacks it and none of its own defends it.
-                let hang = (own[ci] & any[1 - ci]).and_not(any[ci] | kings);
+                let hang = (board.pieces_color(c) & any[1 - ci]).and_not(any[ci] | kings);
                 let side_b = u16::from(c == Color::White);
                 for sq in hang.squares() {
                     let pc = board.get(sq).expect("occupied square holds a piece");
