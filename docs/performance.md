@@ -6,7 +6,7 @@ Attic 10.0.1 のネイティブ AVX2（PGO ビルド）と WebAssembly SIMD128 �
 
 ウォームアップ後、[局面集](../tests/fixtures/yaneuraou-parity/positions-ordered.tsv)の先頭96局面を各1回、`Threads=1`、`USI_Hash=64`（64 MiB）、`BookFile=no_book`、`go nodes 100000` で探索しました。NPS は実際に探索した総ノード数を合計探索時間で割った値です。平均秒は1局面あたりの探索時間です。
 
-比較対象の YaneuraOu 10.00beta（`78b7d6e7`、AVX2）は、同じコアで Attic AVX2 と交互に実行しました。WASM SIMD128 は別に測定しました。局面によって探索結果が異なります。`—` は測定値がない箇所です。
+8構成で Attic AVX2（PGO あり）と YaneuraOu 10.00beta（`78b7d6e7`、AVX2、g++ 11.4、PGO なし）を同じコアで交互に実行しました。表は1回目の測定値です。再測定でも各エンジンの探索結果は再現しましたが、両者の最善手は768件中23件で異なりました。WASM SIMD128 は別に測定しました。`—` は測定値がない箇所です。
 
 ## 特徴量・ネットワーク構成別パフォーマンス一覧（全 20 実測構成）
 
