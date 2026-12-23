@@ -38,6 +38,7 @@ CANONICAL_ORDER = [
     "sfnn_ka2_2048_8_64_progress8x",
     "sfnn_ka2_4096_8_64_progress8x",
     "sfnn_halfkahm2_threat_1024_15_64_8gp",
+    "sfnn_halfkahm2_threat_1024_32_32_progress8",
     "sfnn_halfkahm2txd_768_15_32_k3k3",
     "p2nnue_halfkahm_1024_15_32_opn_kh",
     "synn_kp_256x2_32_32",
