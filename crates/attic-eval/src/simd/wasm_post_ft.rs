@@ -1,208 +1,27 @@
 //! WebAssembly SIMD128 (`simd128`) post-FT kernels.
 //!
-//! Matches [`crate::simd::scalar_post_ft`] bit for bit while exploiting
-//! `i32x4_dot_i16x8` and sparse 4-byte chunk skipping on `fc_0`.
+//! Matches [`crate::simd::scalar_post_ft`] bit for bit. The affine kernels live in the
+//! submodules: [`sparse`] (fc_0 over byte chunks), [`pairs`] (the standard shapes' fc_0 over
+//! `i16` pairs) and [`dense`] (fc_1 and fc_2); the accumulator's in [`output_transform`]; the
+//! activations are here.
 
 use core::arch::wasm32::*;
-use std::mem::MaybeUninit;
+
+mod dense;
+mod output_transform;
+mod pairs;
+mod sparse;
 
 use crate::simd::scalar_post_ft;
-use crate::types::HIDDEN_SIZE;
+pub use output_transform::*;
+pub use pairs::affine_u7_pairs;
+pub use sparse::{affine_u7_sparse, affine_u7_sparse_with_nnz};
 
 const WEIGHT_SCALE_BITS: u32 = 6;
-const EWM_CLAMP: i16 = 127 * 2;
-const EWM_SHIFT: u32 = 9;
+const SQR_SHIFT: u32 = 2 * WEIGHT_SCALE_BITS + 7;
 
-/// Sparse-input `fc_0` kernel over column-major `weights_col` (`[in/4][out][4]`),
-/// matching [`scalar_post_ft::affine`] bit for bit for 7-bit inputs (`0..=127`).
-///
-/// `input.len()` must be a multiple of 32 (`<= 4096`), `output.len()` a
-/// multiple of 8 (`<= 64`), and `weights_col.len() == input.len() * output.len()`.
-#[inline]
-pub fn affine_u7_sparse(output: &mut [i32], biases: &[i32], weights_col: &[i8], input: &[u8]) {
-    let in_dims = input.len();
-    let out_dims = output.len();
-    assert_eq!(biases.len(), out_dims);
-    assert_eq!(in_dims % 32, 0);
-    assert!(in_dims / 4 <= 1024);
-    assert_eq!(out_dims % 8, 0);
-    assert!(out_dims <= 64);
-    assert_eq!(weights_col.len(), in_dims * out_dims);
-
-    // Find non-zero 4-byte input chunks using 128-bit SIMD equality + bitmask.
-    let mut nnz = [MaybeUninit::<u16>::uninit(); 1024];
-    let mut count = 0usize;
-    let zero = i32x4_splat(0);
-    let in_ptr = input.as_ptr();
-    let num_chunks16 = in_dims / 16;
-
-    // SAFETY: `in_dims` is a multiple of 32 (so also 16), `count <= in_dims / 4 <= 1024`.
-    unsafe {
-        for g in 0..num_chunks16 {
-            let v = v128_load(in_ptr.add(g * 16).cast::<v128>());
-            let eq = i32x4_eq(v, zero);
-            let mut mask = (!i32x4_bitmask(eq)) & 0xF;
-            let base = (g * 4) as u16;
-            while mask != 0 {
-                let bit = mask.trailing_zeros() as u16;
-                nnz[count].write(base + bit);
-                count += 1;
-                mask &= mask - 1;
-            }
-        }
-    }
-
-    let nnz_ptr = nnz.as_ptr().cast::<u16>();
-    let w_ptr = weights_col.as_ptr();
-
-    // Helper closure-style macro: fold pair-accumulated `acc_lo` (rows 0, 1) and
-    // `acc_hi` (rows 2, 3) with `biases[off..off+4]` and store to `output[off..off+4]`.
-    macro_rules! finish_4 {
-        ($acc_lo:expr, $acc_hi:expr, $off:expr) => {{
-            let lo = i32x4_shuffle::<0, 2, 4, 6>($acc_lo, $acc_hi);
-            let hi = i32x4_shuffle::<1, 3, 5, 7>($acc_lo, $acc_hi);
-            let b = v128_load(biases.as_ptr().add($off).cast::<v128>());
-            v128_store(
-                output.as_mut_ptr().add($off).cast::<v128>(),
-                i32x4_add(i32x4_add(lo, hi), b),
-            );
-        }};
-    }
-
-    // SAFETY: every index in `nnz[0..count]` is `< in_dims / 4`, `weights_col.len() == in_dims * out_dims`,
-    // and `biases`/`output` have length `out_dims` (a multiple of 8).
-    unsafe {
-        if out_dims == 16 {
-            let mut a0 = zero;
-            let mut a1 = zero;
-            let mut a2 = zero;
-            let mut a3 = zero;
-            let mut a4 = zero;
-            let mut a5 = zero;
-            let mut a6 = zero;
-            let mut a7 = zero;
-            for j in 0..count {
-                let idx = *nnz_ptr.add(j) as usize;
-                let x32 = core::ptr::read_unaligned(in_ptr.add(idx * 4).cast::<i32>());
-                let xv = u16x8_extend_low_u8x16(i32x4_splat(x32));
-                let col = w_ptr.add(idx * 64);
-
-                let w0 = v128_load(col.cast::<v128>());
-                a0 = i32x4_add(a0, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w0), xv));
-                a1 = i32x4_add(a1, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w0), xv));
-
-                let w1 = v128_load(col.add(16).cast::<v128>());
-                a2 = i32x4_add(a2, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w1), xv));
-                a3 = i32x4_add(a3, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w1), xv));
-
-                let w2 = v128_load(col.add(32).cast::<v128>());
-                a4 = i32x4_add(a4, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w2), xv));
-                a5 = i32x4_add(a5, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w2), xv));
-
-                let w3 = v128_load(col.add(48).cast::<v128>());
-                a6 = i32x4_add(a6, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w3), xv));
-                a7 = i32x4_add(a7, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w3), xv));
-            }
-            finish_4!(a0, a1, 0);
-            finish_4!(a2, a3, 4);
-            finish_4!(a4, a5, 8);
-            finish_4!(a6, a7, 12);
-            return;
-        }
-
-        if out_dims == 8 {
-            let mut a0 = zero;
-            let mut a1 = zero;
-            let mut a2 = zero;
-            let mut a3 = zero;
-            for j in 0..count {
-                let idx = *nnz_ptr.add(j) as usize;
-                let x32 = core::ptr::read_unaligned(in_ptr.add(idx * 4).cast::<i32>());
-                let xv = u16x8_extend_low_u8x16(i32x4_splat(x32));
-                let col = w_ptr.add(idx * 32);
-
-                let w0 = v128_load(col.cast::<v128>());
-                a0 = i32x4_add(a0, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w0), xv));
-                a1 = i32x4_add(a1, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w0), xv));
-
-                let w1 = v128_load(col.add(16).cast::<v128>());
-                a2 = i32x4_add(a2, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w1), xv));
-                a3 = i32x4_add(a3, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w1), xv));
-            }
-            finish_4!(a0, a1, 0);
-            finish_4!(a2, a3, 4);
-            return;
-        }
-
-        // General path (`out_dims == 24, 32, 48, 64`): tile 16 outputs per pass so
-        // accumulators stay in registers.
-        let col_stride = out_dims * 4;
-        let mut base_out = 0usize;
-        while base_out + 16 <= out_dims {
-            let mut a0 = zero;
-            let mut a1 = zero;
-            let mut a2 = zero;
-            let mut a3 = zero;
-            let mut a4 = zero;
-            let mut a5 = zero;
-            let mut a6 = zero;
-            let mut a7 = zero;
-            let tile_off = base_out * 4;
-            for j in 0..count {
-                let idx = *nnz_ptr.add(j) as usize;
-                let x32 = core::ptr::read_unaligned(in_ptr.add(idx * 4).cast::<i32>());
-                let xv = u16x8_extend_low_u8x16(i32x4_splat(x32));
-                let col = w_ptr.add(idx * col_stride + tile_off);
-
-                let w0 = v128_load(col.cast::<v128>());
-                a0 = i32x4_add(a0, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w0), xv));
-                a1 = i32x4_add(a1, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w0), xv));
-
-                let w1 = v128_load(col.add(16).cast::<v128>());
-                a2 = i32x4_add(a2, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w1), xv));
-                a3 = i32x4_add(a3, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w1), xv));
-
-                let w2 = v128_load(col.add(32).cast::<v128>());
-                a4 = i32x4_add(a4, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w2), xv));
-                a5 = i32x4_add(a5, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w2), xv));
-
-                let w3 = v128_load(col.add(48).cast::<v128>());
-                a6 = i32x4_add(a6, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w3), xv));
-                a7 = i32x4_add(a7, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w3), xv));
-            }
-            finish_4!(a0, a1, base_out);
-            finish_4!(a2, a3, base_out + 4);
-            finish_4!(a4, a5, base_out + 8);
-            finish_4!(a6, a7, base_out + 12);
-            base_out += 16;
-        }
-        if base_out < out_dims {
-            let mut a0 = zero;
-            let mut a1 = zero;
-            let mut a2 = zero;
-            let mut a3 = zero;
-            let tile_off = base_out * 4;
-            for j in 0..count {
-                let idx = *nnz_ptr.add(j) as usize;
-                let x32 = core::ptr::read_unaligned(in_ptr.add(idx * 4).cast::<i32>());
-                let xv = u16x8_extend_low_u8x16(i32x4_splat(x32));
-                let col = w_ptr.add(idx * col_stride + tile_off);
-
-                let w0 = v128_load(col.cast::<v128>());
-                a0 = i32x4_add(a0, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w0), xv));
-                a1 = i32x4_add(a1, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w0), xv));
-
-                let w1 = v128_load(col.add(16).cast::<v128>());
-                a2 = i32x4_add(a2, i32x4_dot_i16x8(i16x8_extend_low_i8x16(w1), xv));
-                a3 = i32x4_add(a3, i32x4_dot_i16x8(i16x8_extend_high_i8x16(w1), xv));
-            }
-            finish_4!(a0, a1, base_out);
-            finish_4!(a2, a3, base_out + 4);
-        }
-    }
-}
-
-/// Dense row-major `affine_u7` using WASM SIMD128 `i32x4_dot_i16x8`.
+/// Dense row-major `affine_u7`: `output[j] = biases[j] + Σ weights[j][i] * input[i]` for
+/// inputs in `0..=127`.
 #[inline]
 pub fn affine_u7(
     output: &mut [i32],
@@ -212,43 +31,31 @@ pub fn affine_u7(
     in_dims: usize,
     padded_in: usize,
 ) {
-    debug_assert_eq!(output.len(), biases.len());
-    debug_assert_eq!(weights.len(), output.len() * padded_in);
-    debug_assert!(in_dims <= padded_in);
-    debug_assert!(input.len() >= in_dims);
-
     if !in_dims.is_multiple_of(16) {
         scalar_post_ft::affine_u7(output, biases, weights, input, in_dims, padded_in);
         return;
     }
-
-    let zero = i32x4_splat(0);
-    let in_ptr = input.as_ptr();
-    let w_ptr = weights.as_ptr();
-    let chunks = in_dims / 16;
-
-    // SAFETY: `in_dims == chunks * 16 <= padded_in`, `input.len() >= in_dims`,
-    // `weights.len() == output.len() * padded_in`.
+    // `dense::affine_u7` reads `in_dims` input bytes and `padded_in` weights per
+    // row, and writes `output.len()` lanes; the asserts make that unconditional.
+    assert!(input.len() >= in_dims && in_dims <= padded_in);
+    assert_eq!(biases.len(), output.len());
+    assert_eq!(
+        Some(weights.len()),
+        output.len().checked_mul(padded_in),
+        "weights must be `output.len() * padded_in` long"
+    );
+    debug_assert!(input[..in_dims].iter().all(|&x| x <= 127));
+    // SAFETY: bounds were just checked and `in_dims` is a multiple of 16.
     unsafe {
-        for (j, out_slot) in output.iter_mut().enumerate() {
-            let row = w_ptr.add(j * padded_in);
-            let mut acc = zero;
-            for c in 0..chunks {
-                let off = c * 16;
-                let xv = v128_load(in_ptr.add(off).cast::<v128>());
-                let wv = v128_load(row.add(off).cast::<v128>());
-                let x_lo = u16x8_extend_low_u8x16(xv);
-                let x_hi = u16x8_extend_high_u8x16(xv);
-                let w_lo = i16x8_extend_low_i8x16(wv);
-                let w_hi = i16x8_extend_high_i8x16(wv);
-                acc = i32x4_add(acc, i32x4_dot_i16x8(w_lo, x_lo));
-                acc = i32x4_add(acc, i32x4_dot_i16x8(w_hi, x_hi));
-            }
-            let hi = i32x4_shuffle::<2, 3, 0, 1>(acc, acc);
-            let s2 = i32x4_add(acc, hi);
-            let s1 = i32x4_add(s2, i32x4_shuffle::<1, 0, 3, 2>(s2, s2));
-            *out_slot = biases[j].wrapping_add(i32x4_extract_lane::<0>(s1));
-        }
+        dense::affine_u7(
+            output.as_mut_ptr(),
+            biases.as_ptr(),
+            weights.as_ptr(),
+            input.as_ptr(),
+            output.len(),
+            in_dims,
+            padded_in,
+        );
     }
 }
 
@@ -265,155 +72,145 @@ pub fn affine_u7_wide(
     affine_u7(output, biases, weights, input, in_dims, padded_in);
 }
 
+/// Narrow 16 `i32` lanes (as four vectors) to bytes clamped to `[0, 127]`.
+#[inline(always)]
+fn pack16(v0: v128, v1: v128, v2: v128, v3: v128) -> v128 {
+    let p0 = i16x8_narrow_i32x4(v0, v1);
+    let p1 = i16x8_narrow_i32x4(v2, v3);
+    u8x16_min(u8x16_narrow_i16x8(p0, p1), u8x16_splat(127))
+}
+
+/// Run `f` over `input` in 16-lane blocks, with the tail handled by overlapping
+/// narrower blocks (the kernels are pure per-lane maps, so recomputing a lane is
+/// harmless) instead of a scalar loop.
+///
+/// `f` maps four `i32x4` to sixteen clamped bytes; `scalar` is the same map for
+/// the fewer-than-four-lane case.
+#[inline(always)]
+fn map16(
+    input: &[i32],
+    output: &mut [u8],
+    f: impl Fn(v128, v128, v128, v128) -> v128,
+    scalar: impl Fn(i32) -> u8,
+) {
+    assert_eq!(input.len(), output.len());
+    let len = input.len();
+    let ip = input.as_ptr();
+    let op = output.as_mut_ptr();
+    // SAFETY: every load/store below stays inside `[0, len)` of the slices.
+    unsafe {
+        let load4 = |i: usize| v128_load(ip.add(i).cast::<v128>());
+        let block = |i: usize| f(load4(i), load4(i + 4), load4(i + 8), load4(i + 12));
+        if len >= 16 {
+            let mut i = 0usize;
+            while i + 16 <= len {
+                v128_store(op.add(i).cast::<v128>(), block(i));
+                i += 16;
+            }
+            if i < len {
+                // Overlap the final block with the previous one.
+                v128_store(op.add(len - 16).cast::<v128>(), block(len - 16));
+            }
+        } else if len >= 8 {
+            let z = i32x4_splat(0);
+            let lo = f(load4(0), load4(4), z, z);
+            let hi = f(load4(len - 8), load4(len - 4), z, z);
+            v128_store64_lane::<0>(lo, op.cast::<u64>());
+            v128_store64_lane::<0>(hi, op.add(len - 8).cast::<u64>());
+        } else if len >= 4 {
+            let z = i32x4_splat(0);
+            let lo = f(load4(0), z, z, z);
+            let hi = f(load4(len - 4), z, z, z);
+            v128_store32_lane::<0>(lo, op.cast::<u32>());
+            v128_store32_lane::<0>(hi, op.add(len - 4).cast::<u32>());
+        } else {
+            for i in 0..len {
+                *op.add(i) = scalar(*ip.add(i));
+            }
+        }
+    }
+}
+
+/// Four `i32x4` to sixteen bytes of `clamp(x >> 6, 0, 127)`.
+#[inline(always)]
+fn relu16(a: v128, b: v128, c: v128, d: v128) -> v128 {
+    pack16(
+        i32x4_shr(a, WEIGHT_SCALE_BITS),
+        i32x4_shr(b, WEIGHT_SCALE_BITS),
+        i32x4_shr(c, WEIGHT_SCALE_BITS),
+        i32x4_shr(d, WEIGHT_SCALE_BITS),
+    )
+}
+
+/// Four `i32x4` to sixteen bytes of `clamp(x² >> 19, 0, 127)`.
+///
+/// `|x| >= 8160` already saturates (`8160² >> 19 == 127`), so `|x|` is capped at
+/// `16383` (whose square fits `i32`) and the exact `i64` square is not needed.
+#[inline(always)]
+fn sqr16(a: v128, b: v128, c: v128, d: v128) -> v128 {
+    #[inline(always)]
+    fn sq(x: v128) -> v128 {
+        // `i32::MIN` has no positive `i32` abs, but as `u32` it is just large.
+        let a = u32x4_min(i32x4_abs(x), u32x4_splat(16_383));
+        u32x4_shr(i32x4_mul(a, a), SQR_SHIFT)
+    }
+    pack16(sq(a), sq(b), sq(c), sq(d))
+}
+
 /// Clipped ReLU: `output = clamp(input >> 6, 0, 127)`.
 #[inline]
 pub fn clipped_relu(input: &[i32], output: &mut [u8]) {
-    assert_eq!(input.len(), output.len());
-    let len = input.len();
-    let cap = u8x16_splat(127);
-    let mut i = 0usize;
-    // SAFETY: `i + 16 <= len` guarantees 16 `i32` reads and 16 `u8` writes.
-    unsafe {
-        let in_ptr = input.as_ptr();
-        let out_ptr = output.as_mut_ptr();
-        while i + 16 <= len {
-            let v0 = i32x4_shr(v128_load(in_ptr.add(i).cast::<v128>()), WEIGHT_SCALE_BITS);
-            let v1 = i32x4_shr(
-                v128_load(in_ptr.add(i + 4).cast::<v128>()),
-                WEIGHT_SCALE_BITS,
-            );
-            let v2 = i32x4_shr(
-                v128_load(in_ptr.add(i + 8).cast::<v128>()),
-                WEIGHT_SCALE_BITS,
-            );
-            let v3 = i32x4_shr(
-                v128_load(in_ptr.add(i + 12).cast::<v128>()),
-                WEIGHT_SCALE_BITS,
-            );
-            let p0 = i16x8_narrow_i32x4(v0, v1);
-            let p1 = i16x8_narrow_i32x4(v2, v3);
-            let bytes = u8x16_min(u8x16_narrow_i16x8(p0, p1), cap);
-            v128_store(out_ptr.add(i).cast::<v128>(), bytes);
-            i += 16;
-        }
-    }
-    if i < len {
-        scalar_post_ft::clipped_relu(&input[i..], &mut output[i..]);
-    }
+    map16(input, output, relu16, |x| {
+        (x >> WEIGHT_SCALE_BITS).clamp(0, 127) as u8
+    });
 }
 
-/// Pairwise element-wise multiply for one perspective (`[0, 254]`, `>> 9`).
+/// Squared clipped ReLU: `output = clamp(input² >> 19, 0, 127)`.
 #[inline]
-pub fn ewm_one_perspective(half: &[i16], out: &mut [u8]) {
-    const HALF: usize = HIDDEN_SIZE / 2;
-    assert_eq!(half.len(), HIDDEN_SIZE);
-    assert_eq!(out.len(), HALF);
-    let zero = i16x8_splat(0);
-    let max_v = i16x8_splat(EWM_CLAMP);
-    let mut j = 0usize;
-    // SAFETY: `j + 16 <= HALF` guarantees both halves and `out` are in bounds.
-    unsafe {
-        let lo_ptr = half.as_ptr();
-        let hi_ptr = half.as_ptr().add(HALF);
-        let out_ptr = out.as_mut_ptr();
-        while j + 16 <= HALF {
-            let a0 = i16x8_min(
-                i16x8_max(v128_load(lo_ptr.add(j).cast::<v128>()), zero),
-                max_v,
-            );
-            let b0 = i16x8_min(
-                i16x8_max(v128_load(hi_ptr.add(j).cast::<v128>()), zero),
-                max_v,
-            );
-            let q0 = i16x8_narrow_i32x4(
-                u32x4_shr(i32x4_extmul_low_i16x8(a0, b0), EWM_SHIFT),
-                u32x4_shr(i32x4_extmul_high_i16x8(a0, b0), EWM_SHIFT),
-            );
-
-            let a1 = i16x8_min(
-                i16x8_max(v128_load(lo_ptr.add(j + 8).cast::<v128>()), zero),
-                max_v,
-            );
-            let b1 = i16x8_min(
-                i16x8_max(v128_load(hi_ptr.add(j + 8).cast::<v128>()), zero),
-                max_v,
-            );
-            let q1 = i16x8_narrow_i32x4(
-                u32x4_shr(i32x4_extmul_low_i16x8(a1, b1), EWM_SHIFT),
-                u32x4_shr(i32x4_extmul_high_i16x8(a1, b1), EWM_SHIFT),
-            );
-
-            v128_store(out_ptr.add(j).cast::<v128>(), u8x16_narrow_i16x8(q0, q1));
-            j += 16;
-        }
-    }
-    while j < HALF {
-        let s0 = (half[j] as i32).clamp(0, EWM_CLAMP as i32);
-        let s1 = (half[j + HALF] as i32).clamp(0, EWM_CLAMP as i32);
-        out[j] = ((s0 * s1) >> EWM_SHIFT) as u8;
-        j += 1;
-    }
+pub fn sqr_clipped_relu(input: &[i32], output: &mut [u8]) {
+    map16(input, output, sqr16, |x| {
+        let x = i64::from(x);
+        ((x * x) >> SQR_SHIFT).clamp(0, 127) as u8
+    });
 }
 
-/// Pairwise element-wise multiply for one perspective at file scale (`[0, 127]`, `>> 7`).
-#[cfg(feature = "sfnn_threat")]
+/// Fused squared + linear clipped ReLU for SFNN `fc_0 -> fc_1`.
+///
+/// Writes `sqr_clipped_relu(fc_0_out[..hidden1])` into `fc_1_in[..hidden1]` and
+/// `clipped_relu(fc_0_out[..hidden1])` into `fc_1_in[hidden1..2 * hidden1]`. Bytes past
+/// `2 * hidden1` must already be zero, and stay so.
 #[inline]
-pub fn ewm_one_perspective_file_scale(half: &[i16], out: &mut [u8]) {
-    const HALF: usize = HIDDEN_SIZE / 2;
-    assert_eq!(half.len(), HIDDEN_SIZE);
-    assert_eq!(out.len(), HALF);
-    let zero = i16x8_splat(0);
-    let max_v = i16x8_splat(127);
-    let mut j = 0usize;
-    // SAFETY: `j + 16 <= HALF` guarantees both halves and `out` are in bounds.
-    unsafe {
-        let lo_ptr = half.as_ptr();
-        let hi_ptr = half.as_ptr().add(HALF);
-        let out_ptr = out.as_mut_ptr();
-        while j + 16 <= HALF {
-            let a0 = i16x8_min(
-                i16x8_max(v128_load(lo_ptr.add(j).cast::<v128>()), zero),
-                max_v,
-            );
-            let b0 = i16x8_min(
-                i16x8_max(v128_load(hi_ptr.add(j).cast::<v128>()), zero),
-                max_v,
-            );
-            let q0 = i16x8_narrow_i32x4(
-                u32x4_shr(i32x4_extmul_low_i16x8(a0, b0), 7),
-                u32x4_shr(i32x4_extmul_high_i16x8(a0, b0), 7),
-            );
-
-            let a1 = i16x8_min(
-                i16x8_max(v128_load(lo_ptr.add(j + 8).cast::<v128>()), zero),
-                max_v,
-            );
-            let b1 = i16x8_min(
-                i16x8_max(v128_load(hi_ptr.add(j + 8).cast::<v128>()), zero),
-                max_v,
-            );
-            let q1 = i16x8_narrow_i32x4(
-                u32x4_shr(i32x4_extmul_low_i16x8(a1, b1), 7),
-                u32x4_shr(i32x4_extmul_high_i16x8(a1, b1), 7),
-            );
-
-            v128_store(out_ptr.add(j).cast::<v128>(), u8x16_narrow_i16x8(q0, q1));
-            j += 16;
+pub fn sqr_and_clipped_relu_into(fc_0_out: &[i32], fc_1_in: &mut [u8], hidden1: usize) {
+    // SAFETY (both arms): the guards bound every load and store.
+    if hidden1 == 15 && fc_0_out.len() >= 16 && fc_1_in.len() >= 32 {
+        unsafe {
+            let p = fc_0_out.as_ptr();
+            let load = |i: usize| v128_load(p.add(i).cast::<v128>());
+            let (a, b, c, d) = (load(0), load(4), load(8), load(12));
+            let out = fc_1_in.as_mut_ptr();
+            // The sixteenth lane is the shortcut: the linear half overwrites the squared
+            // half's copy of it, and its own is cleared.
+            v128_store(out.cast::<v128>(), sqr16(a, b, c, d));
+            v128_store(out.add(15).cast::<v128>(), relu16(a, b, c, d));
+            *out.add(30) = 0;
         }
-    }
-    while j < HALF {
-        let s0 = (half[j] as i32).clamp(0, 127);
-        let s1 = (half[j + HALF] as i32).clamp(0, 127);
-        out[j] = ((s0 * s1) >> 7) as u8;
-        j += 1;
+    } else if hidden1 == 8 && fc_0_out.len() >= 8 && fc_1_in.len() >= 16 {
+        unsafe {
+            let p = fc_0_out.as_ptr();
+            let a = v128_load(p.cast::<v128>());
+            let b = v128_load(p.add(4).cast::<v128>());
+            let sqr = sqr16(a, b, a, b);
+            let lin = relu16(a, b, a, b);
+            v128_store(
+                fc_1_in.as_mut_ptr().cast::<v128>(),
+                i64x2_shuffle::<0, 2>(sqr, lin),
+            );
+        }
+    } else {
+        sqr_clipped_relu(&fc_0_out[..hidden1], &mut fc_1_in[..hidden1]);
+        clipped_relu(&fc_0_out[..hidden1], &mut fc_1_in[hidden1..2 * hidden1]);
     }
 }
 
-/// Rijin's element-wise multiply: add threat rows onto `half`, then run SIMD EWM.
-#[cfg(feature = "sfnn_txd")]
-#[inline]
-pub fn ewm_one_perspective_txd(half: &[i16], weights: &[i8], rows: &[u32], out: &mut [u8]) {
-    let mut with_threats = [0i16; HIDDEN_SIZE];
-    crate::threat_txd::add_rows_scalar(half, weights, rows, &mut with_threats);
-    ewm_one_perspective(&with_threats, out);
-}
+#[cfg(test)]
+mod tests;

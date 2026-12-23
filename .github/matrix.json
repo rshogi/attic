@@ -1,0 +1,29 @@
+{
+  "networks": [
+    { "feature": "hce_material_17",                          "ci": "hce-material",       "release": null,         "wasm": "hce" },
+    { "feature": "hce_mobility_107_57",                      "ci": "hce-mobility",       "release": null,         "wasm": null },
+    { "feature": "nnue_kp_256x2_32_32",                      "ci": "nnue-kp",            "release": "kp256",      "wasm": "kp256" },
+    { "feature": "nnue_halfkp_128x2_32_32",                  "ci": "nnue-halfkp-128",    "release": "halfkp128",  "wasm": "halfkp128" },
+    { "feature": "nnue_halfkp_256x2_32_32",                  "ci": "nnue-halfkp",        "release": "halfkp256",  "wasm": "halfkp256" },
+    { "feature": "nnue_halfkp_768x2_16_64",                  "ci": "nnue-halfkp-768",    "release": "halfkp768",  "wasm": "halfkp768" },
+    { "feature": "sfnn_halfkahm2_1536_15_32_k3k3",           "ci": "sfnn-1536",          "release": "sfnn1536",   "wasm": "sfnn1536" },
+    { "feature": "sfnn_halfkahm2_1024_15_64_progress8kpabs", "ci": "sfnn-1024",          "release": "sfnn1024",   "wasm": "halfka1024" },
+    { "feature": "sfnn_halfkahm2_1024_15_64_progress8ek",    "ci": "sfnn-1024-ek",       "release": "sfnn1024ek", "wasm": "halfka1024ek" },
+    { "feature": "sfnn_halfkahm2_2304_15_64_progress8ek",    "ci": "sfnn-2304",          "release": "sfnn2304",   "wasm": "halfka2304" },
+    { "feature": "sfnn_ka2_2048_8_64_progress8x",            "ci": "tuyoura-micro",      "release": "ka2048",     "wasm": "ka2048" },
+    { "feature": "sfnn_ka2_4096_8_64_progress8x",            "ci": "tuyoura-mini",       "release": "ka4096",     "wasm": "ka4096" },
+    { "feature": "sfnn_halfkahm2_threat_1024_15_64_8gp",     "ci": "sfnn-threat",        "release": "sirius",     "wasm": "sirius" },
+    { "feature": "sfnn_halfkahm2txd_768_15_32_k3k3",         "ci": "sfnn-txd-rijin",     "release": "rijin",      "wasm": "rijin" },
+    { "feature": "p2nnue_halfkahm_1024_15_32_opn_kh",        "ci": "p2nnue-1024-opn-kh", "release": "p2shogi",    "wasm": "p2shogi" },
+    { "feature": "sfnn_halfkahm2_threat_1024_32_32_progress8", "ci": "threat32",         "release": "threat32",   "wasm": "threat32" }
+  ],
+  "parity": { "name": "yaneuraou-parity", "network": "nnue-kp", "extra_feature": "ref_check_time", "test_profile": "parity" },
+  "platforms": [
+    { "platform": "linux-amd64",   "os": "ubuntu-22.04",   "target": "x86_64-unknown-linux-gnu",  "rustflags": "-C target-cpu=x86-64-v3", "exe": "attic" },
+    { "platform": "linux-arm64",   "os": "ubuntu-22.04",   "target": "aarch64-unknown-linux-gnu", "rustflags": "-C target-cpu=generic",   "exe": "attic" },
+    { "platform": "macos-amd64",   "os": "macos-latest",   "target": "x86_64-apple-darwin",       "rustflags": "-C target-cpu=x86-64-v3", "exe": "attic" },
+    { "platform": "macos-arm64",   "os": "macos-latest",   "target": "aarch64-apple-darwin",      "rustflags": "-C target-cpu=apple-m1",  "exe": "attic" },
+    { "platform": "windows-amd64", "os": "windows-latest", "target": "x86_64-pc-windows-msvc",    "rustflags": "-C target-cpu=x86-64-v3", "exe": "attic.exe" },
+    { "platform": "windows-arm64", "os": "windows-latest", "target": "aarch64-pc-windows-msvc",   "rustflags": "-C target-cpu=generic",   "exe": "attic.exe" }
+  ]
+}

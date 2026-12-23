@@ -36,8 +36,8 @@
 //! The reference rebuilds everything at every evaluation; so does [`evaluate`], which
 //! stays the oracle. The search instead carries an [`Accumulator`] derived from an
 //! ancestor's when its node evaluates, by the rows the squares that changed between the
-//! two positions bring in and take out (see [`incremental`] and [`dirty`]), with the
-//! `f32` progress sum recomputed in the reference's order. [`evaluate_with`] reads it.
+//! two positions bring in and take out (see [`incremental`] and [`dirty`]).
+//! 進行度の境界付近は元の順序で加算する。
 
 mod api;
 mod dirty;

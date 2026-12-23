@@ -64,7 +64,7 @@ fn stack(rng: &mut Rng) -> Stack {
     w2.iter_mut().for_each(|w| *w = rng.range(-12, 12) as i8);
     Stack {
         w0_pairs: net::pairs(&w0, L1, FT),
-        w1_pairs: net::pairs(&w1, L3, L2_PAD),
+        w1_pairs: net::pairs_l2(&w1, L3, L2_PAD),
         b0,
         w0,
         b1,
@@ -87,7 +87,7 @@ fn opn_head(rng: &mut Rng) -> OpnHead {
     w2.iter_mut().for_each(|w| *w = rng.range(-12, 12) as i8);
     OpnHead {
         w0_pairs: net::pairs(&w0, OPN_L1, OPN_W),
-        w1_pairs: net::pairs(&w1, OPN_L2, OPN_L2IN_PAD),
+        w1_pairs: net::pairs_l2(&w1, OPN_L2, OPN_L2IN_PAD),
         b0,
         w0,
         b1,

@@ -43,7 +43,7 @@ use attic_storage::{LargePageBox, Zeroable};
 use crate::features::{
     FeatureIndex, FeatureSet, MAX_ACTIVE_FEATURES, active_features_into, diff_feature_sets,
 };
-use crate::transformer::{apply_diff, refresh_perspective};
+use crate::simd::transformer_kernel;
 use crate::types::{HIDDEN_SIZE, NnueNetwork};
 
 /// One cached refreshed half: the accumulation and the active-feature list it
@@ -181,14 +181,21 @@ impl FinnyCache {
             // order the sorted merge of the two lists would give.
             scratch_set.fill(pos, perspective);
             diff_feature_sets(&entry.active, scratch_set, removed, added);
-            apply_diff(&mut entry.accumulation, &net.ft_weights, added, removed);
+            transformer_kernel::apply_diff_and_copy(
+                &mut entry.accumulation,
+                dst,
+                &net.ft_weights,
+                added,
+                removed,
+            );
             // The old set becomes the next call's scratch, so the steady state
             // allocates and copies nothing.
             std::mem::swap(&mut entry.active, scratch_set);
         } else {
             active_features_into(pos, perspective, scratch_active);
-            refresh_perspective(
+            transformer_kernel::refresh_and_copy(
                 &mut entry.accumulation,
+                dst,
                 &net.ft_biases,
                 &net.ft_weights,
                 scratch_active,
@@ -196,8 +203,6 @@ impl FinnyCache {
             entry.active.fill(pos, perspective);
             entry.initialized = true;
         }
-
-        dst.copy_from_slice(&entry.accumulation);
     }
 }
 

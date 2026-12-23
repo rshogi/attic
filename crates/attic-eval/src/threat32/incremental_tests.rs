@@ -54,13 +54,14 @@ fn synthetic() -> Threat32Network {
         b2: small(b, 5000) as i32,
         w2: std::array::from_fn(|i| small(b << 48 | i as u64, 30) as i8),
     };
-    let model = Model {
+    let mut model = Model {
         id: super::model::next_model_id(),
         bias: (0..WIDTH).map(|c| small(c as u64 + 7, 40) as i16).collect(),
         primary: super::model::Table::zeroed(PRIMARY_ROWS * WIDTH),
         auxiliary: super::model::Table::zeroed(AUX_ROWS * WIDTH),
         networks: (0..NETWORKS as u64).map(dense).collect(),
         // Irregular mantissas, so the f32 sum depends on its order.
+        units: Vec::new(),
         king_piece: (0..SQ_NB * PIECE_DIMS)
             .map(|k| small(k as u64 ^ 0x5555, 1_000_000) as f32 * 1.37e-7)
             .collect(),
@@ -76,6 +77,7 @@ fn synthetic() -> Threat32Network {
             .collect(),
         attack_class: std::array::from_fn(|c| (c % ATTACK_CLASSES) as i32),
     };
+    model.prepare_progress();
     Threat32Network {
         model,
         packed: false,

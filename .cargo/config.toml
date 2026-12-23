@@ -1,4 +1,5 @@
 [alias]
+parity = "run --quiet -p xtask -- parity"
 xtask = "run --quiet -p xtask --"
 
 # Every build of this repo runs on the machine that produced it — binaries are

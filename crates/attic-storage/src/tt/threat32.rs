@@ -363,6 +363,7 @@ impl TTWriter<'_> {
         generation: u8,
         proven: bool,
     ) {
+        self.mark_written();
         self.cluster.save(
             self.index,
             signature_half(key),

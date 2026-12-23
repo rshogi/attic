@@ -28,9 +28,13 @@
 //! Ported from `p2nnue.cpp` (`load_network`, `read_fc`) and `p2nnue_opn.h`
 //! (`load_impl`).
 
+mod weights;
+
 use std::path::Path;
 
 use attic_storage::{ArenaLayout, ArenaSlice, LargePageArena, Section};
+
+pub(super) use weights::{pairs, pairs_l2};
 
 use super::features::{HALFKA_ROWS, PIECE_INPUTS};
 use super::reader::Reader;
@@ -174,17 +178,6 @@ fn read_file(path: &Path) -> Result<Vec<u8>, NnueError> {
         path: path.display().to_string(),
         source,
     })
-}
-
-/// Interleave a row-major `[out][inp]` `i8` matrix as `[inp / 2][out][2]` `i16`.
-pub(super) fn pairs(w: &[i8], out: usize, inp: usize) -> Aligned64<i16> {
-    let mut v = Aligned64::<i16>::zeroed(out * inp);
-    for o in 0..out {
-        for i in 0..inp {
-            v[(i / 2) * out * 2 + o * 2 + (i % 2)] = i16::from(w[o * inp + i]);
-        }
-    }
-    v
 }
 
 /// Check that the architecture string names `marker`, and remove it.
@@ -374,7 +367,7 @@ pub(super) fn load(nn: &Path, opn: &Path) -> Result<Loaded, NnueError> {
         r.i8s(&mut w2)?;
         stacks.push(Stack {
             w0_pairs: pairs(&w0, L1, FT),
-            w1_pairs: pairs(&w1, L3, L2_PAD),
+            w1_pairs: pairs_l2(&w1, L3, L2_PAD),
             b0,
             w0,
             b1,
@@ -452,7 +445,7 @@ pub(super) fn load(nn: &Path, opn: &Path) -> Result<Loaded, NnueError> {
         r.i8s(&mut w2)?;
         opn_heads.push(OpnHead {
             w0_pairs: pairs(&w0, OPN_L1, OPN_W),
-            w1_pairs: pairs(&w1, OPN_L2, OPN_L2IN_PAD),
+            w1_pairs: pairs_l2(&w1, OPN_L2, OPN_L2IN_PAD),
             b0,
             w0,
             b1,
