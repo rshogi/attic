@@ -25,11 +25,7 @@ pub(super) unsafe fn update(
 ) {
     let (out, inp) = (dst.as_mut_ptr(), src.as_ptr());
     let (p16, p8) = (primary.as_ptr(), aux.as_ptr());
-    prefetch_chunk(p16, p8, d, 0);
     for c in (0..WIDTH).step_by(CHUNK) {
-        if c + CHUNK < WIDTH {
-            prefetch_chunk(p16, p8, d, c + CHUNK);
-        }
         let mut acc = [_mm256_setzero_si256(); REGS];
         // SAFETY (every block below): `c + CHUNK <= WIDTH`, so each access stays inside
         // `src`, `dst` or a row of `WIDTH` columns, which the caller guarantees is
@@ -38,18 +34,7 @@ pub(super) unsafe fn update(
             for (k, a) in acc.iter_mut().enumerate() {
                 *a = _mm256_loadu_si256(inp.add(c + 16 * k).cast());
             }
-            for &r in d.add_primary {
-                let row = p16.add(r as usize * WIDTH + c);
-                for (k, a) in acc.iter_mut().enumerate() {
-                    *a = _mm256_add_epi16(*a, _mm256_loadu_si256(row.add(16 * k).cast()));
-                }
-            }
-            for &r in d.sub_primary {
-                let row = p16.add(r as usize * WIDTH + c);
-                for (k, a) in acc.iter_mut().enumerate() {
-                    *a = _mm256_sub_epi16(*a, _mm256_loadu_si256(row.add(16 * k).cast()));
-                }
-            }
+            // 新しく生じた利きから読み、駒配置を最後に加減算する。
             for &r in d.add_aux {
                 let row = p8.add(r as usize * WIDTH + c);
                 for (k, a) in acc.iter_mut().enumerate() {
@@ -64,6 +49,18 @@ pub(super) unsafe fn update(
                     *a = _mm256_sub_epi16(*a, w);
                 }
             }
+            for &r in d.add_primary {
+                let row = p16.add(r as usize * WIDTH + c);
+                for (k, a) in acc.iter_mut().enumerate() {
+                    *a = _mm256_add_epi16(*a, _mm256_loadu_si256(row.add(16 * k).cast()));
+                }
+            }
+            for &r in d.sub_primary {
+                let row = p16.add(r as usize * WIDTH + c);
+                for (k, a) in acc.iter_mut().enumerate() {
+                    *a = _mm256_sub_epi16(*a, _mm256_loadu_si256(row.add(16 * k).cast()));
+                }
+            }
             for (k, a) in acc.iter().enumerate() {
                 _mm256_storeu_si256(out.add(c + 16 * k).cast(), *a);
             }
@@ -71,12 +68,8 @@ pub(super) unsafe fn update(
     }
 }
 
-/// Asks for the `CHUNK` columns from `c` of every row of `d` (four cache lines of a
-/// transformer row, two of an auxiliary one), so that the rows, which are rarely
-/// cached (the tables are hundreds of megabytes), arrive while other work runs: the
-/// chunk before is summed, or (from [`super::prefetch`]) the caller computes something
-/// else. A prefetch reads nothing and cannot fault, and the addresses are formed with
-/// wrapping arithmetic, so any row number is safe here.
+/// 差分の進行度を計算する前に各行の先頭だけ先読みする。
+/// 範囲の検査は実際の加減算の直前に行う。
 #[inline(always)]
 pub(super) fn prefetch_chunk(p16: *const i16, p8: *const i8, d: &Delta, c: usize) {
     for &r in d.add_primary.iter().chain(d.sub_primary) {
@@ -182,30 +175,24 @@ pub(super) unsafe fn dense(
 /// The CPU must have AVX2.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn activate(input: &[i32; 32], out: &mut [u8; 64]) {
-    let (zero, top) = (_mm256_setzero_si256(), _mm256_set1_epi32(127));
-    let (lo, hi) = (_mm256_set1_epi32(-8192), _mm256_set1_epi32(8192));
-    let mut square = [zero; 4];
-    let mut linear = [zero; 4];
-    for k in 0..4 {
-        // SAFETY: `8 * k + 8 <= 32`.
-        let x = unsafe { _mm256_loadu_si256(input.as_ptr().add(8 * k).cast()) };
-        let c = _mm256_min_epi32(_mm256_max_epi32(x, lo), hi);
-        square[k] = _mm256_min_epi32(_mm256_srli_epi32::<19>(_mm256_mullo_epi32(c, c)), top);
-        linear[k] = _mm256_min_epi32(_mm256_srli_epi32::<6>(_mm256_max_epi32(c, zero)), top);
-    }
-    // Two lane-wise packs leave the dwords in the order 0 4 1 5 2 6 3 7.
-    let order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
-    let pack = |v: [__m256i; 4]| {
-        let words = (
-            _mm256_packs_epi32(v[0], v[1]),
-            _mm256_packs_epi32(v[2], v[3]),
-        );
-        _mm256_permutevar8x32_epi32(_mm256_packus_epi16(words.0, words.1), order)
-    };
-    // SAFETY: two 32-byte stores into the 64 bytes of `out`.
+    // 飽和が起きる領域では、二乗は既に上限、線形も符号で確定する。
+    // 32個の入力と64個の出力の範囲内で、16ビット上位積を使う。
     unsafe {
-        _mm256_storeu_si256(out.as_mut_ptr().cast(), pack(square));
-        _mm256_storeu_si256(out.as_mut_ptr().add(32).cast(), pack(linear));
+        let src = input.as_ptr().cast::<__m256i>();
+        let a = _mm256_packs_epi32(_mm256_loadu_si256(src), _mm256_loadu_si256(src.add(1)));
+        let b = _mm256_packs_epi32(
+            _mm256_loadu_si256(src.add(2)),
+            _mm256_loadu_si256(src.add(3)),
+        );
+        let square = |v| _mm256_srli_epi16::<3>(_mm256_mulhi_epi16(v, v));
+        let linear = |v| _mm256_srai_epi16::<6>(v);
+        let pack = |x, y| {
+            let bytes = _mm256_max_epi8(_mm256_setzero_si256(), _mm256_packs_epi16(x, y));
+            _mm256_permutevar8x32_epi32(bytes, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7))
+        };
+        let dst = out.as_mut_ptr().cast::<__m256i>();
+        _mm256_storeu_si256(dst, pack(square(a), square(b)));
+        _mm256_storeu_si256(dst.add(1), pack(linear(a), linear(b)));
     }
 }
 

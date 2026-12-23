@@ -551,6 +551,9 @@ fn mul_hi64(a: u64, b: u64) -> u64 {
 pub struct TranspositionTable {
     /// Allocated clusters, empty until [`Self::resize`].
     table: ClusterArray,
+    // 1クラスタに1ビット。全枠が初期値とわかる場合だけ参照を省く。
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    touched: Box<[AtomicU8]>,
     /// Generation counter, bumped once per [`Self::new_search`]. Only the low
     /// [`GENERATION_BITS`] bits are significant.
     generation8: AtomicU8,
@@ -567,6 +570,8 @@ impl TranspositionTable {
     pub fn new() -> Self {
         TranspositionTable {
             table: ClusterArray::empty(),
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            touched: Box::default(),
             generation8: AtomicU8::new(0),
         }
     }
@@ -621,11 +626,21 @@ impl TranspositionTable {
         // Drop the old region first so the two never coexist in memory.
         self.table = ClusterArray::empty();
         self.table = ClusterArray::alloc(new_cluster_count);
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        {
+            self.touched = (0..new_cluster_count.div_ceil(8))
+                .map(|_| AtomicU8::new(0))
+                .collect();
+        }
     }
 
     /// Zero every entry and reset the generation on the calling thread.
     pub fn clear(&mut self) {
         *self.generation8.get_mut() = 0;
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        for mark in &mut self.touched {
+            *mark.get_mut() = 0;
+        }
         let bytes = self.table_bytes();
         // SAFETY: `&mut self` excludes every other access to the table, and the
         // range is the whole of it.
@@ -650,6 +665,10 @@ impl TranspositionTable {
             return;
         }
         let thread_count = thread_count.max(1);
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        for mark in &mut self.touched {
+            *mark.get_mut() = if thread_count == 1 { 0 } else { u8::MAX };
+        }
         let bytes = self.table_bytes();
         std::thread::scope(|s| {
             for i in 0..thread_count {
@@ -787,6 +806,8 @@ impl TranspositionTable {
         TTWriter {
             cluster: &self.table[slot.cluster],
             index: slot.entry,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            mark: (&self.touched[slot.cluster >> 3], 1 << (slot.cluster & 7)),
         }
     }
 
@@ -825,6 +846,18 @@ impl TranspositionTable {
         );
 
         let ci = self.cluster_index(index_key, side_to_move);
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        if self.touched[ci >> 3].load(REL) & (1 << (ci & 7)) == 0 {
+            // 初期状態では照合キー0でも空き。4枠の置換優先度は同点。
+            return (
+                false,
+                TTData::none(),
+                TtSlot {
+                    cluster: ci,
+                    entry: 0,
+                },
+            );
+        }
         let generation = self.generation8.load(REL);
         let (found, data, entry) = self.table[ci].probe(signature, generation, rebuilds);
         (found, data, TtSlot { cluster: ci, entry })
@@ -886,9 +919,21 @@ pub struct TtSlot {
 pub struct TTWriter<'a> {
     cluster: &'a Cluster,
     index: usize,
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    mark: (&'a AtomicU8, u8),
 }
 
 impl TTWriter<'_> {
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[inline]
+    fn mark_written(&self) {
+        // 保持中の書き手からの遅延書き込みも含む。隣のビットを上書きしない。
+        let (flags, mask) = self.mark;
+        if flags.load(REL) & mask == 0 {
+            flags.fetch_or(mask, REL);
+        }
+    }
+
     /// Store data into the targeted entry, subject to the replacement policy
     /// (`TTWriter::write`). `key` is the full 64-bit position key (its low 21
     /// bits become the stored tag; under threat32 the whole key, as the 128-bit
@@ -911,6 +956,8 @@ impl TTWriter<'_> {
         self.cluster.save(
             self.index, key, value, pv, bound, depth, mv, eval, generation,
         );
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        self.mark_written();
         #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         self.cluster.save(
             self.index, key, value, pv, bound, depth, mv, eval, generation, false,

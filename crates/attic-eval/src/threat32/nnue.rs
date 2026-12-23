@@ -316,6 +316,7 @@ pub(super) fn load(path: &Path, dir: &Path, len: u64) -> Result<Model, NnueError
         model.attack_class,
     ) = tables;
     model.validate()?;
+    model.prepare_progress();
     Ok(model)
 }
 
@@ -371,6 +372,7 @@ fn read_network<R: Read>(r: &mut Le<R>, arch: &str) -> Result<Model, NnueError> 
         primary,
         auxiliary,
         networks,
+        units: Vec::new(),
         king_piece: Vec::new(),
         bases: Vec::new(),
         relations: Vec::new(),
