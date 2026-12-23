@@ -30,13 +30,16 @@ mod neon;
 #[cfg_attr(
     any(
         all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "aarch64", target_feature = "neon")
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "wasm32", target_feature = "simd128")
     ),
     allow(dead_code)
 )]
 mod portable;
 #[cfg(test)]
 mod tests;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm;
 
 use super::net::{FT_CLAMP, FT_KS, FT_MS, FT_TRS};
 use super::threat::THREAT_OUT;
@@ -48,7 +51,11 @@ pub(super) const NNZ_SLACK: usize = 8;
 /// For every 8-bit mask, the positions of its set bits in ascending order (the
 /// rest zero).
 #[cfg_attr(
-    not(any(target_feature = "avx2", target_feature = "neon")),
+    not(any(
+        target_feature = "avx2",
+        target_feature = "neon",
+        target_feature = "simd128"
+    )),
     allow(dead_code)
 )]
 static NNZ_LUT: [[u16; 8]; 256] = {
@@ -83,6 +90,80 @@ static NNZ_LUT: [[u16; 8]; 256] = {
 /// column 32), their stores inside `out`, and each step stores eight indices at
 /// `nnz[len..len + 8]` while `len` grows by at most eight per step of 16 columns,
 /// so the last store ends at or before `len + out.len() / 2`.
+/// Like [`transform_nnz`], writing into uninitialised `out` and `nnz` buffers to
+/// avoid redundant stack zeroing on every evaluation.
+#[inline]
+pub(super) fn transform_nnz_uninit(
+    a: &[i16],
+    thr: Option<&[i16; THREAT_OUT]>,
+    out: &mut [std::mem::MaybeUninit<i16>],
+    nnz: &mut [std::mem::MaybeUninit<u16>],
+    len: usize,
+    base: u16,
+) -> usize {
+    let half = a.len() / 2;
+    assert!(
+        out.len() == half
+            && half.is_multiple_of(16)
+            && len + half / 2 + NNZ_SLACK <= nnz.len()
+            && usize::from(base) + half / 2 <= 1 << 16
+    );
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    // SAFETY: AVX2 is enabled at compile time; bounds are asserted above and
+    // `transform_nnz_ptr` writes every element of `out[..half]` and `nnz[len..new_len]`.
+    unsafe {
+        avx2::transform_nnz_ptr(
+            a.as_ptr(),
+            half,
+            thr,
+            out.as_mut_ptr().cast(),
+            nnz.as_mut_ptr().cast(),
+            len,
+            base,
+        )
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: WASM SIMD128 is enabled at compile time; bounds are asserted above.
+    unsafe {
+        wasm::transform_nnz_ptr(
+            a.as_ptr(),
+            half,
+            thr,
+            out.as_mut_ptr().cast(),
+            nnz.as_mut_ptr().cast(),
+            len,
+            base,
+        )
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
+    {
+        for x in out.iter_mut() {
+            x.write(0);
+        }
+        for x in nnz[len..].iter_mut() {
+            x.write(0);
+        }
+        // SAFETY: `out` and `nnz[len..]` were just initialised above; `nnz[..len]` was
+        // initialised by prior calls.
+        let (out_init, nnz_init) = unsafe {
+            (
+                std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<i16>(), out.len()),
+                std::slice::from_raw_parts_mut(nnz.as_mut_ptr().cast::<u16>(), nnz.len()),
+            )
+        };
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        unsafe {
+            neon::transform_nnz(a, thr, out_init, nnz_init, len, base)
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+        portable::transform_nnz(a, thr, out_init, nnz_init, len, base)
+    }
+}
+
+#[cfg(test)]
 #[inline]
 pub(super) fn transform_nnz(
     a: &[i16],
@@ -110,9 +191,15 @@ pub(super) fn transform_nnz(
     unsafe {
         neon::transform_nnz(a, thr, out, nnz, len, base)
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: WASM SIMD128 is enabled at compile time; as above.
+    unsafe {
+        wasm::transform_nnz(a, thr, out, nnz, len, base)
+    }
     #[cfg(not(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "aarch64", target_feature = "neon")
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     portable::transform_nnz(a, thr, out, nnz, len, base)
 }
@@ -167,9 +254,15 @@ pub(super) unsafe fn first_layer<const N: usize>(
     unsafe {
         neon::first_layer(x, nnz, w, bias, out)
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: WASM SIMD128 is enabled at compile time; as above.
+    unsafe {
+        wasm::first_layer(x, nnz, w, bias, out)
+    }
     #[cfg(not(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "aarch64", target_feature = "neon")
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     portable::first_layer(x, nnz, w, bias, out)
 }

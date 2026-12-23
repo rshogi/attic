@@ -27,11 +27,11 @@
 use attic_state::{Color, Position};
 
 use super::accumulator::{
-    Accumulator, FinnyCache, KB16, MoveDelta, add_threat_row, opn_slot, packed, refresh_entry,
+    Accumulator, FinnyCache, KB16, MoveDelta, apply_threat_and_kh, opn_slot, packed, refresh_entry,
     rows_into, slot,
 };
-use super::threat::{self, THREAT_OUT};
-use super::{P2Network, add_kh_row, kh};
+use super::threat;
+use super::{P2Network, kh};
 
 /// How many plies up a transformer catch-up looks for its source before it falls
 /// back to the Finny table. Each ply moves at most two items out and two in.
@@ -208,32 +208,29 @@ fn threat_from(cur: &mut Accumulator, src: Option<&Accumulator>, net: &P2Network
     let group = net.bucket_group[cur.bucket as usize];
     cur.threat_group = group;
     let edges = cur.edges.as_slice();
+    let tables = threat::tables();
     for persp in [Color::Black, Color::White] {
         let p = persp.index();
         let mirror = cur.frames[p].mirror;
-        let acc = &mut cur.threat[p];
-        match src {
+        let (base, old_edges) = match src {
             Some(a) if a.threat_group == group && a.frames[p].mirror == mirror => {
-                *acc = a.threat[p];
-                threat::diff(a.edges.as_slice(), edges, |e, sign| {
-                    add_threat_row(
-                        acc,
-                        net.threat_row(group, threat::row(e, persp, mirror)),
-                        sign,
-                    )
-                });
+                (Some(&a.threat[p]), Some(a.edges.as_slice()))
             }
-            _ => {
-                *acc = [0; THREAT_OUT];
-                for &e in edges {
-                    add_threat_row(acc, net.threat_row(group, threat::row(e, persp, mirror)), 1);
-                }
-            }
-        }
-        cur.kh_thr[p] = cur.threat[p];
-        for &f in &feats[p][..count[p]] {
-            add_kh_row(&mut cur.kh_thr[p], net.kh.row(f));
-        }
+            _ => (None, None),
+        };
+        apply_threat_and_kh(
+            base,
+            &mut cur.threat[p],
+            &mut cur.kh_thr[p],
+            old_edges,
+            edges,
+            net,
+            group,
+            persp,
+            mirror,
+            tables,
+            &feats[p][..count[p]],
+        );
     }
     cur.threat_ok = true;
     cur.kh_ok = true;
