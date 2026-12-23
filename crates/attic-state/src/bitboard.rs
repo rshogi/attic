@@ -19,6 +19,9 @@ use crate::color::Color;
 use crate::movegen::{GOLD_STEPS, KING_STEPS, KNIGHT_STEPS, PAWN_STEPS, SILVER_STEPS};
 use crate::square::Square;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod simd128;
+
 /// The number of board squares (and meaningful low bits).
 const N: usize = Square::COUNT; // 81
 /// Files per board (= ranks per board); an index is `file * RANKS + rank`.
@@ -443,10 +446,17 @@ fn lane_eq(a: [u64; 2], b: [u64; 2]) -> bool {
     a[0] == b[0] && a[1] == b[1]
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
 fn lane_byte_reverse(a: [u64; 2]) -> [u64; 2] {
     [a[1].swap_bytes(), a[0].swap_bytes()]
 }
+
+// WebAssembly has no byte-swap instruction, so this is one `i8x16.shuffle`.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use simd128::lane_byte_reverse;
 
 #[cfg(not(target_arch = "x86_64"))]
 fn lane_byte_reverse_if(a: [u64; 2], reverse: bool) -> [u64; 2] {
@@ -1476,6 +1486,23 @@ fn rook_rank(s: usize, occ: Bitboard) -> Bitboard {
     let mask_lo = QUGIY_ROOK_MASK[s][0].p;
     let mask_hi = QUGIY_ROOK_MASK[s][1].p;
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    return Bitboard {
+        p: simd128::rook_rank(occ.p, mask_lo, mask_hi),
+    };
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    rook_rank_lanes(occ, mask_lo, mask_hi)
+}
+
+/// [`rook_rank`] on the two-lane helpers: the form every target but
+/// WebAssembly SIMD128 runs, and that one's oracle in the tests.
+#[cfg_attr(
+    all(target_arch = "wasm32", target_feature = "simd128", not(test)),
+    allow(dead_code)
+)]
+#[inline(always)]
+fn rook_rank_lanes(occ: Bitboard, mask_lo: [u64; 2], mask_hi: [u64; 2]) -> Bitboard {
     let rocc = lane_byte_reverse(occ.p);
     let (hi, lo) = lane_unpack(rocc, occ.p);
     let hi = lane_and(hi, mask_hi);
@@ -1498,6 +1525,23 @@ pub fn bishop_attacks(sq: Square, occ: Bitboard) -> Bitboard {
     let mask_lo = QUGIY_BISHOP_MASK[s][0].p;
     let mask_hi = QUGIY_BISHOP_MASK[s][1].p;
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    return Bitboard {
+        p: simd128::bishop_attacks(occ.p, &mask_lo, &mask_hi),
+    };
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    bishop_attacks_lanes(occ, mask_lo, mask_hi)
+}
+
+/// [`bishop_attacks`] on the `Bitboard256` helpers: the form every target but
+/// WebAssembly SIMD128 runs, and that one's oracle in the tests.
+#[cfg_attr(
+    all(target_arch = "wasm32", target_feature = "simd128", not(test)),
+    allow(dead_code)
+)]
+#[inline(always)]
+fn bishop_attacks_lanes(occ: Bitboard, mask_lo: [u64; 4], mask_hi: [u64; 4]) -> Bitboard {
     let occ2 = bb256_broadcast(occ.p);
     let rocc2 = bb256_broadcast(lane_byte_reverse(occ.p));
 
@@ -1598,6 +1642,10 @@ mod tests {
     use super::*;
     use crate::movegen::{dr_sign_for, movement, step_signed};
     use crate::piece::{Piece, PieceKind};
+
+    mod set_ops;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    mod simd128_sliders;
 
     fn all_squares() -> impl Iterator<Item = Square> {
         (0..Square::COUNT as u8).map(|i| Square::from_index(i).unwrap())
@@ -2020,79 +2068,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn empty_and_single_square() {
-        assert!(Bitboard::empty().is_empty());
-        assert_eq!(Bitboard::empty().popcount(), 0);
-        for sq in all_squares() {
-            let bb = Bitboard::from_square(sq);
-            assert!(!bb.is_empty());
-            assert_eq!(bb.popcount(), 1);
-            assert!(bb.test(sq));
-            assert_eq!(bb.squares().next(), Some(sq));
-        }
-    }
-
-    #[test]
-    fn set_and_clear_round_trip() {
-        let mut bb = Bitboard::empty();
-        let a = Square::new(3, 5).unwrap();
-        let b = Square::new(8, 0).unwrap();
-        bb.set(a);
-        bb.set(b);
-        assert!(bb.test(a) && bb.test(b));
-        assert_eq!(bb.popcount(), 2);
-        bb.clear(a);
-        assert!(!bb.test(a) && bb.test(b));
-        assert_eq!(bb.popcount(), 1);
-    }
-
-    #[test]
-    fn from_raw_masks_high_bits() {
-        let bb = Bitboard::from_raw(u128::MAX);
-        assert_eq!(bb.raw(), BOARD_MASK);
-        assert_eq!(bb.popcount(), Square::COUNT as u32);
-    }
-
-    #[test]
-    fn bitwise_ops() {
-        let a = Bitboard::from_square(Square::new(0, 0).unwrap());
-        let b = Bitboard::from_square(Square::new(1, 1).unwrap());
-        assert_eq!((a | b).popcount(), 2);
-        assert_eq!((a & b).popcount(), 0);
-        assert_eq!((a ^ b).popcount(), 2);
-        assert_eq!(((a | b) & a), a);
-        let full = !Bitboard::empty();
-        assert_eq!(full.raw(), BOARD_MASK);
-        assert_eq!((!a).popcount(), Square::COUNT as u32 - 1);
-        assert!(!(!a).test(Square::new(0, 0).unwrap()));
-
-        let mut c = a;
-        c |= b;
-        c &= b;
-        c ^= b;
-        assert!(c.is_empty());
-    }
-
-    #[test]
-    fn iterator_is_ascending_index_order() {
-        let squares = [
-            Square::new(8, 8).unwrap(),
-            Square::new(0, 0).unwrap(),
-            Square::new(4, 3).unwrap(),
-            Square::new(1, 7).unwrap(),
-        ];
-        let mut bb = Bitboard::empty();
-        for &sq in &squares {
-            bb.set(sq);
-        }
-        let got: Vec<u8> = bb.squares().map(|s| s.index()).collect();
-        let mut want: Vec<u8> = squares.iter().map(|s| s.index()).collect();
-        want.sort_unstable();
-        assert_eq!(got, want);
-        assert_eq!(bb.squares().len(), squares.len());
     }
 
     /// The step-only attack set of `piece` on `from`, walked from the movement

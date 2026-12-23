@@ -21,10 +21,11 @@
 
 use std::path::Path;
 
-use super::threat::{EdgeList, THREAT_OUT, attacks_of};
-use crate::types::NnueError;
 use attic_state::bitboard::king_attacks;
 use attic_state::{Bitboard, Color, PieceKind, Position, Square};
+
+use super::threat::{BoardAttacks, EdgeList, THREAT_OUT};
+use crate::types::NnueError;
 
 const K1_DIMS: usize = 64;
 const H_DIMS: usize = 78;
@@ -200,6 +201,12 @@ impl Kh {
         &self.weights[feature as usize]
     }
 
+    /// Every row, by feature.
+    #[inline]
+    pub(super) fn rows(&self) -> &[[i16; THREAT_OUT]] {
+        &self.weights[..]
+    }
+
     #[inline]
     pub(super) fn active(&self) -> bool {
         self.k_on || self.h_on
@@ -214,12 +221,13 @@ impl Kh {
     ) {
         *n = [0, 0];
         if self.active() {
-            self.scan(pos, out, n, None);
+            self.scan(pos, out, n, &mut BoardAttacks::new());
         }
     }
 
     /// [`Self::features`], and `pos`'s threat edges built into `edges` from the
     /// same attack sets.
+    #[cfg(test)]
     pub(super) fn features_and_edges(
         &self,
         pos: &Position,
@@ -227,12 +235,27 @@ impl Kh {
         n: &mut [usize; 2],
         edges: &mut EdgeList,
     ) {
+        let mut ba = BoardAttacks::new();
+        self.features_and_edges_with(pos, out, n, edges, &mut ba);
+    }
+
+    /// [`Self::features_and_edges`], with `ba` as the attack sets' storage.
+    #[inline]
+    pub(super) fn features_and_edges_with(
+        &self,
+        pos: &Position,
+        out: &mut [[u16; MAX_FEATURES]; 2],
+        n: &mut [usize; 2],
+        edges: &mut EdgeList,
+        ba: &mut BoardAttacks,
+    ) {
         *n = [0, 0];
         if self.active() {
-            self.scan(pos, out, n, Some(edges));
+            self.scan(pos, out, n, ba);
         } else {
-            edges.build(pos);
+            ba.fill(pos, |_, _| {});
         }
+        edges.build_from(ba);
     }
 
     fn scan(
@@ -240,52 +263,39 @@ impl Kh {
         pos: &Position,
         out: &mut [[u16; MAX_FEATURES]; 2],
         n: &mut [usize; 2],
-        mut edges: Option<&mut EdgeList>,
+        ba: &mut BoardAttacks,
     ) {
         let board = pos.board();
         let occ = board.occupied();
         let king_sq = [pos.king_square(Color::Black), pos.king_square(Color::White)];
-        let mut kings = Bitboard::EMPTY;
+        // The empty squares around each colour's king: what K counts attacks on.
         let mut king_empty_neigh = [Bitboard::EMPTY; 2];
-        for (ci, kc) in [Color::Black, Color::White].into_iter().enumerate() {
-            if let Some(k) = king_sq[ci] {
-                kings.set(k);
-                if self.k_on {
+        if self.k_on {
+            for (ci, kc) in [Color::Black, Color::White].into_iter().enumerate() {
+                if let Some(k) = king_sq[ci] {
                     king_empty_neigh[ci] = king_attacks(kc, k).and_not(occ);
                 }
             }
         }
-        let nonking = occ.and_not(kings);
-        if let Some(e) = edges.as_deref_mut() {
-            e.len = 0;
-        }
         // Per colour: the squares it attacks, and (for K) how many times on the
-        // enemy king's empty neighbour squares, as a 3-bit saturating counter.
+        // other king's empty neighbours, as a bit-sliced counter saturating at 3:
+        // `b0 + 2 b1`, or 3 where `sat`. The count does not depend on the order the
+        // pieces are visited in.
         let mut any = [Bitboard::EMPTY; 2];
         let mut b0 = [Bitboard::EMPTY; 2];
         let mut b1 = [Bitboard::EMPTY; 2];
         let mut sat = [Bitboard::EMPTY; 2];
-        for sq in occ.squares() {
-            let pc = board.get(sq).expect("occupied square holds a piece");
-            let c = pc.color.index();
-            let a = attacks_of(pc, sq, occ);
+        ba.fill(pos, |c, a| {
             any[c] |= a;
-            if let Some(e) = edges.as_deref_mut()
-                && pc.kind != PieceKind::King
-            {
-                e.push_from(pos, pc, sq, a & nonking);
+            let ka = a & king_empty_neigh[1 - c];
+            if !ka.is_empty() {
+                let c0 = b0[c] & ka;
+                b0[c] ^= ka;
+                let c1 = b1[c] & c0;
+                b1[c] ^= c0;
+                sat[c] |= c1;
             }
-            if self.k_on {
-                let ka = a & king_empty_neigh[1 - c];
-                if !ka.is_empty() {
-                    let c0 = b0[c] & ka;
-                    b0[c] ^= ka;
-                    let c1 = b1[c] & c0;
-                    b1[c] ^= c0;
-                    sat[c] |= c1;
-                }
-            }
-        }
+        });
         let count3 = |c: usize, t: Square| -> u16 {
             if sat[c].test(t) {
                 3
@@ -294,15 +304,14 @@ impl Kh {
             }
         };
         if self.k_on {
+            // `KING_NEIGH`'s direction `d` is `7 - d` as White sees it.
             for (kci, kc) in [Color::Black, Color::White].into_iter().enumerate() {
                 let Some(k) = king_sq[kci] else {
                     continue;
                 };
-                let enemy = 1 - kci;
-                let neigh = &KING_NEIGH[k.index() as usize];
-                let side_b = u16::from(kc != Color::Black);
-                let side_w = 1 - side_b;
-                for (d, &sq_idx) in neigh.iter().enumerate() {
+                // `kc`'s own perspective counts it as side 0, the other as side 1.
+                let (own, other) = (kc.index(), kc.flip().index());
+                for (d, &sq_idx) in KING_NEIGH[k.index() as usize].iter().enumerate() {
                     if sq_idx == u8::MAX {
                         continue;
                     }
@@ -310,19 +319,22 @@ impl Kh {
                     if occ.test(t) {
                         continue;
                     }
-                    let e = count3(enemy, t);
-                    out[0][n[0]] = side_b * 32 + d as u16 * 4 + e;
-                    n[0] += 1;
-                    out[1][n[1]] = side_w * 32 + (7 - d) as u16 * 4 + e;
-                    n[1] += 1;
+                    let e = count3(1 - kci, t);
+                    let dir = [d as u16, 7 - d as u16];
+                    out[own][n[own]] = dir[own] * 4 + e;
+                    n[own] += 1;
+                    out[other][n[other]] = 32 + dir[other] * 4 + e;
+                    n[other] += 1;
                 }
             }
         }
         if self.h_on {
+            let kings = occ.and_not(ba.nonking);
             for c in [Color::Black, Color::White] {
                 let ci = c.index();
                 // Hanging: the other side attacks it and none of its own defends it.
-                let hang = (board.pieces_color(c) & any[1 - ci]).and_not(any[ci] | kings);
+                let own = board.pieces_color(c);
+                let hang = (own & any[1 - ci]).and_not(any[ci] | kings);
                 let side_b = u16::from(c == Color::White);
                 for sq in hang.squares() {
                     let pc = board.get(sq).expect("occupied square holds a piece");
@@ -360,3 +372,6 @@ fn piece_index(kind: PieceKind, promoted: bool) -> u16 {
         (PieceKind::King, _) => unreachable!("kings are never hanging pieces"),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -52,6 +52,10 @@ mod finny;
     feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 mod loader;
+// The load-time lane renumbering that makes fc_0's sparse input sparser (every SFNN shape but
+// Sirius's, whose threat rows span all lanes).
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+mod lane_order;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",

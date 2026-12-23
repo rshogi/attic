@@ -23,9 +23,18 @@ use std::arch::x86_64::*;
 use crate::features::FeatureIndex;
 use crate::types::HIDDEN_SIZE;
 
-pub(super) const LANES: usize = 16;
-pub(super) const TILE_REGS: usize = 8;
-pub(super) const TILE: usize = TILE_REGS * LANES;
+mod derive;
+#[cfg(test)]
+mod tests;
+
+// Which kernels have a caller depends on the target features and the shape, as with the
+// `dead_code` allowance on this module.
+#[allow(unused_imports)]
+pub use derive::*;
+
+const LANES: usize = 16;
+const TILE_REGS: usize = 8;
+const TILE: usize = TILE_REGS * LANES;
 const _: () = assert!(HIDDEN_SIZE.is_multiple_of(TILE));
 
 /// # Safety
@@ -327,12 +336,3 @@ pub unsafe fn refresh_and_copy(
         }
     }
 }
-
-#[path = "avx2_derive.rs"]
-mod avx2_derive;
-#[allow(unused_imports)]
-pub use avx2_derive::*;
-
-#[cfg(test)]
-#[path = "avx2_tests.rs"]
-mod tests;

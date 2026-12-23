@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="1028" viewBox="0 0 1060 1028" role="img" aria-labelledby="title">
+<title id="title">Search speed · Attic 10.0.1 vs YaneuraOu AVX2 = 1.00×</title>
+<rect width="1060" height="1028" rx="12" fill="#f8fafc"/>
+<g font-family="system-ui,sans-serif" fill="#163047">
+<text x="22" y="33" font-size="20" font-weight="600">Search speed · Attic 10.0.1 vs YaneuraOu AVX2 = 1.00×</text>
+<rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>
+<text x="45" y="63" font-size="14">YaneuraOu AVX2 (1.00×)</text>
+<rect x="290" y="51" width="13" height="13" rx="2" fill="#087b70"/>
+<text x="311" y="63" font-size="14">Attic 10.0.1 AVX2</text>
+<rect x="520" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>
+<text x="541" y="63" font-size="14">Attic 10.0.1 WASM (SIMD128)</text>
+<rect x="13" y="82" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="106" font-family="monospace" font-size="14.5">nnue_kp_256x2_32_32</text><text x="24" y="129" font-size="13" fill="#516577">96 runs</text>
+<rect x="415" y="94" width="219.87" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="644.87" y="107" font-size="14">1.00×</text>
+<rect x="415" y="117" width="275.25" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="700.25" y="130" font-size="14">1.25×</text>
+<rect x="415" y="140" width="233.74" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="658.74" y="153" font-size="14">1.06×</text>
+<rect x="13" y="176" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="200" font-family="monospace" font-size="14.5">nnue_halfkp_128x2_32_32</text><text x="24" y="223" font-size="13" fill="#516577">96 runs</text>
+<rect x="415" y="188" width="219.87" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="644.87" y="201" font-size="14">1.00×</text>
+<rect x="415" y="211" width="265.77" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="690.77" y="224" font-size="14">1.21×</text>
+<rect x="415" y="234" width="146.81" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="571.81" y="247" font-size="14">0.67×</text>
+<rect x="13" y="270" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="294" font-family="monospace" font-size="14.5">nnue_halfkp_256x2_32_32</text><text x="24" y="317" font-size="13" fill="#516577">96 runs</text>
+<rect x="415" y="282" width="219.87" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="644.87" y="295" font-size="14">1.00×</text>
+<rect x="415" y="305" width="276.52" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="701.52" y="318" font-size="14">1.26×</text>
+<rect x="415" y="328" width="137.87" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="562.87" y="341" font-size="14">0.63×</text>
+<rect x="13" y="364" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="388" font-family="monospace" font-size="14.5">nnue_halfkp_768x2_16_64</text><text x="24" y="411" font-size="13" fill="#516577">96 runs</text>
+<rect x="415" y="376" width="219.87" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="644.87" y="389" font-size="14">1.00×</text>
+<rect x="415" y="399" width="307.67" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="732.67" y="412" font-size="14">1.40×</text>
+<rect x="415" y="422" width="209.37" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="634.37" y="435" font-size="14">0.95×</text>
+<rect x="13" y="458" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="482" font-family="monospace" font-size="14.5">sfnn_halfkahm2_1024_15_64_progress8kpabs</text><text x="24" y="505" font-size="13" fill="#516577">96 runs</text>
+<rect x="415" y="470" width="219.87" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="644.87" y="483" font-size="14">1.00×</text>
+<rect x="415" y="493" width="335.12" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="760.12" y="506" font-size="14">1.52×</text>
+<rect x="415" y="516" width="190.47" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="615.47" y="529" font-size="14">0.87×</text>
+<rect x="13" y="552" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="576" font-family="monospace" font-size="14.5">sfnn_halfkahm2_1024_15_64_progress8ek</text><text x="24" y="599" font-size="13" fill="#516577">10 runs</text>
+<rect x="415" y="564" width="219.87" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="644.87" y="577" font-size="14">1.00×</text>
+<rect x="415" y="587" width="338.24" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="763.24" y="600" font-size="14">1.54×</text>
+<rect x="415" y="610" width="186.40" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="611.40" y="623" font-size="14">0.85×</text>
+<rect x="13" y="646" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="670" font-family="monospace" font-size="14.5">sfnn_halfkahm2_1536_15_32_k3k3</text><text x="24" y="693" font-size="13" fill="#516577">10 runs</text>
+<rect x="415" y="658" width="219.87" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="644.87" y="671" font-size="14">1.00×</text>
+<rect x="415" y="681" width="357.38" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="782.38" y="694" font-size="14">1.63×</text>
+<rect x="415" y="704" width="182.22" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="607.22" y="717" font-size="14">0.83×</text>
+<rect x="13" y="740" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="764" font-family="monospace" font-size="14.5">sfnn_halfkahm2_2304_15_64_progress8ek</text><text x="24" y="787" font-size="13" fill="#516577">96 runs</text>
+<rect x="415" y="752" width="219.87" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="644.87" y="765" font-size="14">1.00×</text>
+<rect x="415" y="775" width="408.15" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="833.15" y="788" font-size="14">1.86×</text>
+<rect x="415" y="798" width="216.87" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="641.87" y="811" font-size="14">0.99×</text>
+<rect x="13" y="834" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="858" font-family="monospace" font-size="14.5">sfnn_ka2_2048_8_64_progress8x</text><text x="24" y="881" font-size="13" fill="#516577">96 runs</text>
+<rect x="415" y="846" width="219.87" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="644.87" y="859" font-size="14">1.00×</text>
+<rect x="415" y="869" width="409.77" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="834.77" y="882" font-size="14">1.86×</text>
+<rect x="415" y="892" width="232.80" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="657.80" y="905" font-size="14">1.06×</text>
+<rect x="13" y="928" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="952" font-family="monospace" font-size="14.5">sfnn_ka2_4096_8_64_progress8x</text><text x="24" y="975" font-size="13" fill="#516577">96 runs</text>
+<rect x="415" y="940" width="219.87" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="644.87" y="953" font-size="14">1.00×</text>
+<rect x="415" y="963" width="510.00" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="935.00" y="976" font-size="14">2.32×</text>
+<rect x="415" y="986" width="276.22" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="701.22" y="999" font-size="14">1.26×</text>
+</g>
+</svg>

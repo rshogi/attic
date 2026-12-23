@@ -37,7 +37,7 @@
 //! many bytes by pairing lane `j` with lane `j + HIDDEN_SIZE/2`, clamping each
 //! to `[0, 254]` — the post-×2-scale analogue of `[0, 127]` — then multiplying
 //! and shifting right by 9. The two perspectives are laid out
-//! `[stm-half | ~stm-half]`.
+//! `[stm-half | ~stm-half]`. It is in the `output` submodule.
 
 use attic_state::{Color, Move, Position};
 
@@ -46,16 +46,17 @@ use crate::features::{
     FeatureIndex, MoveDelta, active_features, changed_indices, requires_full_refresh,
 };
 use crate::finny::FinnyCache;
-#[cfg(any(
-    feature = "sfnn",
-    all(target_arch = "x86_64", target_feature = "avx2"),
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
-use crate::simd::post_ft_kernel;
 use crate::simd::transformer_kernel;
 #[cfg(feature = "sfnn_threat")]
 use crate::threat::{MAX_LIST, ThreatDiff, ThreatList, build_lists};
 use crate::types::{FC_0_INPUT_DIMS, HIDDEN_SIZE, NnueNetwork};
+
+mod output;
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+pub(crate) use output::SparseInput;
 
 /// Width of the byte buffer the output transform fills: one lane per fc_0
 /// input.
@@ -401,240 +402,6 @@ impl Accumulator {
     ) {
         unreachable!("sfnn_threat updates eagerly in push_accumulator");
     }
-
-    /// Pack the accumulator into `out`, the byte input buffer for L1, as the
-    /// module head describes.
-    #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
-    pub fn output_transform(&self, stm: Color, out: &mut [u8; FT_OUTPUT_DIMS]) {
-        const HALF: usize = HIDDEN_SIZE / 2;
-        let stm_half = &self.perspectives[stm.index()];
-        let other_half = &self.perspectives[stm.flip().index()];
-        post_ft_kernel::ewm_one_perspective(stm_half, &mut out[..HALF]);
-        post_ft_kernel::ewm_one_perspective(other_half, &mut out[HALF..]);
-    }
-
-    /// Rijin's output transform: the same layout and the same clamp and multiply, on each half
-    /// with the doubled threat rows of `pos` added onto its lanes `0..128` and `384..512` first
-    /// (see [`crate::threat_txd`]). The accumulator itself carries no threat rows; they are
-    /// enumerated afresh here, as Rijin does at every evaluation.
-    ///
-    /// # Panics
-    /// Panics if `pos` is missing either king.
-    #[cfg(feature = "sfnn_txd")]
-    pub fn output_transform_txd(
-        &self,
-        net: &NnueNetwork,
-        pos: &attic_state::Position,
-        out: &mut [u8; FT_OUTPUT_DIMS],
-    ) {
-        let mut rows = crate::threat_txd::ThreatRows::new();
-        crate::threat_txd::collect(pos, &mut rows);
-        self.output_transform_txd_with_rows(net, pos.side_to_move(), &rows, out);
-    }
-
-    /// [`Self::output_transform_txd`] using pre-collected (and early-prefetched)
-    /// threat rows.
-    #[cfg(feature = "sfnn_txd")]
-    #[inline]
-    pub fn output_transform_txd_with_rows(
-        &self,
-        net: &NnueNetwork,
-        stm: Color,
-        rows: &crate::threat_txd::ThreatRows,
-        out: &mut [u8; FT_OUTPUT_DIMS],
-    ) {
-        const HALF: usize = HIDDEN_SIZE / 2;
-        for (color, dst) in [(stm, 0), (stm.flip(), HALF)] {
-            post_ft_kernel::ewm_one_perspective_txd(
-                &self.perspectives[color.index()],
-                &net.threat_weights,
-                rows.of(color),
-                &mut out[dst..dst + HALF],
-            );
-        }
-    }
-
-    /// Fused [`Self::output_transform_txd_with_rows`] + SIMD NNZ scan writing
-    /// directly to uninitialized `out` and `nnz_buf` (with +8 slack).
-    #[cfg(all(
-        feature = "sfnn_txd",
-        any(
-            all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "wasm32", target_feature = "simd128")
-        )
-    ))]
-    #[inline]
-    pub fn output_transform_txd_with_rows_uninit_with_nnz(
-        &self,
-        net: &NnueNetwork,
-        stm: Color,
-        rows: &crate::threat_txd::ThreatRows,
-        out: &mut [std::mem::MaybeUninit<u8>; FT_OUTPUT_DIMS],
-        nnz_buf: &mut [std::mem::MaybeUninit<u16>; FT_OUTPUT_DIMS / 4 + 8],
-    ) -> usize {
-        const HALF: usize = HIDDEN_SIZE / 2;
-        let out_ptr = out.as_mut_ptr().cast::<u8>();
-        let nnz_ptr = nnz_buf.as_mut_ptr().cast::<u16>();
-        let other = stm.flip();
-        // SAFETY: `out` has `2 * HALF == FT_OUTPUT_DIMS` bytes, and `nnz_buf`
-        // has `FT_OUTPUT_DIMS / 4 + 8` slots; both halves emit at most
-        // `FT_OUTPUT_DIMS / 4` indices, leaving >= 8 slack slots.
-        unsafe {
-            let c0 = post_ft_kernel::ewm_one_perspective_txd_with_nnz_ptr(
-                &self.perspectives[stm.index()],
-                &net.threat_weights,
-                rows.of(stm),
-                out_ptr,
-                nnz_ptr,
-                0,
-            );
-            let c1 = post_ft_kernel::ewm_one_perspective_txd_with_nnz_ptr(
-                &self.perspectives[other.index()],
-                &net.threat_weights,
-                rows.of(other),
-                out_ptr.add(HALF),
-                nnz_ptr.add(c0),
-                (HALF / 4) as u16,
-            );
-            c0 + c1
-        }
-    }
-
-    /// The threat shape's output transform: the same layout, on an accumulator at the scale
-    /// the file holds, so each lane is clamped to `[0, 127]` and the product shifted by 7.
-    #[cfg(feature = "sfnn_threat")]
-    pub fn output_transform(&self, stm: Color, out: &mut [u8; FT_OUTPUT_DIMS]) {
-        const HALF: usize = HIDDEN_SIZE / 2;
-        let stm_half = &self.perspectives[stm.index()];
-        let other_half = &self.perspectives[stm.flip().index()];
-        post_ft_kernel::ewm_one_perspective_file_scale(stm_half, &mut out[..HALF]);
-        post_ft_kernel::ewm_one_perspective_file_scale(other_half, &mut out[HALF..]);
-    }
-
-    /// The standard shapes' output transform: clip each accumulator to a byte
-    /// and lay the two perspectives side by side.
-    ///
-    /// No element-wise multiply and so no halving — `nnue_feature_transformer.h`
-    /// clamps to `[0, 127]` with no shift, and fc_0 reads both halves, which is
-    /// why [`FT_OUTPUT_DIMS`] is twice [`HIDDEN_SIZE`] here and equal to it for
-    /// the SFNN shapes above.
-    #[cfg(feature = "nnue_standard")]
-    pub fn output_transform(&self, stm: Color, out: &mut [u8; FT_OUTPUT_DIMS]) {
-        let stm_half = &self.perspectives[stm.index()];
-        let other_half = &self.perspectives[stm.flip().index()];
-        #[cfg(any(
-            all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "wasm32", target_feature = "simd128")
-        ))]
-        {
-            post_ft_kernel::clip_i16_to_u7(stm_half, &mut out[..HIDDEN_SIZE]);
-            post_ft_kernel::clip_i16_to_u7(other_half, &mut out[HIDDEN_SIZE..]);
-        }
-        #[cfg(not(any(
-            all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "wasm32", target_feature = "simd128")
-        )))]
-        {
-            let halves = [stm_half, other_half];
-            let (chunks, _) = out.as_chunks_mut::<HIDDEN_SIZE>();
-            for (half, chunk) in halves.iter().zip(chunks) {
-                for (slot, &sum) in chunk.iter_mut().zip(half.iter()) {
-                    *slot = sum.clamp(0, 127) as u8;
-                }
-            }
-        }
-    }
-
-    /// Fused output transform + branchless SIMD `find_nnz` directly into an
-    /// uninitialized `FT_OUTPUT_DIMS`-byte buffer and an uninitialized `nnz`
-    /// buffer (with +8 slack slots). Returns the number of non-zero 4-byte
-    /// chunks written to `nnz_buf`.
-    #[cfg(all(
-        any(
-            all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "wasm32", target_feature = "simd128")
-        ),
-        not(feature = "sfnn_txd"),
-        not(all(
-            feature = "sfnn_halfkahm2_1536_15_32_k3k3",
-            target_feature = "avx512f",
-            target_feature = "avx512bw",
-            target_feature = "avx512vnni"
-        ))
-    ))]
-    #[inline]
-    pub fn output_transform_uninit_with_nnz(
-        &self,
-        stm: Color,
-        out: &mut [std::mem::MaybeUninit<u8>; FT_OUTPUT_DIMS],
-        nnz_buf: &mut [std::mem::MaybeUninit<u16>; FT_OUTPUT_DIMS / 4 + 8],
-    ) -> usize {
-        let stm_half = &self.perspectives[stm.index()];
-        let other_half = &self.perspectives[stm.flip().index()];
-        let out_ptr = out.as_mut_ptr().cast::<u8>();
-        let nnz_ptr = nnz_buf.as_mut_ptr().cast::<u16>();
-
-        #[cfg(feature = "sfnn")]
-        {
-            const HALF: usize = HIDDEN_SIZE / 2;
-            // SAFETY: `out` has `2 * HALF == FT_OUTPUT_DIMS` bytes, and `nnz_buf` has
-            // `FT_OUTPUT_DIMS / 4 + 8` slots; both halves together emit at most
-            // `FT_OUTPUT_DIMS / 4` indices, leaving >= 8 slack slots for the final
-            // 16-byte SIMD store.
-            #[cfg(feature = "sfnn_threat")]
-            unsafe {
-                let c0 = post_ft_kernel::ewm_one_perspective_file_scale_with_nnz_ptr(
-                    stm_half.as_ptr(),
-                    out_ptr,
-                    nnz_ptr,
-                    0,
-                );
-                let c1 = post_ft_kernel::ewm_one_perspective_file_scale_with_nnz_ptr(
-                    other_half.as_ptr(),
-                    out_ptr.add(HALF),
-                    nnz_ptr.add(c0),
-                    (HALF / 4) as u16,
-                );
-                c0 + c1
-            }
-            #[cfg(not(feature = "sfnn_threat"))]
-            unsafe {
-                let c0 = post_ft_kernel::ewm_one_perspective_with_nnz_ptr(
-                    stm_half.as_ptr(),
-                    out_ptr,
-                    nnz_ptr,
-                    0,
-                );
-                let c1 = post_ft_kernel::ewm_one_perspective_with_nnz_ptr(
-                    other_half.as_ptr(),
-                    out_ptr.add(HALF),
-                    nnz_ptr.add(c0),
-                    (HALF / 4) as u16,
-                );
-                c0 + c1
-            }
-        }
-        #[cfg(feature = "nnue_standard")]
-        {
-            // SAFETY: `out` has `2 * HIDDEN_SIZE == FT_OUTPUT_DIMS` bytes, and `nnz_buf`
-            // has `FT_OUTPUT_DIMS / 4 + 8` slots.
-            unsafe {
-                let c0 = post_ft_kernel::clip_i16_to_u7_with_nnz_ptr(
-                    stm_half.as_ptr(),
-                    out_ptr,
-                    nnz_ptr,
-                    0,
-                );
-                let c1 = post_ft_kernel::clip_i16_to_u7_with_nnz_ptr(
-                    other_half.as_ptr(),
-                    out_ptr.add(HIDDEN_SIZE),
-                    nnz_ptr.add(c0),
-                    (HIDDEN_SIZE / 4) as u16,
-                );
-                c0 + c1
-            }
-        }
-    }
 }
 
 impl Default for Accumulator {
@@ -684,48 +451,18 @@ pub(crate) fn refresh_perspective(
 /// removed column and add every added column. Under wrapping `i16` the two
 /// passes commute.
 ///
-/// The common arities route to a fused kernel, one accumulator round-trip per
-/// lane; any other shape falls back to a separate sub-then-add.
+/// Every backend does it in one accumulator round-trip per lane.
 pub(crate) fn apply_diff(
     out: &mut [i16],
     weights: &[i16],
     added: &[FeatureIndex],
     removed: &[FeatureIndex],
 ) {
-    match (added.len(), removed.len()) {
-        (1, 1) => transformer_kernel::add_sub_features(out, weights, added, removed),
-        (1, 2) => transformer_kernel::add_sub_sub_features(
-            out,
-            weights,
-            &added[..1],
-            &removed[..1],
-            &removed[1..2],
-        ),
-        _ => {
-            #[cfg(all(
-                target_arch = "x86_64",
-                target_feature = "avx2",
-                not(all(
-                    target_feature = "avx512f",
-                    target_feature = "avx512bw",
-                    feature = "sfnn_halfkahm2_1536_15_32_k3k3"
-                ))
-            ))]
-            transformer_kernel::add_sub_features(out, weights, added, removed);
-            #[cfg(not(all(
-                target_arch = "x86_64",
-                target_feature = "avx2",
-                not(all(
-                    target_feature = "avx512f",
-                    target_feature = "avx512bw",
-                    feature = "sfnn_halfkahm2_1536_15_32_k3k3"
-                ))
-            )))]
-            {
-                transformer_kernel::sub_features(out, weights, removed);
-                transformer_kernel::add_features(out, weights, added);
-            }
+    match removed {
+        [a, b] if added.len() == 1 => {
+            transformer_kernel::add_sub_sub_features(out, weights, added, &[*a], &[*b]);
         }
+        _ => transformer_kernel::add_sub_features(out, weights, added, removed),
     }
 }
 

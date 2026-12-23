@@ -29,6 +29,7 @@ use super::threat::THREAT_OUT;
 const ACT_MAX: i32 = 127 << 2;
 const FC1_SH: u32 = 7;
 
+#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
 #[inline(always)]
 fn clampi(v: i32, lo: i32, hi: i32) -> i32 {
     v.clamp(lo, hi)
@@ -91,13 +92,13 @@ pub(super) fn first_layer_scalar<const N: usize>(
 }
 
 /// `out[o] = bias[o] + w[o] . x` for a row-major `w` whose rows are `x.len()` long.
-#[cfg_attr(
-    any(
+#[cfg(any(
+    test,
+    not(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
         all(target_arch = "wasm32", target_feature = "simd128")
-    ),
-    allow(dead_code)
-)]
+    ))
+))]
 fn affine_scalar<const N: usize>(x: &[i16], w: &[i8], bias: &[i32; N], out: &mut [i32; N]) {
     let inp = x.len();
     for o in 0..N {
@@ -110,15 +111,22 @@ fn affine_scalar<const N: usize>(x: &[i16], w: &[i8], bias: &[i32; N], out: &mut
     }
 }
 
-/// The dense layers after the first, shared by both networks.
+/// The dense layers after the first, shared by both networks: the portable
+/// version, which is also the reference of the SIMD ones.
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))
+))]
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn tail<const M: usize, const OUT2: usize, const PAD: usize>(
+fn tail_scalar<const M: usize, const OUT2: usize, const PAD: usize>(
     l1: &[i32],
     sq_shift: u32,
     lin_shift: u32,
     w1: &[i8],
-    w1_pairs: &[i16],
     b1: &[i32; OUT2],
     w2: &[i8; OUT2],
     b2: i32,
@@ -132,15 +140,41 @@ fn tail<const M: usize, const OUT2: usize, const PAD: usize>(
         l2in.0[M + i] = clampi(v >> lin_shift, 0, ACT_MAX) as i16;
     }
     let mut l2out = [0i32; OUT2];
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: x86_64 + AVX2 is enabled at compile time; `w1_pairs` is `[PAD / 2][OUT2][2]`.
-    unsafe {
-        avx2::affine_pairs::<OUT2>(&l2in.0, w1_pairs, b1, &mut l2out);
+    affine_scalar::<OUT2>(&l2in.0, w1, b1, &mut l2out);
+    output(&l2out, w2, b2, l1[M])
+}
+
+/// The last layer on the second one's sums, plus the skip row.
+#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "avx2"))))]
+#[inline(always)]
+fn output<const OUT2: usize>(l2out: &[i32; OUT2], w2: &[i8; OUT2], b2: i32, skip: i32) -> i32 {
+    let mut out4 = b2;
+    for o in 0..OUT2 {
+        let h = clampi(l2out[o] >> FC1_SH, 0, ACT_MAX);
+        out4 = out4.wrapping_add(h * i32::from(w2[o]));
     }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    // SAFETY: wasm32 + SIMD128 is enabled at compile time; `w1_pairs` is `[PAD / 2][OUT2][2]`.
-    unsafe {
-        wasm::affine_pairs::<OUT2>(&l2in.0, w1_pairs, b1, &mut l2out);
+    (out4.wrapping_add(2) >> 2).wrapping_add(skip)
+}
+
+/// The dense layers after the first, shared by both networks. `SQ` and `LIN` are
+/// the shifts of the second layer's input (see the module documentation).
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn tail<const M: usize, const OUT2: usize, const PAD: usize, const SQ: i32, const LIN: i32>(
+    l1: &[i32; L1],
+    w1: &[i8],
+    w1_pairs: &[i16],
+    b1: &[i32; OUT2],
+    w2: &[i8; OUT2],
+    b2: i32,
+) -> i32 {
+    const { assert!(M == 15 && PAD == 32 && L1 == 16 && OPN_L1 == 16) };
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        let _ = w1;
+        // SAFETY: x86_64 + AVX2 is enabled at compile time; `w1_pairs` is
+        // `[PAD / 2][OUT2][2]` in the layout of `net::pairs_l2` (`tail` asserts its length).
+        unsafe { avx2::tail::<OUT2, SQ, LIN>(l1, w1_pairs, b1, w2, b2) }
     }
     #[cfg(not(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
@@ -148,15 +182,14 @@ fn tail<const M: usize, const OUT2: usize, const PAD: usize>(
     )))]
     {
         let _ = w1_pairs;
-        affine_scalar::<OUT2>(&l2in.0, w1, b1, &mut l2out);
+        tail_scalar::<M, OUT2, PAD>(l1, SQ as u32, LIN as u32, w1, b1, w2, b2)
     }
-    let _ = w1;
-    let mut out4 = b2;
-    for o in 0..OUT2 {
-        let h = clampi(l2out[o] >> FC1_SH, 0, ACT_MAX);
-        out4 = out4.wrapping_add(h * i32::from(w2[o]));
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        let _ = w1;
+        // SAFETY: wasm32 + SIMD128 is enabled at compile time; `w1_pairs` is as above.
+        unsafe { wasm::tail::<OUT2, SQ, LIN>(l1, w1_pairs, b1, w2, b2) }
     }
-    (out4.wrapping_add(2) >> 2).wrapping_add(l1[M])
 }
 
 /// The main network's raw output for layer stack `s` from the transformed `tr[..FT]`,
@@ -169,7 +202,7 @@ pub(super) unsafe fn propagate_main(s: &Stack, tr: &[i16; FT], nnz: &[u16]) -> i
     // SAFETY: `nnz` is below `FT / 2 = tr.len() / 2` (this function's contract), and
     // `w0_pairs` is `[FT / 2][L1][2]`.
     unsafe { fc0::first_layer::<L1>(tr, nnz, &s.w0_pairs, &s.b0, &mut l1) };
-    tail::<MAIN, L3, L2_PAD>(&l1, 19, 5, &s.w1, &s.w1_pairs, &s.b1, &s.w2, s.b2)
+    tail::<MAIN, L3, L2_PAD, 19, 5>(&l1, &s.w1, &s.w1_pairs, &s.b1, &s.w2, s.b2)
 }
 
 /// The opening network's raw output for head `h` from the transformed
@@ -182,203 +215,15 @@ pub(super) unsafe fn propagate_opn(h: &OpnHead, tr: &[i16; OPN_W], nnz: &[u16]) 
     // SAFETY: `nnz` is below `OPN_W / 2 = tr.len() / 2` (this function's contract),
     // and `w0_pairs` is `[OPN_W / 2][OPN_L1][2]`.
     unsafe { fc0::first_layer::<OPN_L1>(tr, nnz, &h.w0_pairs, &h.b0, &mut l1) };
-    tail::<OPN_M, OPN_L2, OPN_L2IN_PAD>(&l1, 17, 4, &h.w1, &h.w1_pairs, &h.b1, &h.w2, h.b2)
+    tail::<OPN_M, OPN_L2, OPN_L2IN_PAD, 17, 4>(&l1, &h.w1, &h.w1_pairs, &h.b1, &h.w2, h.b2)
 }
 
 const _: () = assert!(HALF * 2 == FT && OPN_HALF * 2 == OPN_W);
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-mod avx2 {
-    use std::arch::x86_64::*;
-
-    #[cfg(test)]
-    use super::{FT_CLAMP, THREAT_OUT};
-
-    /// The transform; see the module documentation. `mulhi(lo << 4, hi << 2)` is
-    /// `(lo * hi * 64) >> 16 = (lo * hi) >> 10` exactly, both factors being in
-    /// `0..=2032` so the shifted ones fit in `i16`.
-    #[cfg(test)]
-    #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn transform(a: &[i16], thr: Option<&[i16; THREAT_OUT]>, out: &mut [i16]) {
-        let half = a.len() / 2;
-        assert!(a.len() == half * 2 && half.is_multiple_of(16) && out.len() == half);
-        let ccl = _mm256_set1_epi16(FT_CLAMP);
-        let zero = _mm256_setzero_si256();
-        let ap = a.as_ptr();
-        let op = out.as_mut_ptr();
-        let t_half = THREAT_OUT / 2;
-        let mut j = 0;
-        while j < half {
-            // SAFETY: `j + 16 <= half`, so `a[j..j+16]`, `a[half+j..half+j+16]` and
-            // `out[j..j+16]` are in bounds; the threat reads are below 64.
-            unsafe {
-                let mut lo = _mm256_loadu_si256(ap.add(j) as *const __m256i);
-                let mut hi = _mm256_loadu_si256(ap.add(half + j) as *const __m256i);
-                if let Some(t) = thr
-                    && j < t_half
-                {
-                    let tp = t.as_ptr();
-                    lo = _mm256_add_epi16(
-                        lo,
-                        _mm256_slli_epi16::<3>(_mm256_loadu_si256(tp.add(j) as *const __m256i)),
-                    );
-                    hi = _mm256_add_epi16(
-                        hi,
-                        _mm256_slli_epi16::<3>(_mm256_loadu_si256(
-                            tp.add(t_half + j) as *const __m256i
-                        )),
-                    );
-                }
-                lo = _mm256_slli_epi16::<4>(_mm256_max_epi16(_mm256_min_epi16(lo, ccl), zero));
-                hi = _mm256_slli_epi16::<2>(_mm256_max_epi16(_mm256_min_epi16(hi, ccl), zero));
-                _mm256_storeu_si256(op.add(j) as *mut __m256i, _mm256_mulhi_epi16(lo, hi));
-            }
-            j += 16;
-        }
-    }
-
-    /// `out[o] = bias[o] + w[o] . x`, with `w` interleaved as `[x.len() / 2][N][2]`
-    /// `i16`. Input pairs that are both zero are skipped: their products are zero,
-    /// and integer addition does not depend on order.
-    #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn affine_pairs<const N: usize>(
-        x: &[i16],
-        w: &[i16],
-        bias: &[i32; N],
-        out: &mut [i32; N],
-    ) {
-        const { assert!(N.is_multiple_of(8) && N <= 64) };
-        let pairs = x.len() / 2;
-        assert!(x.len() == pairs * 2 && pairs.is_multiple_of(8) && w.len() >= pairs * N * 2);
-        let ng = N / 8;
-        let mut acc = [_mm256_setzero_si256(); 8];
-        for (g, a) in acc.iter_mut().enumerate().take(ng) {
-            // SAFETY: `bias` has `N` elements.
-            unsafe {
-                *a = _mm256_loadu_si256(bias.as_ptr().add(g * 8) as *const __m256i);
-            }
-        }
-        let xp = x.as_ptr() as *const i32;
-        let wp = w.as_ptr();
-        // Scan 8 pairs (32 bytes) at a time for non-zero pairs.
-        let mut p0 = 0;
-        while p0 < pairs {
-            // SAFETY: `x` has `2 * pairs` elements and `pairs` is a multiple of 8.
-            let v = unsafe { _mm256_loadu_si256(xp.add(p0) as *const __m256i) };
-            let nz = !(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(
-                v,
-                _mm256_setzero_si256(),
-            ))) as u32)
-                & 0xff;
-            let mut m = nz;
-            while m != 0 {
-                let p = p0 + m.trailing_zeros() as usize;
-                m &= m - 1;
-                // SAFETY: `p < pairs`; `read_unaligned` handles 2-byte aligned `&[i16]` slices,
-                // and `w` has at least `pairs * N * 2` elements.
-                unsafe {
-                    let xv = _mm256_set1_epi32(std::ptr::read_unaligned(xp.add(p)));
-                    let wb = wp.add(p * N * 2);
-                    for (g, a) in acc.iter_mut().enumerate().take(ng) {
-                        *a = _mm256_add_epi32(
-                            *a,
-                            _mm256_madd_epi16(
-                                xv,
-                                _mm256_loadu_si256(wb.add(g * 16) as *const __m256i),
-                            ),
-                        );
-                    }
-                }
-            }
-            p0 += 8;
-        }
-        for (g, &a) in acc.iter().enumerate().take(ng) {
-            // SAFETY: `out` has `N` elements.
-            unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(g * 8) as *mut __m256i, a) };
-        }
-    }
-}
-
+mod avx2;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-mod wasm {
-    use std::arch::wasm32::*;
-
-    /// `out[o] = bias[o] + w[o] . x`, with `w` interleaved as `[x.len() / 2][N][2]`
-    /// `i16`. Input pairs that are both zero are skipped.
-    #[target_feature(enable = "simd128")]
-    pub(super) unsafe fn affine_pairs<const N: usize>(
-        x: &[i16],
-        w: &[i16],
-        bias: &[i32; N],
-        out: &mut [i32; N],
-    ) {
-        const { assert!(N.is_multiple_of(4) && N <= 64) };
-        let pairs = x.len() / 2;
-        assert!(x.len() == pairs * 2 && pairs.is_multiple_of(4) && w.len() >= pairs * N * 2);
-        let ng = N / 4;
-        let zero = i32x4_splat(0);
-        let mut acc = [zero; 16];
-        for (g, a) in acc.iter_mut().enumerate().take(ng) {
-            // SAFETY: `bias` has `N` elements.
-            unsafe {
-                *a = v128_load(bias.as_ptr().add(g * 4) as *const v128);
-            }
-        }
-        let xp = x.as_ptr() as *const i32;
-        let wp = w.as_ptr();
-        let mut p0 = 0;
-        while p0 < pairs {
-            // SAFETY: `x` has `2 * pairs` elements and `pairs` is a multiple of 4.
-            let v = unsafe { v128_load(xp.add(p0) as *const v128) };
-            let nz = (!(i32x4_bitmask(i32x4_eq(v, zero)) as u32)) & 0xf;
-            let mut m = nz;
-            while m != 0 {
-                let p = p0 + m.trailing_zeros() as usize;
-                m &= m - 1;
-                // SAFETY: `p < pairs` and `w` has at least `pairs * N * 2` elements.
-                unsafe {
-                    let xv = i32x4_splat(std::ptr::read_unaligned(xp.add(p)));
-                    let wb = wp.add(p * N * 2);
-                    for (g, a) in acc.iter_mut().enumerate().take(ng) {
-                        *a = i32x4_add(
-                            *a,
-                            i32x4_dot_i16x8(xv, v128_load(wb.add(g * 8) as *const v128)),
-                        );
-                    }
-                }
-            }
-            p0 += 4;
-        }
-        for (g, &a) in acc.iter().enumerate().take(ng) {
-            // SAFETY: `out` has `N` elements.
-            unsafe { v128_store(out.as_mut_ptr().add(g * 4) as *mut v128, a) };
-        }
-    }
-}
+mod wasm;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transform_kernels_agree() {
-        let mut a = [0i16; 2 * HALF];
-        let mut t = [0i16; THREAT_OUT];
-        let mut x: u32 = 12345;
-        let mut next = || {
-            x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
-            ((x >> 8) % 5000) as i16 - 1500
-        };
-        for v in &mut a {
-            *v = next();
-        }
-        for v in &mut t {
-            *v = next() / 4;
-        }
-        let mut o1 = [0i16; HALF];
-        let mut o2 = [0i16; HALF];
-        transform(&a, Some(&t), &mut o1);
-        transform_scalar(&a, Some(&t), &mut o2);
-        assert_eq!(o1, o2);
-    }
-}
+mod tests;
