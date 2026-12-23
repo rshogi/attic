@@ -513,17 +513,12 @@ pub struct QSearch<'a> {
     /// [`Accumulator::materialize`]), whether or not slot `d` is materialized.
     #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
     acc_deltas: Box<[MoveDelta; ACC_LEN]>,
-    /// threat32's lazy materialization: `acc_nearest_valid[d]` is the deepest
-    /// depth `<= d` on the current path whose [`Self::acc_stack`] slot holds that
-    /// ply's accumulator. A push only copies its parent's entry; a pop touches
-    /// nothing (no ply writes an entry shallower than itself, so every live entry
-    /// still names a live, materialized ancestor). [`Self::static_eval`] derives
-    /// the current slot straight from that ancestor and the live position — the
-    /// derive diffs two positions, so any ancestor is as good a source as the parent —
-    /// and records the slot as its own. A node pruned before it evaluates never
-    /// derives at all.
+    /// 各深さから見て最も近い計算済みの祖先。評価要求時に子を実体化し、
+    /// 逆算で未計算の親を復元したときはその親だけを更新する。
     #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     acc_nearest_valid: [u16; ACC_LEN],
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    acc_visits: [u8; ACC_LEN],
     /// This worker's private finny table: one cached refreshed
     /// accumulator half per (perspective, own-king square), so a `do_move` whose
     /// own king moved diffs against that cached half instead of summing all 40
@@ -797,6 +792,8 @@ impl<'a> QSearch<'a> {
             acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
             #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             acc_nearest_valid: [0; ACC_LEN],
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            acc_visits: [0; ACC_LEN],
             finny: FinnyCache::new(),
             verify_accumulator: false,
             histories,
@@ -1181,8 +1178,7 @@ impl<'a> QSearch<'a> {
     /// Materialize the current node's accumulator, which `pos` (the live
     /// position, or it with the turn passed) stands for: derived straight from
     /// its nearest materialized ancestor (see [`Self::acc_nearest_valid`]),
-    /// however many plies up that is. The intermediate slots stay unmaterialized;
-    /// each is derived the same way if its own node ever evaluates.
+    /// however many plies up that is.
     #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     #[inline]
     fn ensure_accumulator(&mut self, pos: &Position) {
@@ -1331,6 +1327,7 @@ impl<'a> QSearch<'a> {
             let _ = delta;
             let next = self.acc_depth + 1;
             self.acc_nearest_valid[next] = self.acc_nearest_valid[self.acc_depth];
+            self.acc_visits[next] = 0;
             self.acc_depth = next;
         }
 
@@ -1383,9 +1380,36 @@ impl<'a> QSearch<'a> {
         }
     }
 
+    // 巻き戻した親がまだ未評価なら、2番目の評価済みの子から逆算する。
+    // 子や祖先を上書きせず、以降の兄弟に近い更新元を用意する。
+    #[inline]
+    fn restore_pending(&mut self, _pos: &Position) {
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        {
+            let d = self.acc_depth;
+            if self.acc_nearest_valid[d] as usize == d
+                && (self.acc_nearest_valid[d - 1] as usize) < d - 1
+                && self.acc_stack[d].can_restore(_pos, self.net)
+            {
+                self.acc_visits[d - 1] += 1;
+                if self.acc_visits[d - 1] == 2 {
+                    let (parents, children) = self.acc_stack.split_at_mut(d);
+                    Accumulator::derive_into_cached(
+                        &children[0],
+                        &mut parents[d - 1],
+                        self.net,
+                        _pos,
+                        &MoveDelta::EMPTY,
+                        &mut self.finny,
+                    );
+                    self.acc_nearest_valid[d - 1] = (d - 1) as u16;
+                }
+            }
+        }
+    }
+
     /// Pop the child accumulator, mirroring an `undo_move`.
-    /// [`Self::push_accumulator`] never mutates the parent slot, so dropping
-    /// back to it restores the parent.
+    /// 未計算の親は必要に応じて巻き戻した局面から復元済み。
     #[inline]
     fn pop_accumulator(&mut self) {
         self.acc_depth -= 1;
@@ -1835,6 +1859,7 @@ impl<'a> QSearch<'a> {
             self.push_accumulator(pos, &acc_delta);
             let value = -self.qsearch(pos, ply + 1, -beta, -alpha);
             pos.undo_move(mv, undo);
+            self.restore_pending(pos);
             self.pop_accumulator();
 
             // An abort inside this child's subtree makes `value` untrustworthy,
@@ -3807,6 +3832,7 @@ impl QSearch<'_> {
                         );
                     }
                     pos.undo_move(mv, undo);
+                    self.restore_pending(pos);
                     self.pop_accumulator();
                     if value >= prob_cut_beta {
                         self.tt_store(
@@ -4284,6 +4310,7 @@ impl QSearch<'_> {
 
             // Step 19. Undo move.
             pos.undo_move(mv, undo);
+            self.restore_pending(pos);
             self.pop_accumulator();
 
             // A stop inside this move's subtree makes the returned value

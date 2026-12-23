@@ -48,6 +48,7 @@ struct Seen {
     pop_backs: u64,
     null_evals: u64,
     max_jump: usize,
+    restored: usize,
 }
 
 fn check(q: &mut QSearch<'_>, pos: &Position, seen: &mut Seen, popped_back: bool) {
@@ -125,7 +126,14 @@ fn lazy_accumulator_matches_a_full_evaluation_after_jumps_and_pop_backs() {
                 _ => {
                     if let Some((mv, undo)) = path.pop() {
                         pos.undo_move(mv, undo);
+                        let parent = q.acc_depth - 1;
+                        let before = q.acc_nearest_valid[parent];
+                        q.restore_pending(&pos);
                         q.pop_accumulator();
+                        if before != q.acc_nearest_valid[parent] {
+                            seen.restored += 1;
+                            assert_eq!(evaluate_with(q.net, q.acc(), &pos), evaluate(q.net, &pos));
+                        }
                         popped_back = true;
                     }
                 }
@@ -140,6 +148,7 @@ fn lazy_accumulator_matches_a_full_evaluation_after_jumps_and_pop_backs() {
         assert_eq!((format_sfen(&pos), pos.key()), before, "`{sfen}`: undo");
     }
     eprintln!("threat32 lazy accumulator: {seen:?}");
+    assert!(seen.restored > 0);
     assert!(seen.jumps > 0, "no evaluation derived across skipped plies");
     assert!(
         seen.pop_backs > 0,
