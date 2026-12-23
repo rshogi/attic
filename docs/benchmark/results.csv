@@ -40,15 +40,3 @@ sfnn_halfkahm2txd_768_15_32_k3k3,Attic 10.0.1,WASM,7,10,1.122607,891412.5,0.6311
 p2nnue_halfkahm_1024_15_32_opn_kh,YaneuraOu (C++ PGO),AVX2,7,10,0.857860,1166785.2,1.000000
 p2nnue_halfkahm_1024_15_32_opn_kh,Attic 10.0.1,AVX2,7,10,0.994525,1006415.5,0.862583
 p2nnue_halfkahm_1024_15_32_opn_kh,Attic 10.0.1,WASM,7,10,1.551240,645052.2,0.553016
-synn_kp_256x2_32_32,Attic 10.0.1,AVX2,7,10,0.961046,1041704.9,
-synn_kp_256x2_32_32,Attic 10.0.1,WASM,7,10,1.799232,556208.5,
-synn_token_128x2_32_32,Attic 10.0.1,AVX2,7,10,0.789061,1269105.6,
-synn_token_128x2_32_32,Attic 10.0.1,WASM,7,10,1.479843,676382.2,
-synn_token_128x2_32_32_pair16,Attic 10.0.1,AVX2,7,10,0.832505,1202354.6,
-synn_token_128x2_32_32_pair16,Attic 10.0.1,WASM,7,10,1.667667,600058.9,
-synn_token_128x2_32_32_pair16_o1,Attic 10.0.1,AVX2,7,10,0.692637,1445681.9,
-synn_token_128x2_32_32_pair16_o1,Attic 10.0.1,WASM,7,10,1.658430,603491.4,
-hce_material_17,Attic 10.0.1,AVX2,7,10,0.283158,3540683.5,
-hce_material_17,Attic 10.0.1,WASM,7,10,0.422050,2374451.2,
-hce_mobility_107_57,Attic 10.0.1,AVX2,7,10,0.343164,2920298.3,
-hce_mobility_107_57,Attic 10.0.1,WASM,7,10,0.493952,2027464.3,
