@@ -515,10 +515,9 @@ pub struct QSearch<'a> {
     /// Pending per-ply incremental deltas for lazy accumulator evaluation. Under
     /// p2nnue, `acc_deltas[d]` is the move from slot `d - 1` to slot `d` (see
     /// [`Accumulator::materialize`]), whether or not slot `d` is materialized.
-    /// The shapes that derive every child eagerly have none.
+    /// The shapes that never queue one have none.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-        feature = "sfnn_threat",
         feature = "hce"
     )))]
     acc_deltas: Box<[MoveDelta; ACC_LEN]>,
@@ -799,7 +798,6 @@ impl<'a> QSearch<'a> {
             acc_nearest_valid: [[0; Color::COUNT]; ACC_LEN],
             #[cfg(not(any(
                 feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-                feature = "sfnn_threat",
                 feature = "hce"
             )))]
             acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),

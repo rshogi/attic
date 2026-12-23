@@ -11,13 +11,18 @@ impl QSearch<'_> {
     }
 
     /// Materialize any pending lazy accumulator deltas (or deferred per-perspective
-    /// Finny king-move refreshes) up to `self.acc_depth`.
+    /// Finny king-move refreshes) up to `self.acc_depth`. Under the threat shape the slot
+    /// then still carries an ancestor's threat rows, or none, and is brought to those of
+    /// `pos`, the live position (or it with the turn passed). A node cut off before its
+    /// evaluation therefore scans no attacks.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
         feature = "p2nnue"
     )))]
     #[inline]
-    pub(super) fn ensure_accumulator(&mut self, _pos: &Position) {
+    pub(super) fn ensure_accumulator(&mut self, pos: &Position) {
+        #[cfg(not(feature = "sfnn_threat"))]
+        let _ = pos;
         #[cfg(feature = "sym")]
         {
             let target = self.acc_depth;
@@ -34,12 +39,12 @@ impl QSearch<'_> {
                 self.acc_nearest_valid[d] = [d as u16; Color::COUNT];
             }
         }
-        #[cfg(not(any(feature = "sfnn_threat", feature = "hce", feature = "sym")))]
+        #[cfg(not(any(feature = "hce", feature = "sym")))]
         {
             let target = self.acc_depth;
             let valid = self.acc_nearest_valid[target];
-            let target_u16 = target as u16;
-            if valid[0] == target_u16 && valid[1] == target_u16 {
+            #[cfg(not(feature = "sfnn_threat"))]
+            if valid == [target as u16; Color::COUNT] {
                 return;
             }
             let net = self.net;
@@ -60,6 +65,8 @@ impl QSearch<'_> {
                     self.acc_nearest_valid[d][i] = d as u16;
                 }
             }
+            #[cfg(feature = "sfnn_threat")]
+            self.acc_stack[target].sync_threats(net, pos);
         }
     }
 
@@ -132,9 +139,9 @@ impl QSearch<'_> {
 
     /// Record or derive the child accumulator and advance the depth, mirroring
     /// a `do_move`. When both halves are incremental (non-king moves, ~94% of
-    /// moves) and the shape does not keep threat lists inside the accumulator,
-    /// the delta is queued lazily and only applied if [`Self::static_eval`] is
+    /// moves) the delta is queued lazily and only applied if [`Self::static_eval`] is
     /// actually reached (skipping HalfKA work on TT cutoffs, checks, etc.).
+    /// A king move refreshes only the moving king's half, the other staying queued.
     /// threat32 defers every child the same way (see
     /// [`Self::acc_nearest_valid`]).
     #[inline]
@@ -191,15 +198,22 @@ impl QSearch<'_> {
             feature = "p2nnue"
         )))]
         {
-            #[cfg(not(any(feature = "sfnn_threat", feature = "hce", feature = "sym")))]
+            #[cfg(not(any(feature = "hce", feature = "sym")))]
             {
+                // The checking build queues nothing: every half is rebuilt.
+                let rebuilds = |color| {
+                    cfg!(all(
+                        any(feature = "sfnn_threat", feature = "sfnn_txd"),
+                        feature = "threat_force_refresh"
+                    )) || delta.half(color).is_none()
+                };
                 let d = self.acc_depth;
                 let next = d + 1;
                 self.acc_deltas[next] = *delta;
                 let parent_valid = self.acc_nearest_valid[d];
                 let next_u16 = next as u16;
                 let mut child_valid = parent_valid;
-                if delta.half(Color::Black).is_none() {
+                if rebuilds(Color::Black) {
                     self.acc_stack[next].refresh_perspective_cached(
                         self.net,
                         post_pos,
@@ -208,7 +222,7 @@ impl QSearch<'_> {
                     );
                     child_valid[0] = next_u16;
                 }
-                if delta.half(Color::White).is_none() {
+                if rebuilds(Color::White) {
                     self.acc_stack[next].refresh_perspective_cached(
                         self.net,
                         post_pos,
@@ -244,7 +258,7 @@ impl QSearch<'_> {
                     self.acc_nearest_valid[next] = [next as u16; Color::COUNT];
                 }
             }
-            #[cfg(any(feature = "sfnn_threat", feature = "hce"))]
+            #[cfg(feature = "hce")]
             {
                 let net = self.net;
                 let d = self.acc_depth;
@@ -299,3 +313,7 @@ impl QSearch<'_> {
         self.acc_depth -= 1;
     }
 }
+
+#[cfg(all(test, feature = "sfnn_threat"))]
+#[path = "accumulator_threat_tests.rs"]
+mod threat_tests;

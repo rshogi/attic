@@ -216,7 +216,11 @@ fn derive_into_cached_stays_bit_exact_over_a_long_playout() {
         assert_eq!(king_moves, 0, "a KP king move must be a delta");
     } else {
         assert!(king_moves > 0, "playout exercised no king move");
-        assert!(warm_hits > 0, "playout never hit a warm cache entry");
+        assert_eq!(
+            warm_hits == 0,
+            FORCE_REFRESH,
+            "unexpected warm cache coverage"
+        );
     }
 }
 
