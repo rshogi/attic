@@ -76,14 +76,14 @@ fn attacks_empty_board(tc: usize, black: bool, from: usize) -> Vec<usize> {
         2 => {
             push(file - 1, rank + 2 * fwd, &mut out);
             push(file + 1, rank + 2 * fwd, &mut out);
-        },
+        }
         3 => {
             for df in -1..=1 {
                 push(file + df, rank + fwd, &mut out);
             }
             push(file - 1, rank - fwd, &mut out);
             push(file + 1, rank - fwd, &mut out);
-        },
+        }
         4 => {
             for df in -1..=1 {
                 push(file + df, rank + fwd, &mut out);
@@ -91,7 +91,7 @@ fn attacks_empty_board(tc: usize, black: bool, from: usize) -> Vec<usize> {
             push(file - 1, rank, &mut out);
             push(file + 1, rank, &mut out);
             push(file, rank - fwd, &mut out);
-        },
+        }
         5 | 7 => {
             for (df, dr) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
                 slide(df, dr, &mut out);
@@ -101,7 +101,7 @@ fn attacks_empty_board(tc: usize, black: bool, from: usize) -> Vec<usize> {
                     push(file + df, rank + dr, &mut out);
                 }
             }
-        },
+        }
         6 | 8 => {
             for (df, dr) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                 slide(df, dr, &mut out);
@@ -111,7 +111,7 @@ fn attacks_empty_board(tc: usize, black: bool, from: usize) -> Vec<usize> {
                     push(file + df, rank + dr, &mut out);
                 }
             }
-        },
+        }
         _ => unreachable!("nine threat classes"),
     }
     out.sort_unstable();
@@ -197,7 +197,7 @@ pub(super) fn attacks_of(piece: Piece, sq: Square, occ: Bitboard) -> Bitboard {
         (PieceKind::Gold, _)
         | (PieceKind::Pawn | PieceKind::Lance | PieceKind::Knight | PieceKind::Silver, true) => {
             gold_attacks(c, sq)
-        },
+        }
         (PieceKind::Bishop, false) => bishop_attacks(sq, occ),
         (PieceKind::Rook, false) => rook_attacks(sq, occ),
         (PieceKind::Bishop, true) => horse_attacks(sq, occ),

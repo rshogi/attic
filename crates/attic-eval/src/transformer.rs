@@ -243,7 +243,7 @@ impl Accumulator {
                             &lists[i],
                         );
                     }
-                },
+                }
                 _ => {
                     refresh_perspective(
                         &mut dst.perspectives[i],
@@ -256,7 +256,7 @@ impl Accumulator {
                         dst.threats[i] = lists[i];
                         add_threat_list(&mut dst.perspectives[i], net, &lists[i]);
                     }
-                },
+                }
             }
         }
     }
@@ -312,7 +312,7 @@ impl Accumulator {
                             &lists[i],
                         );
                     }
-                },
+                }
                 None => {
                     // The cached half is bias plus HalfKA rows; the threat rows go on top.
                     cache.refresh_into(net, post_pos, color, &mut dst.perspectives[i]);
@@ -321,7 +321,7 @@ impl Accumulator {
                         dst.threats[i] = lists[i];
                         add_threat_list(&mut dst.perspectives[i], net, &lists[i]);
                     }
-                },
+                }
             }
         }
     }
@@ -725,26 +725,28 @@ pub(crate) fn apply_diff(
                 transformer_kernel::sub_features(out, weights, removed);
                 transformer_kernel::add_features(out, weights, added);
             }
-        },
+        }
     }
 }
 
 #[cfg(test)]
+#[allow(unused_imports, dead_code)]
 mod tests {
     use super::*;
     use crate::types::{NetHeader, NnueNetworkBuilder};
     use attic_state::{Move, PieceKind, format_usi_move, parse_sfen, parse_usi_move};
 
-    const STARTPOS: &str = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
+    pub(super) const STARTPOS: &str =
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
     #[cfg(feature = "sfnn")]
-    const HALF: usize = HIDDEN_SIZE / 2;
+    pub(super) const HALF: usize = HIDDEN_SIZE / 2;
 
     // Mirrored from the scalar kernel, so that these tests can transcribe the
     // reference formula independently.
     #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
-    const EWM_CLAMP: i32 = 127 * 2;
+    pub(super) const EWM_CLAMP: i32 = 127 * 2;
     #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
-    const EWM_SHIFT: i32 = 9;
+    pub(super) const EWM_SHIFT: i32 = 9;
 
     #[test]
     fn new_is_zeroed_and_cache_line_aligned() {
@@ -806,7 +808,7 @@ mod tests {
     /// A full-size network with patterned biases and a deterministic pattern in
     /// only the columns `pos` references, so that the untouched calloc pages of
     /// the ~215 MiB weight block are never faulted in.
-    fn synthetic_net_for(pos: &Position) -> NnueNetwork {
+    pub(super) fn synthetic_net_for(pos: &Position) -> NnueNetwork {
         synthetic_net_covering(std::slice::from_ref(pos))
     }
 
@@ -814,13 +816,13 @@ mod tests {
     /// must pass both the pre- and post-move ones, or the add side of its diff
     /// lands on zero pages and is a trivial no-op. The pattern depends only on
     /// `(idx, lane)`, so overlapping fills are idempotent.
-    fn synthetic_net_covering(positions: &[Position]) -> NnueNetwork {
+    pub(super) fn synthetic_net_covering(positions: &[Position]) -> NnueNetwork {
         synthetic_net_covering_salted(positions, 0)
     }
 
     /// [`synthetic_net_covering`] with every bias and weight shifted by `salt`,
     /// so that two nets over the same positions hold different parameters.
-    fn synthetic_net_covering_salted(positions: &[Position], salt: i16) -> NnueNetwork {
+    pub(super) fn synthetic_net_covering_salted(positions: &[Position], salt: i16) -> NnueNetwork {
         let header = NetHeader {
             version: 0,
             hash: 0,
@@ -852,7 +854,7 @@ mod tests {
 
     /// Biases plus every active column, wrapping — sharing no code with
     /// `refresh`.
-    fn expected_half(net: &NnueNetwork, pos: &Position, color: Color) -> Vec<i16> {
+    pub(super) fn expected_half(net: &NnueNetwork, pos: &Position, color: Color) -> Vec<i16> {
         let mut acc: Vec<i16> = net.ft_biases.to_vec();
         for idx in active_features(pos, color) {
             let base = idx as usize * HIDDEN_SIZE;
@@ -866,7 +868,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn refresh_matches_independent_recomputation() {
+    pub(super) fn refresh_matches_independent_recomputation() {
         let pos = parse_sfen(STARTPOS).unwrap();
         let net = synthetic_net_for(&pos);
         let mut acc = Accumulator::new();
@@ -882,7 +884,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn refresh_is_deterministic() {
+    pub(super) fn refresh_is_deterministic() {
         let pos = parse_sfen(STARTPOS).unwrap();
         let net = synthetic_net_for(&pos);
         let mut a = Accumulator::new();
@@ -897,7 +899,7 @@ mod tests {
     /// Apply `mv` incrementally and assert both halves are bit-identical to a
     /// from-scratch refresh of the post-move position, and that `pos` is
     /// unchanged by the call.
-    fn assert_incremental_matches_refresh(sfen: &str, usi: &str) {
+    pub(super) fn assert_incremental_matches_refresh(sfen: &str, usi: &str) {
         let mut pos = parse_sfen(sfen).unwrap();
         let mv: Move = parse_usi_move(usi, &pos).unwrap();
 
@@ -928,31 +930,31 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn update_after_quiet_move_matches_refresh() {
+    pub(super) fn update_after_quiet_move_matches_refresh() {
         assert_incremental_matches_refresh(STARTPOS, "7g7f");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn update_after_capture_matches_refresh() {
+    pub(super) fn update_after_capture_matches_refresh() {
         assert_incremental_matches_refresh("4k4/1p7/9/9/9/9/9/1R7/4K4 b - 1", "8h8b");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn update_after_drop_matches_refresh() {
+    pub(super) fn update_after_drop_matches_refresh() {
         assert_incremental_matches_refresh("4k4/9/9/9/9/9/9/9/4K4 b P 1", "P*5e");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn update_after_promotion_matches_refresh() {
+    pub(super) fn update_after_promotion_matches_refresh() {
         assert_incremental_matches_refresh("4k4/9/9/1P7/9/9/9/9/4K4 b - 1", "8d8c+");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn update_after_black_king_move_matches_refresh() {
+    pub(super) fn update_after_black_king_move_matches_refresh() {
         // Black's own king moves, so Black refreshes and White stays
         // incremental.
         assert_incremental_matches_refresh("4k4/9/9/9/9/9/9/9/4K4 b - 1", "5i5h");
@@ -960,14 +962,14 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn update_after_white_king_move_matches_refresh() {
+    pub(super) fn update_after_white_king_move_matches_refresh() {
         // The mirror, with White to move.
         assert_incremental_matches_refresh("4k4/9/9/9/9/9/9/9/4K4 w - 1", "5a5b");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn update_after_move_sequence_stays_bit_exact() {
+    pub(super) fn update_after_move_sequence_stays_bit_exact() {
         const LINE: [&str; 5] = ["7g7f", "3c3d", "8h2b+", "3a2b", "5i5h"];
 
         // A first pass collects every position the line visits, so that the
@@ -1010,7 +1012,7 @@ mod tests {
     /// delta pre-move, apply the move, derive the child from the parent — and
     /// assert bit-identity with both a from-scratch refresh and the scan-based
     /// oracle.
-    fn assert_derive_matches_refresh(sfen: &str, usi: &str) {
+    pub(super) fn assert_derive_matches_refresh(sfen: &str, usi: &str) {
         let mut pos = parse_sfen(sfen).unwrap();
         let mv: Move = parse_usi_move(usi, &pos).unwrap();
 
@@ -1050,31 +1052,31 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn derive_after_quiet_move_matches_refresh() {
+    pub(super) fn derive_after_quiet_move_matches_refresh() {
         assert_derive_matches_refresh(STARTPOS, "7g7f");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn derive_after_capture_matches_refresh() {
+    pub(super) fn derive_after_capture_matches_refresh() {
         assert_derive_matches_refresh("4k4/1p7/9/9/9/9/9/1R7/4K4 b - 1", "8h8b");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn derive_after_drop_matches_refresh() {
+    pub(super) fn derive_after_drop_matches_refresh() {
         assert_derive_matches_refresh("4k4/9/9/9/9/9/9/9/4K4 b P 1", "P*5e");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn derive_after_promotion_matches_refresh() {
+    pub(super) fn derive_after_promotion_matches_refresh() {
         assert_derive_matches_refresh("4k4/9/9/1P7/9/9/9/9/4K4 b - 1", "8d8c+");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn derive_after_capture_promotion_matches_refresh() {
+    pub(super) fn derive_after_capture_promotion_matches_refresh() {
         // A capture-promotion: the two-add / two-sub shape, with a promoted
         // board plane.
         assert_derive_matches_refresh("4k4/2r6/9/9/9/9/9/1B7/4K4 b - 1", "8h7b+");
@@ -1082,7 +1084,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn derive_after_capturing_a_promoted_piece_matches_refresh() {
+    pub(super) fn derive_after_capturing_a_promoted_piece_matches_refresh() {
         // A captured dragon must revert to a bare rook in the capturer's hand,
         // its base kind rather than the promoted plane.
         assert_derive_matches_refresh("4k4/2+r6/9/9/9/9/9/1B7/4K4 b - 1", "8h7b+");
@@ -1090,20 +1092,20 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn derive_after_black_king_move_matches_refresh() {
+    pub(super) fn derive_after_black_king_move_matches_refresh() {
         // Black's own king moves -> Black refreshes, White stays incremental.
         assert_derive_matches_refresh("4k4/9/9/9/9/9/9/9/4K4 b - 1", "5i5h");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn derive_after_white_king_move_matches_refresh() {
+    pub(super) fn derive_after_white_king_move_matches_refresh() {
         assert_derive_matches_refresh("4k4/9/9/9/9/9/9/9/4K4 w - 1", "5a5b");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn derive_after_king_capture_matches_refresh() {
+    pub(super) fn derive_after_king_capture_matches_refresh() {
         // For the incrementally updated side, the mover is a king — the shared
         // king plane — and a capture happens at once.
         assert_derive_matches_refresh("4k4/9/9/9/9/9/9/4r4/4K4 b - 1", "5i5h");
@@ -1111,7 +1113,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn null_move_leaves_the_accumulator_unchanged() {
+    pub(super) fn null_move_leaves_the_accumulator_unchanged() {
         // A null move changes no pieces and no king squares, so the search's
         // "reuse the parent accumulator" is exact.
         let mut pos = parse_sfen(STARTPOS).unwrap();
@@ -1134,7 +1136,7 @@ mod tests {
     /// A pure function of the ply and position, so that both passes below agree.
     /// It rotates a preference for promotions and captures, so that the line is
     /// guaranteed to exercise them.
-    fn choose(ply: usize, pos: &Position, moves: &[Move]) -> Move {
+    pub(super) fn choose(ply: usize, pos: &Position, moves: &[Move]) -> Move {
         let idx = ((ply as u64).wrapping_mul(2_654_435_761) >> 13) as usize % moves.len();
         match ply % 4 {
             0 => moves.iter().copied().find(|m| m.is_promote()),
@@ -1149,7 +1151,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn derive_into_stays_bit_exact_over_a_long_playout() {
+    pub(super) fn derive_into_stays_bit_exact_over_a_long_playout() {
         const PLIES: usize = 48;
 
         // A first pass replays the line to collect every visited position, so
@@ -1219,7 +1221,7 @@ mod tests {
 
     /// Rebuild `color`'s half through `cache`, assert it equals the independent
     /// recomputation, then re-check the cache's own invariant.
-    fn assert_cached_refresh_matches(
+    pub(super) fn assert_cached_refresh_matches(
         cache: &mut FinnyCache,
         net: &NnueNetwork,
         pos: &Position,
@@ -1238,7 +1240,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn cached_refresh_matches_a_cold_entry_then_a_warm_one() {
+    pub(super) fn cached_refresh_matches_a_cold_entry_then_a_warm_one() {
         let pos = parse_sfen(STARTPOS).unwrap();
         let net = synthetic_net_for(&pos);
         let mut cache = FinnyCache::new();
@@ -1259,371 +1261,8 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn cached_refresh_absorbs_a_stale_entry_from_a_different_position() {
-        // The same king square in both positions but wildly different piece
-        // sets, so the second rebuild hits a warm entry belonging to the first.
-        let a = parse_sfen(STARTPOS).unwrap();
-        let b = parse_sfen("4k4/9/2+R6/9/9/1n2s4/9/9/4K4 b GPl2p 1").unwrap();
-        assert_eq!(a.king_square(Color::Black), b.king_square(Color::Black));
-
-        let net = synthetic_net_covering(&[a.clone(), b.clone()]);
-        let mut cache = FinnyCache::new();
-
-        assert_cached_refresh_matches(&mut cache, &net, &a, Color::Black, "cold entry");
-        assert_cached_refresh_matches(
-            &mut cache,
-            &net,
-            &b,
-            Color::Black,
-            "stale entry, same bucket",
-        );
-        assert_cached_refresh_matches(&mut cache, &net, &a, Color::Black, "stale entry, reversed");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn cached_refresh_invalidates_on_a_network_change() {
-        let pos = parse_sfen(STARTPOS).unwrap();
-        let net_a = synthetic_net_covering_salted(std::slice::from_ref(&pos), 0);
-        let net_b = synthetic_net_covering_salted(std::slice::from_ref(&pos), 5);
-        assert_ne!(
-            net_a.ft_biases.to_vec(),
-            net_b.ft_biases.to_vec(),
-            "the two synthetic nets must actually differ",
-        );
-
-        let mut cache = FinnyCache::new();
-        assert_cached_refresh_matches(&mut cache, &net_a, &pos, Color::Black, "net A, cold");
-
-        // Rebuilding the same position against a different network must reset
-        // the cache; reusing the entry would return the first net's half.
-        assert_cached_refresh_matches(&mut cache, &net_b, &pos, Color::Black, "net B after net A");
-        assert!(
-            !cache.is_warm(Color::White, pos.king_square(Color::White).unwrap()),
-            "the reset must clear every entry, not just the one rebuilt",
-        );
-        // And back again, which must reset a second time.
-        assert_cached_refresh_matches(&mut cache, &net_a, &pos, Color::Black, "net A after net B");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn derive_into_cached_matches_derive_into_on_a_king_move() {
-        // On a move that rebuilds, the cached entry point must agree with both
-        // the uncached one and a from-scratch refresh.
-        let mut pos = parse_sfen("4k4/9/9/9/9/9/9/9/4K4 b - 1").unwrap();
-        let mv = parse_usi_move("5i5h", &pos).unwrap();
-        let mut after_pos = pos.clone();
-        after_pos.do_move(mv);
-        let net = synthetic_net_covering(&[pos.clone(), after_pos]);
-
-        let mut parent = Accumulator::new();
-        parent.refresh(&net, &pos);
-
-        let delta = MoveDelta::from_move(&pos, mv);
-        // Only where the index embeds the own king; a KP king move is a delta.
-        assert_eq!(
-            delta.half(Color::Black).is_none(),
-            !cfg!(any(
-                feature = "nnue_kp",
-                feature = "sym_kp",
-                feature = "sfnn_ka2"
-            )),
-            "this fixture must exercise the rebuild arm",
-        );
-        pos.do_move(mv);
-
-        let mut uncached = Accumulator::new();
-        Accumulator::derive_into(&parent, &mut uncached, &net, &pos, &delta);
-
-        let mut cache = FinnyCache::new();
-        let mut cached = Accumulator::new();
-        Accumulator::derive_into_cached(&parent, &mut cached, &net, &pos, &delta, &mut cache);
-
-        let mut expected = Accumulator::new();
-        expected.refresh(&net, &pos);
-
-        for color in [Color::Black, Color::White] {
-            assert_eq!(
-                cached.perspective(color),
-                expected.perspective(color),
-                "{color:?}: derive_into_cached != refresh",
-            );
-            assert_eq!(
-                cached.perspective(color),
-                uncached.perspective(color),
-                "{color:?}: derive_into_cached != derive_into",
-            );
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn derive_into_cached_stays_bit_exact_over_a_long_playout() {
-        // The playout test re-run through one persistent cache, so that real
-        // king moves and real warm-entry hits occur along the way.
-        const PLIES: usize = 48;
-
-        let mut walk = parse_sfen(STARTPOS).unwrap();
-        let mut visited = vec![walk.clone()];
-        let mut line: Vec<Move> = Vec::new();
-        for ply in 0..PLIES {
-            let mut moves: Vec<Move> = Vec::new();
-            walk.generate_legal_all(&mut moves);
-            if moves.is_empty() {
-                break;
-            }
-            // The derive loop below visits sibling king-move successors, so
-            // their feature columns must be seeded too.
-            for &m in moves
-                .iter()
-                .filter(|m| !m.is_drop() && m.moved_piece_after().kind == PieceKind::King)
-            {
-                let mut side = walk.clone();
-                side.do_move(m);
-                visited.push(side);
-            }
-            let mv = choose(ply, &walk, &moves);
-            line.push(mv);
-            walk.do_move(mv);
-            visited.push(walk.clone());
-        }
-        assert!(line.len() >= 30, "playout too short: {}", line.len());
-        let net = synthetic_net_covering(&visited);
-
-        let mut cache = FinnyCache::new();
-        let mut king_moves = 0usize;
-        let mut warm_hits = 0usize;
-
-        // A single linear playout rarely revisits a king square, but a real
-        // search does constantly. The sibling loop below models trying several
-        // king moves at one node, the repeated pass re-searching one from many.
-        for pass in 0..2 {
-            let mut pos = parse_sfen(STARTPOS).unwrap();
-            let mut base = Accumulator::new();
-            base.refresh(&net, &pos);
-            let mut stack: Vec<Accumulator> = vec![base];
-
-            for (i, &mv) in line.iter().enumerate() {
-                let mut siblings: Vec<Move> = Vec::new();
-                pos.generate_legal_all(&mut siblings);
-                siblings.retain(|m| {
-                    *m != mv && !m.is_drop() && m.moved_piece_after().kind == PieceKind::King
-                });
-                for &sib in siblings.iter().chain(std::iter::once(&mv)) {
-                    let delta = MoveDelta::from_move(&pos, sib);
-                    let undo = pos.do_move(sib);
-
-                    // Classified before the rebuild: an arm whose entry is
-                    // already initialised is exactly a warm hit.
-                    for color in [Color::Black, Color::White] {
-                        if delta.half(color).is_none() {
-                            king_moves += 1;
-                            if cache.is_warm(color, pos.king_square(color).unwrap()) {
-                                warm_hits += 1;
-                            }
-                        }
-                    }
-
-                    let mut child = Accumulator::new();
-                    Accumulator::derive_into_cached(
-                        stack.last().unwrap(),
-                        &mut child,
-                        &net,
-                        &pos,
-                        &delta,
-                        &mut cache,
-                    );
-
-                    let mut expected = Accumulator::new();
-                    expected.refresh(&net, &pos);
-                    for color in [Color::Black, Color::White] {
-                        assert_eq!(
-                            child.perspective(color),
-                            expected.perspective(color),
-                            "{color:?}: drift on pass {pass} at ply {i} after `{}`",
-                            format_usi_move(sib),
-                        );
-                    }
-                    cache.assert_invariant(&net);
-
-                    pos.undo_move(sib, undo);
-                    if sib == mv {
-                        pos.do_move(mv);
-                        stack.push(child);
-                    }
-                }
-            }
-        }
-
-        if cfg!(any(
-            feature = "nnue_kp",
-            feature = "sym_kp",
-            feature = "sfnn_ka2"
-        )) {
-            // A KP index embeds no king: its king moves are plain deltas (the
-            // drift check above still covered them) and never reach the cache.
-            assert_eq!(king_moves, 0, "a KP king move must be a delta");
-        } else {
-            assert!(king_moves > 0, "playout exercised no king move");
-            assert!(warm_hits > 0, "playout never hit a warm cache entry");
-        }
-    }
-
-    #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
-    #[test]
-    fn output_transform_lays_out_stm_then_other() {
-        let mut acc = Accumulator::new();
-        acc.perspectives[Color::Black.index()][0] = 200;
-        acc.perspectives[Color::Black.index()][HALF] = 100;
-        acc.perspectives[Color::White.index()][0] = 250;
-        acc.perspectives[Color::White.index()][HALF] = 50;
-
-        let mut out = [0u8; FT_OUTPUT_DIMS];
-        acc.output_transform(Color::Black, &mut out);
-        assert_eq!(out[0], 39);
-        assert_eq!(out[HALF], 24);
-        assert!(out[1..HALF].iter().all(|&x| x == 0));
-        assert!(out[HALF + 1..].iter().all(|&x| x == 0));
-
-        let mut out_w = [0u8; FT_OUTPUT_DIMS];
-        acc.output_transform(Color::White, &mut out_w);
-        assert_eq!(out_w[0], 24);
-        assert_eq!(out_w[HALF], 39);
-    }
-
-    #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
-    #[test]
-    fn output_transform_clamps_min_zero_and_max() {
-        let mut acc = Accumulator::new();
-        let black = &mut acc.perspectives[Color::Black.index()];
-        black[0] = -1_000;
-        black[HALF] = 200;
-        black[1] = 254;
-        black[HALF + 1] = 0;
-        black[2] = 30_000;
-        black[HALF + 2] = 30_000;
-        black[3] = EWM_CLAMP as i16;
-        black[HALF + 3] = EWM_CLAMP as i16;
-        black[4] = 100;
-        black[HALF + 4] = 50;
-
-        let mut out = [0u8; FT_OUTPUT_DIMS];
-        acc.output_transform(Color::Black, &mut out);
-        assert_eq!(out[0], 0, "negative clamps to zero");
-        assert_eq!(out[1], 0, "zero factor yields zero");
-        assert_eq!(out[2], 126, "saturated pair");
-        assert_eq!(out[3], 126, "exact ceiling pair");
-        assert_eq!(out[4], 9, "mid-range pair");
-    }
-
-    #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
-    #[test]
-    fn output_transform_full_row_matches_scalar_formula() {
-        // Cross-checked against a direct transcription of the reference formula.
-        let mut acc = Accumulator::new();
-        for color in [Color::Black, Color::White] {
-            let half = &mut acc.perspectives[color.index()];
-            for i in 0..HIDDEN_SIZE {
-                half[i] = ((i as i32 * 5 + color.index() as i32 * 3) % 400 - 50) as i16;
-            }
-        }
-
-        for stm in [Color::Black, Color::White] {
-            let mut out = [0u8; FT_OUTPUT_DIMS];
-            acc.output_transform(stm, &mut out);
-
-            let order = [stm, stm.flip()];
-            for (p, persp) in order.iter().enumerate() {
-                let half = acc.perspective(*persp);
-                for j in 0..HALF {
-                    let s0 = (half[j] as i32).clamp(0, EWM_CLAMP);
-                    let s1 = (half[j + HALF] as i32).clamp(0, EWM_CLAMP);
-                    let expected = ((s0 * s1) >> EWM_SHIFT) as u8;
-                    assert_eq!(out[p * HALF + j], expected, "stm {stm:?} half {p} lane {j}");
-                }
-            }
-        }
-    }
-
-    /// The threat shape's transform, laid out like the others but at the file's scale:
-    /// `(clamp(a, 0, 127) * clamp(b, 0, 127)) >> 7`.
-    #[cfg(feature = "sfnn_threat")]
-    #[test]
-    fn threat_output_transform_lays_out_stm_then_other() {
-        let mut acc = Accumulator::new();
-        acc.perspectives[Color::Black.index()][0] = 100;
-        acc.perspectives[Color::Black.index()][HALF] = 50;
-        acc.perspectives[Color::White.index()][0] = 125;
-        acc.perspectives[Color::White.index()][HALF] = 25;
-
-        let mut out = [0u8; FT_OUTPUT_DIMS];
-        acc.output_transform(Color::Black, &mut out);
-        assert_eq!(out[0], 39); // 100 * 50 >> 7
-        assert_eq!(out[HALF], 24); // 125 * 25 >> 7
-        assert!(out[1..HALF].iter().all(|&x| x == 0));
-        assert!(out[HALF + 1..].iter().all(|&x| x == 0));
-
-        let mut out_w = [0u8; FT_OUTPUT_DIMS];
-        acc.output_transform(Color::White, &mut out_w);
-        assert_eq!(out_w[0], 24);
-        assert_eq!(out_w[HALF], 39);
-    }
-
-    #[cfg(feature = "sfnn_threat")]
-    #[test]
-    fn threat_output_transform_clamps_at_127_not_254() {
-        let mut acc = Accumulator::new();
-        let black = &mut acc.perspectives[Color::Black.index()];
-        black[0] = -1_000;
-        black[HALF] = 100;
-        black[1] = 127;
-        black[HALF + 1] = 0;
-        black[2] = 30_000;
-        black[HALF + 2] = 30_000;
-        black[3] = 127;
-        black[HALF + 3] = 127;
-        black[4] = 200; // above 127: clamps to 127, unlike the doubled shapes' 254
-        black[HALF + 4] = 64;
-
-        let mut out = [0u8; FT_OUTPUT_DIMS];
-        acc.output_transform(Color::Black, &mut out);
-        assert_eq!(out[0], 0, "negative clamps to zero");
-        assert_eq!(out[1], 0, "zero factor yields zero");
-        assert_eq!(out[2], 126, "saturated pair");
-        assert_eq!(out[3], 126, "exact ceiling pair");
-        assert_eq!(out[4], 63, "127 * 64 >> 7");
-    }
-
-    #[cfg(feature = "sfnn_threat")]
-    #[test]
-    fn threat_output_transform_full_row_matches_the_formula() {
-        let mut acc = Accumulator::new();
-        for color in [Color::Black, Color::White] {
-            let half = &mut acc.perspectives[color.index()];
-            for i in 0..HIDDEN_SIZE {
-                half[i] = ((i as i32 * 5 + color.index() as i32 * 3) % 400 - 50) as i16;
-            }
-        }
-        for stm in [Color::Black, Color::White] {
-            let mut out = [0u8; FT_OUTPUT_DIMS];
-            acc.output_transform(stm, &mut out);
-            let order = [stm, stm.flip()];
-            for (p, persp) in order.iter().enumerate() {
-                let half = acc.perspective(*persp);
-                for j in 0..HALF {
-                    let a = (half[j] as i32).clamp(0, 127);
-                    let b = (half[j + HALF] as i32).clamp(0, 127);
-                    assert_eq!(
-                        out[p * HALF + j] as i32,
-                        (a * b) >> 7,
-                        "stm {stm:?} half {p} lane {j}"
-                    );
-                }
-            }
-        }
-    }
 }
+
+#[cfg(test)]
+#[path = "transformer_cache_tests.rs"]
+mod transformer_cache_tests;

@@ -176,7 +176,7 @@ fn main_from(
                 }
                 rows_into(&mut cur.ft[p], &a.ft[p], &add[..na], &sub[..ns]);
                 cur.psqt[p] = psqt;
-            },
+            }
             _ => {
                 let e = &mut cache.main[slot(persp, f)];
                 refresh_entry(
@@ -191,7 +191,7 @@ fn main_from(
                 );
                 cur.ft[p] = e.acc;
                 cur.psqt[p] = e.psqt;
-            },
+            }
         }
     }
     cur.main_ok = true;
@@ -215,7 +215,7 @@ fn threat_from(cur: &mut Accumulator, src: Option<&Accumulator>, net: &P2Network
         let (base, old_edges) = match src {
             Some(a) if a.threat_group == group && a.frames[p].mirror == mirror => {
                 (Some(&a.threat[p]), Some(a.edges.as_slice()))
-            },
+            }
             _ => (None, None),
         };
         apply_threat_and_kh(
@@ -268,7 +268,7 @@ fn opn_from(
                     }
                 }
                 rows_into(&mut cur.opn[p], &a.opn[p], &add[..na], &sub[..ns]);
-            },
+            }
             _ => {
                 let e = &mut cache.opn[opn_slot(persp, f)];
                 let base = f.opn_base();
@@ -284,7 +284,7 @@ fn opn_from(
                     |_| &[],
                 );
                 cur.opn[p] = e.acc;
-            },
+            }
         }
     }
     cur.opn_ok = true;
