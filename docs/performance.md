@@ -75,6 +75,22 @@ FT 出力変換と `find_nnz` の融合、AVX2 / WASM SIMD128 Feature Transforme
 | `hce_material_17` | 2,946,046 | 3,155,903 | +7.1% | 1,857,929 | 1,964,864 | +5.8% | — |
 | `hce_mobility_107_57` | 873,441 | 1,449,254 | +65.9% | 615,095 | 1,050,300 | +70.8% | — |
 
+## ベンチマーク SVG の自動生成
+
+`scripts/render_benchmark_svg.py` で CSV / TSV / Markdown 表またはベンチマーク JSON から `docs/benchmark/attic-vs-yaneuraou.svg`・`docs/benchmark/nps.svg`（および任意で `docs/benchmark/results.csv`）を再生成できます。
+
+```sh
+# docs/benchmark/results.csv（または TSV / Markdown 表テキスト）から SVG を再生成
+python3 scripts/render_benchmark_svg.py --input docs/benchmark/results.csv --out-dir docs/benchmark
+
+# ベンチマーク JSON から CSV と SVG を一括生成
+python3 scripts/render_benchmark_svg.py \
+  --input /tmp/attic-opt/perf_table_v1001.json \
+  --ref-json /tmp/attic-opt/perf_yo10_avx2.json \
+  --out-dir docs/benchmark \
+  --write-csv
+```
+
 ## LLVM PGO ビルド
 
 `cargo xtask build-pgo` で LLVM IR ベースの PGO ビルドを作成できます（別ホスト向けには `--instrument-only` / `--profile-use` の段階ビルドにも対応）。

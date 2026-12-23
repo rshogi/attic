@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="1835" viewBox="0 0 1060 1835" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="1969" viewBox="0 0 1060 1969" role="img" aria-labelledby="title">
 <title id="title">Attic 10.0.1 · Engine-reported NPS across 19 network configurations</title>
-<rect width="1060" height="1835" rx="12" fill="#f8fafc"/>
+<rect width="1060" height="1969" rx="12" fill="#f8fafc"/>
 <g font-family="system-ui,sans-serif" fill="#163047">
 <text x="22" y="33" font-size="20" font-weight="600">Attic 10.0.1 · Engine-reported NPS (Intel Core Ultra 7 265KF, CPU 7, 1 thread)</text>
 <rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>
@@ -113,41 +113,41 @@
 <text class="value" x="588.96" y="1318" font-size="14">1,014,584</text>
 <rect x="415" y="1328" width="104.60" height="16" rx="3" fill="#4caf9d"/>
 <text class="value" x="529.60" y="1341" font-size="14">647,257</text>
-<rect x="13" y="1369" width="1034" height="70" rx="5" fill="#f8fafc"/>
+<rect x="13" y="1369" width="1034" height="93" rx="5" fill="#f8fafc"/>
 <text x="24" y="1393" font-family="monospace" font-size="14.5">synn_kp_256x2_32_32</text>
-<rect x="415" y="1381" width="164.99" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="589.99" y="1394" font-size="14">1,020,979</text>
-<rect x="415" y="1404" width="86.80" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="511.80" y="1417" font-size="14">537,096</text>
-<rect x="13" y="1445" width="1034" height="70" rx="5" fill="#edf3f8"/>
-<text x="24" y="1469" font-family="monospace" font-size="14.5">synn_token_128x2_32_32</text>
-<rect x="415" y="1457" width="202.14" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="627.14" y="1470" font-size="14">1,250,881</text>
-<rect x="415" y="1480" width="104.38" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="529.38" y="1493" font-size="14">645,894</text>
-<rect x="13" y="1521" width="1034" height="70" rx="5" fill="#f8fafc"/>
-<text x="24" y="1545" font-family="monospace" font-size="14.5">synn_token_128x2_32_32_pair16</text>
-<rect x="415" y="1533" width="195.26" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="620.26" y="1546" font-size="14">1,208,307</text>
-<rect x="415" y="1556" width="62.10" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="487.10" y="1569" font-size="14">384,304</text>
-<rect x="13" y="1597" width="1034" height="70" rx="5" fill="#edf3f8"/>
-<text x="24" y="1621" font-family="monospace" font-size="14.5">synn_token_128x2_32_32_pair16_o1</text>
-<rect x="415" y="1609" width="234.64" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="659.64" y="1622" font-size="14">1,451,978</text>
-<rect x="415" y="1632" width="62.85" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="487.85" y="1645" font-size="14">388,910</text>
-<rect x="13" y="1673" width="1034" height="70" rx="5" fill="#f8fafc"/>
-<text x="24" y="1697" font-family="monospace" font-size="14.5">hce_material_17</text>
-<rect x="415" y="1685" width="510.00" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="935.00" y="1698" font-size="14">3,155,903</text>
-<rect x="415" y="1708" width="317.53" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="742.53" y="1721" font-size="14">1,964,864</text>
-<rect x="13" y="1749" width="1034" height="70" rx="5" fill="#edf3f8"/>
-<text x="24" y="1773" font-family="monospace" font-size="14.5">hce_mobility_107_57</text>
-<rect x="415" y="1761" width="234.20" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="659.20" y="1774" font-size="14">1,449,254</text>
-<rect x="415" y="1784" width="169.73" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="594.73" y="1797" font-size="14">1,050,300</text>
+<rect x="415" y="1393" width="164.99" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="589.99" y="1406" font-size="14">1,020,979</text>
+<rect x="415" y="1416" width="86.80" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="511.80" y="1429" font-size="14">537,096</text>
+<rect x="13" y="1468" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="1492" font-family="monospace" font-size="14.5">synn_token_128x2_32_32</text>
+<rect x="415" y="1492" width="202.14" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="627.14" y="1505" font-size="14">1,250,881</text>
+<rect x="415" y="1515" width="104.38" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="529.38" y="1528" font-size="14">645,894</text>
+<rect x="13" y="1567" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="1591" font-family="monospace" font-size="14.5">synn_token_128x2_32_32_pair16</text>
+<rect x="415" y="1591" width="195.26" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="620.26" y="1604" font-size="14">1,208,307</text>
+<rect x="415" y="1614" width="62.10" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="487.10" y="1627" font-size="14">384,304</text>
+<rect x="13" y="1666" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="1690" font-family="monospace" font-size="14.5">synn_token_128x2_32_32_pair16_o1</text>
+<rect x="415" y="1690" width="234.64" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="659.64" y="1703" font-size="14">1,451,978</text>
+<rect x="415" y="1713" width="62.85" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="487.85" y="1726" font-size="14">388,910</text>
+<rect x="13" y="1765" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="1789" font-family="monospace" font-size="14.5">hce_material_17</text>
+<rect x="415" y="1789" width="510.00" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="935.00" y="1802" font-size="14">3,155,903</text>
+<rect x="415" y="1812" width="317.53" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="742.53" y="1825" font-size="14">1,964,864</text>
+<rect x="13" y="1864" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="1888" font-family="monospace" font-size="14.5">hce_mobility_107_57</text>
+<rect x="415" y="1888" width="234.20" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="659.20" y="1901" font-size="14">1,449,254</text>
+<rect x="415" y="1911" width="169.73" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="594.73" y="1924" font-size="14">1,050,300</text>
 </g>
 </svg>
