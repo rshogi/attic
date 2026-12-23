@@ -124,6 +124,13 @@ impl Bitboard {
         self.to_contiguous()
     }
 
+    /// The raw two-lane `[p0, p1]` representation (`p0` holds files 0..=6 in
+    /// bits 0..=62; `p1` holds files 7..=8 in bits 0..=17).
+    #[inline(always)]
+    pub const fn lanes(self) -> [u64; 2] {
+        self.p
+    }
+
     /// Is the set empty?
     pub const fn is_empty(self) -> bool {
         self.p[0] == 0 && self.p[1] == 0
@@ -1081,7 +1088,7 @@ impl Bitboard {
                 Bitboard {
                     p: [(p0 >> 1) | ((p1 & 1) << (LANE0_SPAN - 1)), p1 >> 1],
                 } & !RANK_MASKS[RANKS - 1]
-            }
+            },
             Color::White => {
                 Bitboard {
                     p: [
@@ -1089,7 +1096,7 @@ impl Bitboard {
                         ((p1 << 1) | (p0 >> (LANE0_SPAN - 1))) & P1_MASK,
                     ],
                 } & !RANK_MASKS[0]
-            }
+            },
         };
         debug_assert_canonical(bb);
         bb
