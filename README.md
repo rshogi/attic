@@ -6,6 +6,34 @@ Rust 製の [YaneuraOu](https://github.com/yaneurao/YaneuraOu) 互換探索エ�
 - [YaneuraOu 10.00beta との互換性](docs/yaneuraou-10.md)
 - [YaneuraOu 9.96 との互換性](docs/compatibility.md)
 
+## 探索の回帰テスト
+
+Attic のルートで `cargo test` を実行すると、評価構成に依存しないクレートのテストに加え、
+KP256 のテスト用重みを生成して YaneuraOu 10.00beta の記録と照合します。
+外部の評価ファイルは不要です。128 局面を各 `go nodes 10000` で探索し、
+各深さの評価値・ノード数・PV と、ponder を含む最善手を比較します。
+時間・NPS・置換表使用率は比較しません。
+[比較用局面集](tests/fixtures/yaneuraou-parity/)から探索対象外の局面を除き、
+通常局面96件、特殊局面12件、利き一覧が上限に達する局面8件、指し手を進めた局面12件を使用します。
+
+他の評価構成も同じ128局面で確認できます。各構成のテスト用重みと進行度ファイルは
+実行時に一時ディレクトリで生成します。学習済みモデルは不要です。
+
+```sh
+cargo parity list        # 短縮名と Cargo feature の一覧
+cargo parity halfkp256   # 1 構成だけ照合
+cargo parity sfnn2304    # SFNN の例
+cargo parity all         # 全 10 構成を順に照合
+```
+
+短縮名の代わりに Cargo feature の正式名も指定できます。照合対象は
+[やねうら王10と共通の10構成](docs/yaneuraou-10.md#検証対象)です。
+プロファイル固有の探索を使うエンジンや Manaka MoE は含みません。
+
+評価構成を選んで全クレートをテストする場合は、例えば
+`cargo test --workspace --features sfnn_halfkahm2_2304_15_64_progress8ek` を使います。
+配布版 KP256 の重みや全 20,233 局面での照合は[互換性検証の手順](docs/yaneuraou-10.md)を参照してください。
+
 ## ビルドと実行
 
 評価関数に合う feature を 1 つ選びます。KP256 の場合は次のとおりです。

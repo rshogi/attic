@@ -28,20 +28,29 @@ use crate::tokens::FeatureIndex;
     ))
 ))]
 use super::pair::pair_row;
+#[cfg(any(
+    all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "fma"
+    ),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+use super::pair::row_offsets;
+#[allow(unused_imports)]
+use super::pair_table::{ROW, SCALED_ROW};
+use super::{PAIR, PAIR_ROWS};
+
+/// The channels the AVX2 path adds at once: a register of `f32`.
+pub(super) const LANES: usize = 8;
+
+/// Registers of a row's channels.
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "avx2",
     target_feature = "fma"
 ))]
-use super::pair::row_offsets;
-use super::pair_table::{ROW, SCALED_ROW};
-use super::{PAIR, PAIR_ROWS};
-
-/// The channels the AVX2 path adds at once: a register of `f32`.
-const LANES: usize = 8;
-
-/// Registers of a row's channels.
-const GROUPS: usize = ROW / LANES;
+pub(super) const GROUPS: usize = ROW / LANES;
 
 const _: () = assert!(
     PAIR.is_multiple_of(LANES),
@@ -69,10 +78,18 @@ pub(super) fn cube_totals(
         // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
         unsafe { cube_totals_avx2(q, scale, token, others) }
     }
-    #[cfg(not(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        target_feature = "fma"
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { cube_totals_wasm(q, scale, token, others) }
+    }
+    #[cfg(not(any(
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "fma"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     {
         cube_totals_scalar(q, scale, token, others)
@@ -82,10 +99,13 @@ pub(super) fn cube_totals(
 /// [`cube_totals`] in plain `f32`: the reference the AVX2 form is held to.
 #[cfg(any(
     test,
-    not(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        target_feature = "fma"
+    not(any(
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "fma"
+        ),
+        all(target_arch = "wasm32", target_feature = "simd128")
     ))
 ))]
 pub(super) fn cube_totals_scalar(
@@ -121,6 +141,17 @@ pub(super) fn cube_totals_scalar(
     }
     std::array::from_fn(|channel| (even[channel] + odd[channel]) * scale[channel])
 }
+
+#[path = "pair_i8_simd.rs"]
+mod pair_i8_simd;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use pair_i8_simd::cube_totals_wasm;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    target_feature = "fma"
+))]
+pub(super) use pair_i8_simd::scaled_totals_avx2;
 
 /// [`cube_totals_scalar`] with eight channels of a total in one register.
 ///
@@ -270,73 +301,4 @@ pub(super) fn scaled_totals_scalar(
         add(&mut even, row(other));
     }
     std::array::from_fn(|channel| even[channel] + odd[channel])
-}
-
-/// [`scaled_totals_scalar`] with eight channels of a total in one register.
-///
-/// # Safety
-/// The running CPU must support AVX2 and FMA. The `cfg` that compiles this in names
-/// both, and the build is for the host CPU, so it does.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    target_feature = "fma"
-))]
-#[target_feature(enable = "avx2,fma")]
-pub(super) unsafe fn scaled_totals_avx2(
-    q: &[u8],
-    token: FeatureIndex,
-    others: &[FeatureIndex],
-) -> [f32; ROW] {
-    use std::arch::x86_64::*;
-
-    assert_eq!(q.len(), PAIR_ROWS * SCALED_ROW);
-    let base = q.as_ptr();
-    let offsets = row_offsets(token, others, SCALED_ROW);
-    let row = |at: usize| -> *const u8 {
-        // SAFETY: the row starts `pair_row · SCALED_ROW` in, and the whole row is in
-        // the table (asserted above).
-        unsafe { base.add(offsets[at] as usize) }
-    };
-    let mut even = [_mm256_setzero_ps(); GROUPS];
-    let mut odd = [_mm256_setzero_ps(); GROUPS];
-    let add_row = |totals: &mut [__m256; GROUPS], row: *const u8| {
-        // SAFETY: the two scales are the last eight bytes of the row; the reads are
-        // unaligned.
-        let (black, white) = unsafe {
-            (
-                _mm256_set1_ps(row.add(ROW).cast::<f32>().read_unaligned()),
-                _mm256_set1_ps(row.add(ROW + 4).cast::<f32>().read_unaligned()),
-            )
-        };
-        // The black frame's groups come first, then the white frame's.
-        let (low, high) = totals.split_at_mut(PAIR / LANES);
-        for (group, total) in low.iter_mut().enumerate() {
-            // SAFETY: `group · 8 + 8 <= ROW`, inside the row; the load is unaligned.
-            let eight = unsafe { _mm_loadl_epi64(row.add(group * LANES).cast()) };
-            let level = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(eight));
-            *total = _mm256_fmadd_ps(level, black, *total);
-        }
-        for (group, total) in high.iter_mut().enumerate() {
-            // SAFETY: as above, the group being `PAIR / 8` further on.
-            let eight = unsafe { _mm_loadl_epi64(row.add((PAIR / LANES + group) * LANES).cast()) };
-            let level = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(eight));
-            *total = _mm256_fmadd_ps(level, white, *total);
-        }
-    };
-    let mut at = 0;
-    while at + 2 <= others.len() {
-        add_row(&mut even, row(at));
-        add_row(&mut odd, row(at + 1));
-        at += 2;
-    }
-    if at < others.len() {
-        add_row(&mut even, row(at));
-    }
-    let mut out = [0.0f32; ROW];
-    for ((chunk, e), o) in out.as_chunks_mut::<LANES>().0.iter_mut().zip(even).zip(odd) {
-        // SAFETY: `chunk` is eight `f32`s long; the store is unaligned.
-        unsafe { _mm256_storeu_ps(chunk.as_mut_ptr(), _mm256_add_ps(e, o)) };
-    }
-    out
 }

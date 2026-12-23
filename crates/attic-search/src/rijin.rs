@@ -126,6 +126,11 @@ pub struct Threats {
 ///
 /// # Panics
 /// Panics if the side to move has no king.
+#[inline(always)]
+fn union_attacks(bb: Bitboard, mut f: impl FnMut(attic_state::Square) -> Bitboard) -> Bitboard {
+    bb.squares().fold(Bitboard::EMPTY, |acc, sq| acc | f(sq))
+}
+
 pub fn threats(pos: &Position) -> Threats {
     let board = pos.board();
     let us = pos.side_to_move();
@@ -133,22 +138,78 @@ pub fn threats(pos: &Position) -> Threats {
     let our_king = pos.king_square(us).expect("the side to move has a king");
     let occ = board.occupied().and_not(Bitboard::from_square(our_king));
     let of = |p: usize| board.pieces_pattern(them, p);
-    let each = |p: usize, f: &dyn Fn(attic_state::Square) -> Bitboard| {
-        of(p).squares().fold(Bitboard::EMPTY, |acc, sq| acc | f(sq))
-    };
     let mut by = [Bitboard::EMPTY; PATTERN_COUNT];
     by[pat::PAWN] = of(pat::PAWN).pawn_advance(them);
-    by[pat::LANCE] = each(pat::LANCE, &|s| lance_attacks(them, s, occ));
-    by[pat::KNIGHT] = each(pat::KNIGHT, &|s| knight_attacks(them, s));
-    by[pat::SILVER] = each(pat::SILVER, &|s| silver_attacks(them, s));
-    by[pat::GOLD] = each(pat::GOLD, &|s| gold_attacks(them, s));
-    by[pat::BISHOP] = each(pat::BISHOP, &|s| bishop_attacks(s, occ));
-    by[pat::ROOK] = each(pat::ROOK, &|s| rook_attacks(s, occ));
-    by[pat::HORSE] = each(pat::HORSE, &|s| horse_attacks(s, occ));
-    by[pat::DRAGON] = each(pat::DRAGON, &|s| dragon_attacks(s, occ));
-    by[pat::KING] = each(pat::KING, &|s| king_attacks(them, s));
+    by[pat::LANCE] = union_attacks(of(pat::LANCE), |s| lance_attacks(them, s, occ));
+    by[pat::KNIGHT] = union_attacks(of(pat::KNIGHT), |s| knight_attacks(them, s));
+    by[pat::SILVER] = union_attacks(of(pat::SILVER), |s| silver_attacks(them, s));
+    by[pat::GOLD] = union_attacks(of(pat::GOLD), |s| gold_attacks(them, s));
+    by[pat::BISHOP] = union_attacks(of(pat::BISHOP), |s| bishop_attacks(s, occ));
+    by[pat::ROOK] = union_attacks(of(pat::ROOK), |s| rook_attacks(s, occ));
+    by[pat::HORSE] = union_attacks(of(pat::HORSE), |s| horse_attacks(s, occ));
+    by[pat::DRAGON] = union_attacks(of(pat::DRAGON), |s| dragon_attacks(s, occ));
+    by[pat::KING] = pos
+        .king_square(them)
+        .map_or(Bitboard::EMPTY, |s| king_attacks(them, s));
     let all = by.iter().fold(Bitboard::EMPTY, |a, &b| a | b);
     Threats { by, all }
+}
+
+/// [`threats`] of one search node, computed the first time the node reads it and kept for
+/// the rest of the node.
+///
+/// The search and the move pickers it builds at a node (ProbCut's and the main or
+/// quiescence one) all read the same position, the board being restored around every move
+/// they try, so one value serves them all (the reference's lazily filled `st->threats`).
+/// Only Rijin's and the 10.00beta searches read it; every other build carries nothing.
+#[derive(Default)]
+pub struct NodeThreats {
+    #[cfg(any(feature = "rijin", feature = "yo10"))]
+    cached: Option<Threats>,
+}
+
+impl NodeThreats {
+    /// Nothing computed yet.
+    #[inline(always)]
+    pub const fn new() -> Self {
+        NodeThreats {
+            #[cfg(any(feature = "rijin", feature = "yo10"))]
+            cached: None,
+        }
+    }
+
+    /// [`threats`] of `pos`, which must be the position of every earlier call.
+    #[cfg(any(feature = "rijin", feature = "yo10"))]
+    #[inline(always)]
+    fn get(&mut self, pos: &Position) -> &Threats {
+        self.cached.get_or_insert_with(|| threats(pos))
+    }
+
+    /// Every square the side not to move attacks ([`Threats::all`]).
+    #[inline(always)]
+    pub fn all(&mut self, pos: &Position) -> Bitboard {
+        #[cfg(any(feature = "rijin", feature = "yo10"))]
+        {
+            self.get(pos).all
+        }
+        #[cfg(not(any(feature = "rijin", feature = "yo10")))]
+        {
+            threats(pos).all
+        }
+    }
+
+    /// [`threat_by_lesser`] of the node's threats.
+    #[inline(always)]
+    pub fn lesser(&mut self, pos: &Position) -> [Bitboard; PATTERN_COUNT] {
+        #[cfg(any(feature = "rijin", feature = "yo10"))]
+        {
+            threat_by_lesser(self.get(pos))
+        }
+        #[cfg(not(any(feature = "rijin", feature = "yo10")))]
+        {
+            threat_by_lesser(&threats(pos))
+        }
+    }
 }
 
 /// The side not to move's attacks of the pieces worth less than each pattern, indexed by

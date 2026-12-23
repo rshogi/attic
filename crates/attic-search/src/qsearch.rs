@@ -49,8 +49,11 @@ use attic_eval::{Accumulator, FinnyCache, MoveDelta, NnueNetwork};
 use attic_state::{Color, Move, Piece, PieceKind, Position, RepetitionState};
 use attic_storage::{Bound, TranspositionTable, TtSlot, Value};
 
+mod accumulator;
+
 use crate::history::{ContinuationCorrectionHistory, ContinuationHistory, CorrChannel};
 use crate::movepick::MovePicker;
+use crate::rijin::NodeThreats;
 use crate::root::{
     EnteringKingConfig, RootKind, RootMove, RootOutcome, declaration_win, generate_root_moves,
 };
@@ -499,31 +502,31 @@ pub struct QSearch<'a> {
     /// live top of the do/undo stack). Incremented per `do_move`, decremented per
     /// `undo_move`; `0` at every root node.
     acc_depth: usize,
-    /// Highest depth `<= acc_depth` whose [`Self::acc_stack`] slot is already
-    /// materialized. Pending incremental deltas for `(acc_computed_depth + 1)..=acc_depth`
-    /// sit in [`Self::acc_deltas`] and are applied lazily only when
-    /// [`Self::static_eval`] (or a king-move rebuild) needs them.
+    /// Per-perspective lazy materialization table: `acc_nearest_valid[d][c]` is
+    /// the deepest depth `<= d` on the current path whose [`Self::acc_stack`]
+    /// slot holds perspective `c`. On a king move, only the moving king's
+    /// perspective is Finny-refreshed into `d` (without materializing pending
+    /// ancestors for either side); the opponent's perspective stays lazy.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
         feature = "p2nnue"
     )))]
-    acc_computed_depth: usize,
+    acc_nearest_valid: [[u16; Color::COUNT]; ACC_LEN],
     /// Pending per-ply incremental deltas for lazy accumulator evaluation. Under
     /// p2nnue, `acc_deltas[d]` is the move from slot `d - 1` to slot `d` (see
     /// [`Accumulator::materialize`]), whether or not slot `d` is materialized.
-    #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+    /// The shapes that never queue one have none.
+    #[cfg(not(any(
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "hce"
+    )))]
     acc_deltas: Box<[MoveDelta; ACC_LEN]>,
-    /// threat32's lazy materialization: `acc_nearest_valid[d]` is the deepest
-    /// depth `<= d` on the current path whose [`Self::acc_stack`] slot holds that
-    /// ply's accumulator. A push only copies its parent's entry; a pop touches
-    /// nothing (no ply writes an entry shallower than itself, so every live entry
-    /// still names a live, materialized ancestor). [`Self::static_eval`] derives
-    /// the current slot straight from that ancestor and the live position — the
-    /// derive diffs two positions, so any ancestor is as good a source as the parent —
-    /// and records the slot as its own. A node pruned before it evaluates never
-    /// derives at all.
+    /// 各深さから見て最も近い計算済みの祖先。評価要求時に子を実体化し、
+    /// 逆算で未計算の親を復元したときはその親だけを更新する。
     #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     acc_nearest_valid: [u16; ACC_LEN],
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    acc_visits: [u8; ACC_LEN],
     /// This worker's private finny table: one cached refreshed
     /// accumulator half per (perspective, own-king square), so a `do_move` whose
     /// own king moved diffs against that cached half instead of summing all 40
@@ -792,11 +795,16 @@ impl<'a> QSearch<'a> {
                 feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
                 feature = "p2nnue"
             )))]
-            acc_computed_depth: 0,
-            #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+            acc_nearest_valid: [[0; Color::COUNT]; ACC_LEN],
+            #[cfg(not(any(
+                feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+                feature = "hce"
+            )))]
             acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
             #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             acc_nearest_valid: [0; ACC_LEN],
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            acc_visits: [0; ACC_LEN],
             finny: FinnyCache::new(),
             verify_accumulator: false,
             histories,
@@ -1151,75 +1159,6 @@ impl<'a> QSearch<'a> {
         STACK_BASE + ply as usize
     }
 
-    /// The current node's live accumulator.
-    #[inline]
-    fn acc(&self) -> &Accumulator {
-        &self.acc_stack[self.acc_depth]
-    }
-
-    /// Materialize any pending lazy accumulator deltas up to `self.acc_depth`.
-    #[cfg(not(any(
-        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-        feature = "p2nnue"
-    )))]
-    #[inline]
-    fn ensure_accumulator(&mut self, _pos: &Position) {
-        let target = self.acc_depth;
-        let mut d = self.acc_computed_depth;
-        if d < target {
-            let net = self.net;
-            while d < target {
-                let delta = &self.acc_deltas[d + 1];
-                let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
-                Accumulator::derive_incremental(&parent_slots[d], &mut child_slots[0], net, delta);
-                d += 1;
-            }
-            self.acc_computed_depth = target;
-        }
-    }
-
-    /// Materialize the current node's accumulator, which `pos` (the live
-    /// position, or it with the turn passed) stands for: derived straight from
-    /// its nearest materialized ancestor (see [`Self::acc_nearest_valid`]),
-    /// however many plies up that is. The intermediate slots stay unmaterialized;
-    /// each is derived the same way if its own node ever evaluates.
-    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
-    #[inline]
-    fn ensure_accumulator(&mut self, pos: &Position) {
-        let target = self.acc_depth;
-        let src = usize::from(self.acc_nearest_valid[target]);
-        if src < target {
-            let (parent_slots, child_slots) = self.acc_stack.split_at_mut(target);
-            Accumulator::derive_into_cached(
-                &parent_slots[src],
-                &mut child_slots[0],
-                self.net,
-                pos,
-                &MoveDelta::EMPTY,
-                &mut self.finny,
-            );
-            self.acc_nearest_valid[target] = target as u16;
-        }
-    }
-
-    /// Materialize the accumulators the current node's evaluation reads. Every
-    /// slot on the path carries its progress sum (see
-    /// [`Self::push_accumulator`]); each accumulator is caught up from the
-    /// nearest ancestor holding it, by the moves queued since, or rebuilt from
-    /// the Finny table. `pos` is the live position (or it with the turn passed).
-    #[cfg(feature = "p2nnue")]
-    #[inline]
-    fn ensure_accumulator(&mut self, pos: &Position) {
-        let d = self.acc_depth;
-        Accumulator::materialize(
-            &mut self.acc_stack[..=d],
-            &self.acc_deltas[..=d],
-            self.net,
-            pos,
-            &mut self.finny,
-        );
-    }
-
     /// Prefetch the child node's continuation-correction-history entries
     /// (`ss-2/ss-4/ss-6` in the child correspond to `s-1/s-3/s-5` here,
     /// matching Rijin's `ENG_HISTPF`).
@@ -1250,10 +1189,6 @@ impl<'a> QSearch<'a> {
         #[cfg(not(feature = "sfnn_txd"))]
         let value = {
             self.ensure_accumulator(pos);
-            // A lazily derived slot still carries an ancestor's threat rows; bring them to
-            // `pos`'s (a no-op on a slot derived eagerly for this position).
-            #[cfg(feature = "sfnn_threat")]
-            self.acc_stack[self.acc_depth].sync_threats(self.net, pos);
             evaluate_with(self.net, self.acc(), pos)
         };
         if self.verify_accumulator {
@@ -1272,135 +1207,6 @@ impl<'a> QSearch<'a> {
             self.quiet_decay.apply(pos.quiet_ply(), value)
         } else {
             value
-        }
-    }
-
-    /// Full-refresh the root accumulator into slot `0` and reset the do/undo
-    /// depth. Every deeper node derives incrementally from here.
-    #[inline]
-    fn seed_accumulator(&mut self, pos: &Position) {
-        let net = self.net;
-        self.reset_accumulator_depth();
-        self.acc_stack[0].refresh(net, pos);
-    }
-
-    /// Return to the root slot `0`, which must hold the root's accumulator.
-    #[inline]
-    fn reset_accumulator_depth(&mut self) {
-        self.acc_depth = 0;
-        #[cfg(not(any(
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "p2nnue"
-        )))]
-        {
-            self.acc_computed_depth = 0;
-        }
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
-        {
-            self.acc_nearest_valid[0] = 0;
-        }
-    }
-
-    /// Record or derive the child accumulator and advance the depth, mirroring
-    /// a `do_move`. When both halves are incremental (non-king moves, ~94% of
-    /// moves) the delta is queued lazily and only applied if [`Self::static_eval`] is
-    /// actually reached (skipping HalfKA work on TT cutoffs, checks, etc.).
-    /// threat32 defers every child the same way (see
-    /// [`Self::acc_nearest_valid`]).
-    #[inline]
-    fn push_accumulator(&mut self, post_pos: &Position, delta: &MoveDelta) {
-        // The reference prefetches the child's TT cluster inside
-        // `Position::do_move`, the moment the post-move key is known. This
-        // port's `Position` cannot reach the TT, so the hint is issued from this
-        // seam instead — every real-search `do_move` funnels through it, a few
-        // nanoseconds later but well before the child probes.
-        threat32::prefetch(self.tt, self.tt_key(post_pos), post_pos);
-
-        // The child reads four correction slots in `correction_value`, after
-        // its TT probe and evaluation. Their keys are known now, so the hints
-        // go out here, with that much work to hide the miss behind.
-        let us = post_pos.side_to_move();
-        let shared = &self.histories.shared;
-        shared.correction_prefetch(post_pos.pawn_key(), us);
-        shared.correction_prefetch(post_pos.minor_piece_key(), us);
-        shared.correction_prefetch(post_pos.non_pawn_key(Color::White), us);
-        shared.correction_prefetch(post_pos.non_pawn_key(Color::Black), us);
-
-        // threat32 derives nothing here: the child inherits its parent's nearest
-        // materialized ancestor and is derived from it only if it evaluates
-        // (`ensure_accumulator`). Its derive reads the position, not the delta.
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
-        {
-            let _ = delta;
-            let next = self.acc_depth + 1;
-            self.acc_nearest_valid[next] = self.acc_nearest_valid[self.acc_depth];
-            self.acc_depth = next;
-        }
-
-        // p2nnue carries only the progress sum here, which follows the path and
-        // cannot be recovered later; the accumulators wait for the node to
-        // evaluate (`ensure_accumulator`).
-        #[cfg(feature = "p2nnue")]
-        {
-            let d = self.acc_depth;
-            let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
-            Accumulator::push_lazy(
-                &parent_slots[d],
-                &mut child_slots[0],
-                self.net,
-                post_pos,
-                delta,
-            );
-            self.acc_deltas[d + 1] = *delta;
-            self.acc_depth = d + 1;
-        }
-
-        #[cfg(not(any(
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "p2nnue"
-        )))]
-        {
-            // The threat shape queues its non-king moves the same way: the child's threat
-            // rows are enumerated only if it evaluates (`static_eval` syncs them), so a node
-            // cut off before its evaluation scans no attacks.
-            #[cfg(not(feature = "hce"))]
-            if delta.is_both_incremental() {
-                let next = self.acc_depth + 1;
-                self.acc_deltas[next] = *delta;
-                self.acc_depth = next;
-                return;
-            }
-
-            // Materializes the parent slot (`post_pos` is unused off threat32).
-            self.ensure_accumulator(post_pos);
-            let net = self.net;
-            let d = self.acc_depth;
-            let (parent_slots, child_slots) = self.acc_stack.split_at_mut(d + 1);
-            Accumulator::derive_into_cached(
-                &parent_slots[d],
-                &mut child_slots[0],
-                net,
-                post_pos,
-                delta,
-                &mut self.finny,
-            );
-            self.acc_depth = d + 1;
-            self.acc_computed_depth = d + 1;
-        }
-    }
-
-    /// Pop the child accumulator, mirroring an `undo_move`.
-    /// [`Self::push_accumulator`] never mutates the parent slot, so dropping
-    /// back to it restores the parent.
-    #[inline]
-    fn pop_accumulator(&mut self) {
-        self.acc_depth -= 1;
-        #[cfg(not(any(
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "p2nnue"
-        )))]
-        if self.acc_computed_depth > self.acc_depth {
-            self.acc_computed_depth = self.acc_depth;
         }
     }
 
@@ -1753,11 +1559,11 @@ impl<'a> QSearch<'a> {
             MovePicker::new_qsearch(pos, tt_move, cont_planes, self.generate_all_legal_moves);
 
         let mut best_move = Move::none();
-        // The node's attack set (`threats_by(ALL_PIECES)`), filled the first time threat32's
-        // capture SEE asks for it.
-        let mut threats_cache: Option<attic_state::Bitboard> = None;
+        // The node's threats, shared with the picker's capture scoring: filled the first
+        // time either asks for them (threat32's capture SEE reads the attack set).
+        let mut threats = NodeThreats::new();
 
-        while let Some(mv) = mp.next_move(pos, &self.histories) {
+        while let Some(mv) = mp.next_move_with(pos, &self.histories, &mut threats) {
             // The MovePicker yields only legal moves, so the reference's
             // `if (!pos.legal(move)) continue;` is already applied.
 
@@ -1799,7 +1605,7 @@ impl<'a> QSearch<'a> {
                 // Skip captures with bad SEE. threat32 moves the threshold with the capture
                 // history, split by whether the other side attacks `to`.
                 let see_threshold = if threat32::ENABLED {
-                    let attacked = node_threats(&mut threats_cache, pos).test(mv.to_sq());
+                    let attacked = threats.all(pos).test(mv.to_sq());
                     let capt_hist = match pos.board().get(mv.to_sq()) {
                         Some(v) => self.histories.capture.get_at(
                             mv.moved_piece_after(),
@@ -1841,6 +1647,7 @@ impl<'a> QSearch<'a> {
             self.push_accumulator(pos, &acc_delta);
             let value = -self.qsearch(pos, ply + 1, -beta, -alpha);
             pos.undo_move(mv, undo);
+            self.restore_pending(pos);
             self.pop_accumulator();
 
             // An abort inside this child's subtree makes `value` untrustworthy,
@@ -2882,17 +2689,6 @@ impl QSearch<'_> {
 /// the null-move sentinel plane, index `0` in this port's flat layout.
 const NULL_MOVE_CONT_PLANE: usize = 0;
 
-/// Every square the side not to move attacks, the side to move's king seen through
-/// (`pos.threats_by(ALL_PIECES)`, Rijin's `ENG_YP2`), computed once per node as the
-/// reference's lazily filled `st->threats` is.
-#[inline]
-fn node_threats(
-    cache: &mut Option<attic_state::Bitboard>,
-    pos: &Position,
-) -> attic_state::Bitboard {
-    *cache.get_or_insert_with(|| crate::rijin::threats(pos).all)
-}
-
 impl QSearch<'_> {
     /// True iff `m` is a capture in `pos`: a non-drop landing on an occupied
     /// square.
@@ -3325,8 +3121,9 @@ impl QSearch<'_> {
         let mut unadjusted_static_eval = VALUE_NONE;
         // p2shogi probes only PV nodes, at depth 6 or more, from game ply 30.
         let mate1_gate = !T.mate1_pv_only || (pv_node && depth >= 6 && pos.ply() >= 30);
-        // The node's attack set, filled the first time Rijin's search asks for it.
-        let mut threats_cache: Option<attic_state::Bitboard> = None;
+        // The node's threats (`st->threats`), filled the first time Rijin's search or one of
+        // the node's move pickers asks for them, and shared between them.
+        let mut threats = NodeThreats::new();
         // Rijin (`ENG_YP4`) checks the declaration first, and stores a point-law win as the
         // `MOVE_WIN` marker (a try-rule move is not stored).
         if crate::tune::RIJIN_OR_V10
@@ -3776,7 +3573,7 @@ impl QSearch<'_> {
                     prob_cut_beta - static_eval,
                     self.generate_all_legal_moves,
                 );
-                while let Some(mv) = mp.next_move(pos, &self.histories) {
+                while let Some(mv) = mp.next_move_with(pos, &self.histories, &mut threats) {
                     if mv == excluded_move || !pos.is_legal(mv) {
                         continue;
                     }
@@ -3784,8 +3581,7 @@ impl QSearch<'_> {
                     self.nodes += 1;
                     if crate::tune::RIJIN_OR_V10 {
                         // ProbCut moves are all captures.
-                        self.stack[s].capture_to_attacked =
-                            node_threats(&mut threats_cache, pos).test(mv.to_sq());
+                        self.stack[s].capture_to_attacked = threats.all(pos).test(mv.to_sq());
                     }
                     let undo = pos.do_move(mv);
                     let moved = mv.moved_piece_after();
@@ -3813,6 +3609,7 @@ impl QSearch<'_> {
                         );
                     }
                     pos.undo_move(mv, undo);
+                    self.restore_pending(pos);
                     self.pop_accumulator();
                     if value >= prob_cut_beta {
                         self.tt_store(
@@ -3871,7 +3668,7 @@ impl QSearch<'_> {
         // -----------------------------------------------------------------
         // Step 13. Loop through the moves.
         // -----------------------------------------------------------------
-        while let Some(mv) = mp.next_move(pos, &self.histories) {
+        while let Some(mv) = mp.next_move_with(pos, &self.histories, &mut threats) {
             if mv == excluded_move {
                 continue;
             }
@@ -3922,8 +3719,7 @@ impl QSearch<'_> {
                 if capture || gives_check {
                     let victim = pos.board().get(mv.to_sq());
                     // Rijin splits the capture history by whether `to` is attacked.
-                    let attacked = crate::tune::RIJIN_OR_V10
-                        && node_threats(&mut threats_cache, pos).test(mv.to_sq());
+                    let attacked = crate::tune::RIJIN_OR_V10 && threats.all(pos).test(mv.to_sq());
                     let capt_hist = match victim {
                         Some(v) => {
                             self.histories
@@ -4114,8 +3910,7 @@ impl QSearch<'_> {
             };
             if crate::tune::RIJIN_OR_V10 {
                 // `ss->captureToAttacked` (`ENG_YP2`): taken before the move is made.
-                self.stack[s].capture_to_attacked =
-                    capture && node_threats(&mut threats_cache, pos).test(mv.to_sq());
+                self.stack[s].capture_to_attacked = capture && threats.all(pos).test(mv.to_sq());
             }
             let undo = pos.do_move_with_check(mv, gives_check);
             self.prefetch_cont_corr(s, moved_piece, mv.to_sq());
@@ -4290,6 +4085,7 @@ impl QSearch<'_> {
 
             // Step 19. Undo move.
             pos.undo_move(mv, undo);
+            self.restore_pending(pos);
             self.pop_accumulator();
 
             // A stop inside this move's subtree makes the returned value
@@ -4420,7 +4216,7 @@ impl QSearch<'_> {
                 depth
             };
             let threats = if crate::tune::RIJIN_OR_V10 {
-                node_threats(&mut threats_cache, pos)
+                threats.all(pos)
             } else {
                 attic_state::Bitboard::EMPTY
             };

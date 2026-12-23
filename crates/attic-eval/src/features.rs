@@ -18,6 +18,10 @@ use attic_state::{Color, Move, Piece, PieceKind, Position, Square};
 
 use crate::types::NUM_FEATURES;
 
+mod delta;
+
+pub use delta::{MoveDelta, PerspectiveDelta};
+
 // The tables above (`BOARD_PLANE`, `HAND_PLANE`, `FE_END`) are BonaPiece's own
 // numbering and are shared by all four shapes — the promoted minors fold into
 // gold in every one of them. What differs is only how a piece code is crossed
@@ -209,6 +213,13 @@ pub(crate) fn board_plane(kind: PieceKind, promoted: bool, is_friend: bool) -> u
     if is_friend { friend } else { enemy }
 }
 
+/// [`board_plane`] for `const` tables (the progress sum builds one per piece code).
+#[cfg(not(feature = "sym"))]
+pub(crate) const fn board_plane_const(kind: PieceKind, promoted: bool, is_friend: bool) -> usize {
+    let (friend, enemy) = BOARD_PLANE[kind.index()][promoted as usize];
+    if is_friend { friend } else { enemy }
+}
+
 /// Friend/enemy hand-plane base for a held piece kind. Kings are never held in
 /// hand, so passing one is a caller bug.
 #[inline]
@@ -394,11 +405,9 @@ fn scan_active(
     mirror: bool,
     mut emit: impl FnMut(FeatureIndex),
 ) {
-    for index in 0..Square::COUNT as u8 {
-        let sq = Square::from_index(index).expect("index < Square::COUNT is valid");
-        let Some(piece) = pos.board().get(sq) else {
-            continue;
-        };
+    let board = pos.board();
+    for sq in board.occupied().squares() {
+        let piece = board.get(sq).expect("occupied square holds a piece");
         let is_friend = piece.color == perspective;
         let sq_persp = mirror_if_needed(from_persp(sq, perspective), mirror);
         let sq_code = sq_persp.index() as usize;
@@ -584,8 +593,12 @@ pub(crate) fn diff_feature_sets(
     }
     for word_index in 0..BUCKET_WORDS {
         let (b, a) = (before.bits[word_index], after.bits[word_index]);
-        let mut gone = b & !a;
-        let mut new = a & !b;
+        let diff = b ^ a;
+        if diff == 0 {
+            continue;
+        }
+        let mut gone = b & diff;
+        let mut new = a & diff;
         while gone != 0 {
             let offset = word_index * 64 + gone.trailing_zeros() as usize;
             removed.push(base + offset as FeatureIndex);
@@ -673,345 +686,52 @@ pub(crate) fn changed_indices_into(
     added.extend_from_slice(&sorted_after[j..]);
 }
 
-// The hot search path cannot afford [`active_features`]'s full 40-slot scan and
-// merge at every `do_move`, so the reference instead tracks the handful of
-// "dirty" pieces a move touches and rewrites only their feature columns.
-// [`MoveDelta::from_move`] reads those straight off the move and the pre-move
-// position.
-//
-// The result is bit-exact, not approximate: the only `active_features` entries
-// that differ between the pre- and post-move positions are exactly these dirty
-// pieces, every legal move conserving the total piece count so that the
-// `BONA_PIECE_ZERO` padding multiplicity cancels.
-
-/// One board or hand slot a move touches, in a perspective-independent form.
-#[derive(Clone, Copy)]
-enum Dirty {
-    /// A piece sitting on `sq` (a king is encoded via the shared king plane).
-    Board { sq: Square, piece: Piece },
-    /// The `count`-th (1-based) held piece of `kind` in `color`'s hand.
-    Hand {
-        color: Color,
-        kind: PieceKind,
-        count: usize,
-    },
-}
-
-impl Dirty {
-    /// Encode this slot into the feature index for `persp`, whose own-king code
-    /// is `(sq_k_code, mirror)`.
-    #[inline]
-    fn encode(self, persp: Color, sq_k_code: usize, mirror: bool) -> Option<FeatureIndex> {
-        match self {
-            Dirty::Board { sq, piece } => {
-                let sq_code = mirror_if_needed(from_persp(sq, persp), mirror).index() as usize;
-                if piece.kind == PieceKind::King {
-                    return king_feature(piece.color == persp, sq_code, sq_k_code);
-                }
-                let p_adj = board_plane(piece.kind, piece.promoted, piece.color == persp) + sq_code;
-                Some(encode_feature(sq_k_code, p_adj))
-            }
-            Dirty::Hand { color, kind, count } => Some(encode_feature(
-                sq_k_code,
-                hand_plane(kind, color == persp) + count,
-            )),
-        }
-    }
-
-    #[inline(always)]
-    fn append_indices(
-        self,
-        persp: Color,
-        sq_k_code: usize,
-        mirror: bool,
-        indices: &mut [FeatureIndex; MAX_DIRTY_FEATURES],
-        count: &mut u8,
-    ) {
-        if let Some(index) = self.encode(persp, sq_k_code, mirror) {
-            indices[*count as usize] = index;
-            *count += 1;
-        }
-        #[cfg(feature = "sfnn_ka2")]
-        if let Dirty::Board { sq, piece } = self
-            && piece.kind == PieceKind::King
-        {
-            let sq = from_persp(sq, persp).index() as usize;
-            indices[*count as usize] = ka2_side_king_feature(piece.color == persp, sq);
-            *count += 1;
-        }
-    }
-}
-
-// A K-A2 king capture changes the two king indices and the captured piece.
-const MAX_DIRTY_FEATURES: usize = if cfg!(feature = "sfnn_ka2") { 3 } else { 2 };
-
-/// The add/sub feature delta for one perspective across a move.
-///
-/// Plain data, written field by field and read back field by field at the same
-/// width. It used to be built zero-initialised, counted in `usize`s, wrapped in
-/// an `Option` and moved by value, and the compiled code copied it with 32-byte
-/// vector moves out of a stack slot that had just been written with 4-byte
-/// stores -- a load spanning several recent stores cannot be store-forwarded
-/// (the old profile's hottest instructions in `from_move` were exactly those
-/// loads).
-#[derive(Clone, Copy)]
-pub struct PerspectiveDelta {
-    removed: [FeatureIndex; MAX_DIRTY_FEATURES],
-    added: [FeatureIndex; MAX_DIRTY_FEATURES],
-    n_removed: u8,
-    n_added: u8,
-    /// This perspective's own king moved: no add/sub delta exists and its half
-    /// must be rebuilt from scratch.
-    rebuild: bool,
-}
-
-impl PerspectiveDelta {
-    /// The marker for a half that is rebuilt rather than updated.
-    const REBUILD: PerspectiveDelta = PerspectiveDelta {
-        removed: [0; MAX_DIRTY_FEATURES],
-        added: [0; MAX_DIRTY_FEATURES],
-        n_removed: 0,
-        n_added: 0,
-        rebuild: true,
-    };
-
-    /// Feature columns to subtract from the pre-move accumulator half.
-    #[inline]
-    pub fn removed(&self) -> &[FeatureIndex] {
-        &self.removed[..self.n_removed as usize]
-    }
-
-    /// Feature columns to add to the pre-move accumulator half.
-    #[inline]
-    pub fn added(&self) -> &[FeatureIndex] {
-        &self.added[..self.n_added as usize]
-    }
-}
-
-/// The per-perspective feature delta a move induces, computed straight from the
-/// pre-move position without the [`active_features`] scan.
-#[derive(Clone, Copy)]
-pub struct MoveDelta {
-    halves: [PerspectiveDelta; Color::COUNT],
-}
-
-impl MoveDelta {
-    /// Empty sentinel delta (used to preallocate the lazy accumulator delta stack).
-    pub const EMPTY: MoveDelta = MoveDelta {
-        halves: [PerspectiveDelta::REBUILD; Color::COUNT],
-    };
-
-    /// Whether both perspectives can be derived incrementally without reading
-    /// the post-move position or finny cache.
-    #[inline]
-    pub fn is_both_incremental(&self) -> bool {
-        !cfg!(feature = "threat_force_refresh")
-            && !self.halves[0].rebuild
-            && !self.halves[1].rebuild
-    }
-
-    /// This move's delta for `perspective`, or `None` if that perspective's own
-    /// king moved and its half must be refreshed from scratch.
-    #[inline]
-    pub fn half(&self, perspective: Color) -> Option<&PerspectiveDelta> {
-        let half = &self.halves[perspective.index()];
-        if half.rebuild { None } else { Some(half) }
-    }
-
-    /// Compute the delta for `mv` from the **pre-move** `pos`, which is not
-    /// mutated.
-    ///
-    /// # Panics
-    /// Panics if a non-drop move has no piece on its origin square, or if an
-    /// incrementally-updated perspective is missing its king.
-    #[inline]
-    pub fn from_move(pos: &Position, mv: Move) -> MoveDelta {
-        let mover = pos.side_to_move();
-        let to = mv.to_sq();
-
-        // The three shapes a move can take are spelled out so that each
-        // `assemble` sees its slots, and their arities, as constants.
-        if mv.is_drop() {
-            // The top held slot leaves the hand and an unpromoted board piece
-            // appears at `to`.
-            let kind = mv.dropped_piece_kind();
-            let count = pos.hand(mover).count(kind) as usize;
-            return Self::assemble(
-                pos,
-                mv,
-                [Dirty::Hand {
-                    color: mover,
-                    kind,
-                    count,
-                }],
-                [Dirty::Board {
-                    sq: to,
-                    piece: Piece::new(kind, mover),
-                }],
-            );
-        }
-
-        let from = mv.from_sq();
-        // The `Move` encoding already carries the moving piece, so there is no
-        // need to re-read the board. `before` undoes any promotion.
-        let after = mv.moved_piece_after();
-        let before = if mv.is_promote() {
-            Piece {
-                promoted: false,
-                ..after
-            }
-        } else {
-            after
-        };
-        debug_assert_eq!(
-            pos.board().get(from),
-            Some(before),
-            "Move encoding disagrees with the board on the mover at {from:?}",
-        );
-        let lifted = Dirty::Board {
-            sq: from,
-            piece: before,
-        };
-        let placed = Dirty::Board {
-            sq: to,
-            piece: after,
-        };
-
-        match pos.board().get(to) {
-            None => Self::assemble(pos, mv, [lifted], [placed]),
-            // The victim leaves the board and enters the mover's hand as its
-            // unpromoted kind, at the next count slot.
-            Some(captured) => {
-                let base = captured.kind;
-                let count = pos.hand(mover).count(base) as usize + 1;
-                Self::assemble(
-                    pos,
-                    mv,
-                    [
-                        lifted,
-                        Dirty::Board {
-                            sq: to,
-                            piece: captured,
-                        },
-                    ],
-                    [
-                        placed,
-                        Dirty::Hand {
-                            color: mover,
-                            kind: base,
-                            count,
-                        },
-                    ],
-                )
-            }
-        }
-    }
-
-    /// Encode the dirty slots for both perspectives.
-    #[inline(always)]
-    fn assemble<const R: usize, const A: usize>(
-        pos: &Position,
-        mv: Move,
-        removed: [Dirty; R],
-        added: [Dirty; A],
-    ) -> MoveDelta {
-        MoveDelta {
-            halves: [
-                Self::encode_half(pos, mv, Color::Black, &removed, &added),
-                Self::encode_half(pos, mv, Color::White, &removed, &added),
-            ],
-        }
-    }
-
-    #[inline(always)]
-    fn encode_half<const R: usize, const A: usize>(
-        pos: &Position,
-        mv: Move,
-        persp: Color,
-        removed: &[Dirty; R],
-        added: &[Dirty; A],
-    ) -> PerspectiveDelta {
-        if requires_full_refresh(mv, persp) {
-            return PerspectiveDelta::REBUILD;
-        }
-        // The perspective's own king did not move, so its `(sq_k_code,
-        // mirror)` is the same pre- and post-move; read it from `pos`.
-        //
-        // Through `king_code`, not `needs_mirror` spelled out again: which
-        // king code a shape crosses its pieces on, and whether it mirrors
-        // at all, is exactly what differs between the feature sets. This
-        // used to recompute the `hm` mirror unconditionally, so the KP
-        // shapes -- whose `king_code` is `(0, false)` and whose
-        // `active_features` therefore never mirrors -- got a delta whose
-        // squares were file-mirrored whenever that perspective's king stood
-        // on files 6-9. The incremental accumulator then walked away from a
-        // full refresh, silently, from that move on.
-        let (sq_k_code, mirror) = king_code(pos, persp);
-
-        let mut pd = PerspectiveDelta {
-            removed: [0; MAX_DIRTY_FEATURES],
-            added: [0; MAX_DIRTY_FEATURES],
-            n_removed: 0,
-            n_added: 0,
-            rebuild: false,
-        };
-        // A slot that encodes to nothing is dropped rather than counted.
-        // Only HalfKP produces one, and only for a king -- whose move that
-        // space answers with a full refresh anyway.
-        for d in removed {
-            d.append_indices(persp, sq_k_code, mirror, &mut pd.removed, &mut pd.n_removed);
-        }
-        for d in added {
-            d.append_indices(persp, sq_k_code, mirror, &mut pd.added, &mut pd.n_added);
-        }
-        pd
-    }
-}
-
 #[cfg(test)]
+#[allow(unused_imports, dead_code)]
 mod tests {
     use super::*;
     use attic_state::{parse_sfen, parse_usi_move};
     use std::collections::HashSet;
 
-    const STARTPOS: &str = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
+    pub(super) const STARTPOS: &str =
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
     // Sparse and hand-heavy: 6 board pieces and 6 held ones.
-    const DROP_HEAVY: &str = "k8/1P7/G8/1N2P4/9/9/9/9/8K b 2PG2pg 1";
+    pub(super) const DROP_HEAVY: &str = "k8/1P7/G8/1N2P4/9/9/9/9/8K b 2PG2pg 1";
 
     /// Startpos puts forty pieces on distinct squares, so the list carries
     /// forty distinct features — except under Manaka's HalfKP, where both kings
     /// land on the one padding row it appends and the duplicate is deliberate.
     #[cfg(not(feature = "sym_halfkp"))]
-    const DISTINCT_AT_STARTPOS: usize = MAX_ACTIVE_FEATURES;
+    pub(super) const DISTINCT_AT_STARTPOS: usize = MAX_ACTIVE_FEATURES;
     #[cfg(feature = "sym_halfkp")]
-    const DISTINCT_AT_STARTPOS: usize = MAX_ACTIVE_FEATURES - 1;
+    pub(super) const DISTINCT_AT_STARTPOS: usize = MAX_ACTIVE_FEATURES - 1;
 
     /// How many distinct feature values those twelve pieces produce. The two
     /// that move between shapes are the kings: YaneuraOu's HalfKP has no row
     /// for them at all, and Manaka's HalfKP sends both to the same padding row.
     #[cfg(not(any(feature = "nnue_halfkp", feature = "sym_halfkp", feature = "sfnn_ka2")))]
-    const DISTINCT_REAL_IN_DROP_HEAVY: usize = 12;
+    pub(super) const DISTINCT_REAL_IN_DROP_HEAVY: usize = 12;
     #[cfg(feature = "sfnn_ka2")]
-    const DISTINCT_REAL_IN_DROP_HEAVY: usize = 14;
+    pub(super) const DISTINCT_REAL_IN_DROP_HEAVY: usize = 14;
     #[cfg(feature = "nnue_halfkp")]
-    const DISTINCT_REAL_IN_DROP_HEAVY: usize = 10;
+    pub(super) const DISTINCT_REAL_IN_DROP_HEAVY: usize = 10;
     #[cfg(feature = "sym_halfkp")]
-    const DISTINCT_REAL_IN_DROP_HEAVY: usize = 11;
+    pub(super) const DISTINCT_REAL_IN_DROP_HEAVY: usize = 11;
 
-    fn sorted(list: &[FeatureIndex]) -> Vec<FeatureIndex> {
+    pub(super) fn sorted(list: &[FeatureIndex]) -> Vec<FeatureIndex> {
         let mut v = list.to_vec();
         v.sort_unstable();
         v
     }
 
-    fn distinct(list: &[FeatureIndex]) -> usize {
+    pub(super) fn distinct(list: &[FeatureIndex]) -> usize {
         list.iter().copied().collect::<HashSet<_>>().len()
     }
 
     // Against `NUM_FEATURES`, the width of the transformer's weight table, and
     // not `FEATURE_DIMENSION`, which is `HalfKA_hm2`'s crossed size and is far
     // wider than the table the KP shapes actually index.
-    fn assert_in_bounds(list: &[FeatureIndex]) {
+    pub(super) fn assert_in_bounds(list: &[FeatureIndex]) {
         for &idx in list {
             assert!(
                 (idx as usize) < NUM_FEATURES,
@@ -1027,7 +747,7 @@ mod tests {
     /// number the squares absolutely, so a mirrored position is simply a
     /// different position to them.
     #[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
-    fn mirror_position(pos: &Position) -> Position {
+    pub(super) fn mirror_position(pos: &Position) -> Position {
         let mut mirrored = Position::empty();
         for index in 0..Square::COUNT as u8 {
             let sq = Square::from_index(index).unwrap();
@@ -1249,7 +969,7 @@ mod tests {
 
     /// Reconstruct the `after` multiset from `before + added - removed`, an
     /// independent oracle for [`changed_indices`].
-    fn apply_multiset(
+    pub(super) fn apply_multiset(
         before: &[FeatureIndex],
         removed: &[FeatureIndex],
         added: &[FeatureIndex],
@@ -1278,7 +998,7 @@ mod tests {
     /// Diff the pre- and post-move feature lists for a perspective, as the
     /// accumulator does, and confirm the delta reconstructs the post-move
     /// multiset.
-    fn check_diff_invariant(sfen: &str, usi: &str) {
+    pub(super) fn check_diff_invariant(sfen: &str, usi: &str) {
         let mut pos = parse_sfen(sfen).unwrap();
         let mv = parse_usi_move(usi, &pos).unwrap();
         for persp in [Color::Black, Color::White] {
@@ -1347,7 +1067,7 @@ mod tests {
     /// than taking it from `king_code`, so under a shape that does not mirror,
     /// a perspective whose own king stood on files 6 to 9 accumulated
     /// file-mirrored columns and never came back.
-    fn check_move_delta_invariant(sfen: &str, usi: &str) {
+    pub(super) fn check_move_delta_invariant(sfen: &str, usi: &str) {
         let mut pos = parse_sfen(sfen).unwrap();
         let mv = parse_usi_move(usi, &pos).unwrap();
 
@@ -1383,170 +1103,8 @@ mod tests {
         check_move_delta_invariant("4k4/2p6/9/9/9/9/9/1B7/4K4 b - 1", "8h7b+");
         check_move_delta_invariant(STARTPOS, "5i5h");
     }
-
-    /// Every legal move of a spread of positions, not a hand-picked few: both
-    /// sides to move, hands full and empty, promoted pieces, drops, captures
-    /// (including a capture of a promoted piece), promotions and king moves.
-    /// Each is held against the `active_features` scan by the same invariant.
-    ///
-    /// Every position must be legal for the side it names: with the other king
-    /// en prise the generator offers to capture it, and the shapes that read
-    /// the king square (HalfKP, SFNN) then panic on a position with no king.
-    #[test]
-    fn move_delta_reconstructs_after_for_every_legal_move() {
-        let positions = [
-            STARTPOS,
-            DROP_HEAVY,
-            "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL w - 1",
-            "pnsg1k2l/l1rg2s2/+P1p3n1p/Pp2pp3/L2p2pp1/1B2P2P1/NP1PGPPRP/3S1K2L/3G1S1N1 b B 55",
-            "pnsg1k2l/l1rg2s2/+P1p3n1p/Pp2pp3/L2p2pp1/1B2P2P1/NP1PGPPRP/3S1K2L/3G1S1N1 w B 56",
-            "4k4/2pP5/9/3+r5/9/6+b2/9/1R1+B5/4K4 b 2G2S2N2L8Pgsnl 1",
-            "4k4/2pP5/9/3+r5/9/6+b2/9/1R1+B5/4K4 w 2G2S2N2L8Pgsnl 1",
-            "k8/9/9/9/9/9/9/9/8K b RB2G2S2N2L9Prb2g2s2n2l9p 1",
-            "1k7/9/9/9/9/9/9/9/7K1 w 3P3p 1",
-        ];
-        let mut checked = 0;
-        for sfen in positions {
-            let pos = parse_sfen(sfen).unwrap();
-            let mut moves = Vec::new();
-            pos.generate_legal_all(&mut moves);
-            assert!(!moves.is_empty(), "no legal moves in {sfen}");
-            for mv in moves {
-                check_move_delta_invariant(sfen, &attic_state::format_usi_move(mv));
-                checked += 1;
-            }
-        }
-        assert!(checked > 600, "only {checked} moves were checked");
-    }
-
-    /// The bitset difference is the sorted-merge difference, element for element
-    /// and in the same order -- on real games (full 40-piece positions, same
-    /// bucket revisited many times) and on sparse positions, where the padding
-    /// count differs between the two sides.
-    #[cfg(not(feature = "sym"))]
-    #[test]
-    fn feature_set_diff_equals_the_sorted_merge() {
-        use std::collections::HashMap;
-
-        fn check(persp: Color, before: &Position, after: &Position, what: &str) {
-            let (kb, ka) = (before.king_square(persp), after.king_square(persp));
-            assert_eq!(kb, ka, "test bug: not the same bucket");
-            let (list_b, list_a) = (
-                active_features(before, persp),
-                active_features(after, persp),
-            );
-            let (want_removed, want_added) = changed_indices(&list_b, &list_a);
-
-            let (mut set_b, mut set_a) = (FeatureSet::new(), FeatureSet::new());
-            set_b.fill(before, persp);
-            set_a.fill(after, persp);
-            assert_eq!(set_b.to_indices(), sorted(&list_b), "{what}: before set");
-            assert_eq!(set_a.to_indices(), sorted(&list_a), "{what}: after set");
-
-            let (mut removed, mut added) = (Vec::new(), Vec::new());
-            diff_feature_sets(&set_b, &set_a, &mut removed, &mut added);
-            assert_eq!(removed, want_removed, "{what}: removed");
-            assert_eq!(added, want_added, "{what}: added");
-        }
-
-        // 1. Random games: remember the last position seen per (perspective,
-        // own-king square) and diff against it whenever the bucket recurs.
-        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut next = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        let mut compared = 0;
-        let mut last: HashMap<(usize, u8), Position> = HashMap::new();
-        for _ in 0..30 {
-            let mut pos = parse_sfen(STARTPOS).unwrap();
-            for ply in 0..120 {
-                for persp in [Color::Black, Color::White] {
-                    let king = pos.king_square(persp).unwrap().index();
-                    if let Some(prev) = last.get(&(persp.index(), king)) {
-                        check(persp, prev, &pos, &format!("game ply {ply}"));
-                        compared += 1;
-                    }
-                    last.insert((persp.index(), king), pos.clone());
-                }
-                let mut moves = Vec::new();
-                pos.generate_legal_all(&mut moves);
-                if moves.is_empty() {
-                    break;
-                }
-                let mv = moves[(next() % moves.len() as u64) as usize];
-                let _ = pos.do_move(mv);
-            }
-        }
-        assert!(
-            compared > 500,
-            "only {compared} same-bucket pairs were compared"
-        );
-
-        // 2. Sparse positions with the kings fixed: the padding count differs
-        // (5 pieces vs 12 vs 2), pieces appear and vanish, hands change.
-        let sparse = [
-            "4k4/9/9/9/9/9/9/9/4K4 b - 1",
-            "4k4/9/9/9/9/9/9/9/4K4 b P 1",
-            "4k4/9/9/9/9/9/9/9/4K4 w 3P3p 1",
-            "4k4/2p+P5/9/3+r5/9/6+b2/9/1R1+B5/4K4 w 2G2S2N2L8Pgsnl 1",
-            "4k4/9/4p4/9/9/9/4P4/9/4K4 b 2G 1",
-            "4k4/9/9/9/9/9/9/9/4K4 b RB2G2S2N2L9Prb2g2s2n2l9p 1",
-        ];
-        let positions: Vec<Position> = sparse.iter().map(|f| parse_sfen(f).unwrap()).collect();
-        for persp in [Color::Black, Color::White] {
-            for a in &positions {
-                for b in &positions {
-                    check(persp, a, b, "sparse pair");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn move_delta_holds_with_a_king_off_the_left_five_files() {
-        // Black's king on 8i: file index 7, which is what `needs_mirror` fires
-        // on. Under `HalfKA_hm2` the mirror is real and both sides of this
-        // equality carry it; under K, P and HalfKP there is no mirror, and a
-        // delta that applied one anyway would land on the wrong columns here
-        // and nowhere else. Both kings are covered: White's is on 5a, a file
-        // that mirrors from its own perspective too.
-        check_move_delta_invariant("4k4/9/9/9/9/9/9/9/1K7 b P 1", "P*5e");
-        check_move_delta_invariant("1k7/9/9/9/9/9/9/9/7K1 b P 1", "P*5e");
-
-        // A real position from the KP256 divergence hunt, where the two engines
-        // first disagreed.
-        check_move_delta_invariant(
-            "pnsg1k2l/l1rg2s2/+P1p3n1p/Pp2pp3/L2p2pp1/1B2P2P1/NP1PGPPRP/3S1K2L/3G1S1N1 b B 55",
-            "2f2e",
-        );
-    }
-
-    #[test]
-    fn changed_indices_of_identical_lists_is_empty() {
-        let pos = parse_sfen(STARTPOS).unwrap();
-        let feats = active_features(&pos, Color::Black);
-        let (removed, added) = changed_indices(&feats, &feats);
-        assert!(removed.is_empty() && added.is_empty());
-    }
-
-    #[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
-    #[test]
-    fn mirror_property_needs_mirror_flag_actually_flips() {
-        // Exactly one of the two positions must trigger the mirror path for each
-        // perspective, so that the test above is not a trivial no-op.
-        let sfen = "2k6/9/4+R4/8P/9/1n7/9/9/6K2 b B2Pgp 1";
-        let pos = parse_sfen(sfen).unwrap();
-        let mirrored = mirror_position(&pos);
-        for persp in [Color::Black, Color::White] {
-            let m_pos = needs_mirror(from_persp(king_square(&pos, persp), persp));
-            let m_mir = needs_mirror(from_persp(king_square(&mirrored, persp), persp));
-            assert_ne!(
-                m_pos, m_mir,
-                "perspective {persp:?}: mirror flag did not flip"
-            );
-        }
-    }
 }
+
+#[cfg(test)]
+#[path = "features_delta_tests.rs"]
+mod features_delta_tests;

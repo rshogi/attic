@@ -96,6 +96,7 @@ fn small_model(rng: &mut Rng, rows: usize) -> Model {
         primary: (0..rows * WIDTH).map(|_| i16_value(rng)).collect(),
         auxiliary: (0..rows * WIDTH).map(|_| i8_value(rng)).collect(),
         networks: Vec::new(),
+        units: Vec::new(),
         king_piece: Vec::new(),
         bases: Vec::new(),
         relations: Vec::new(),

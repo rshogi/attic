@@ -20,7 +20,13 @@
 //! defers it to the node's evaluation instead (see `super::lazy`), which gives the
 //! same values; this eager form is its reference.
 
-use attic_state::{Color, Move, Piece, PieceKind, Position, Square};
+use attic_state::board::{PATTERN_COUNT, pat};
+use attic_state::{Bitboard, Color, Move, Piece, PieceKind, Position, Square};
+
+mod rows;
+
+use rows::{add_rows_i16, add_rows_i16_out};
+pub(super) use rows::{add_threat_row, rows_into};
 
 use super::P2Network;
 use super::features::{
@@ -204,139 +210,13 @@ pub(super) fn packed(item: Item, persp: Color, mirror: bool) -> usize {
     }
 }
 
-#[inline(always)]
-fn add_rows_i16(acc: &mut [i16], add: &[&[i16]], sub: &[&[i16]]) {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: x86_64 + AVX2 is enabled at compile time; `avx2_rows` asserts `n` and row lengths.
-    unsafe {
-        let p = acc.as_mut_ptr();
-        avx2_rows(p, p, acc.len(), add, sub);
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    for k in (0..acc.len()).step_by(ROW_BLOCK) {
-        let mut v = [0i16; ROW_BLOCK];
-        v.copy_from_slice(&acc[k..k + ROW_BLOCK]);
-        rows_block(&mut v, k, add, sub);
-        acc[k..k + ROW_BLOCK].copy_from_slice(&v);
-    }
-}
-
-/// Columns the portable kernels keep in registers at a time.
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-const ROW_BLOCK: usize = 64;
-
-/// `v += Σ add[k..] - Σ sub[k..]` over one block of columns, which the compiler
-/// keeps in vector registers across the rows.
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-#[inline(always)]
-fn rows_block(v: &mut [i16; ROW_BLOCK], k: usize, add: &[&[i16]], sub: &[&[i16]]) {
-    for r in sub {
-        let r: &[i16; ROW_BLOCK] = r[k..k + ROW_BLOCK].try_into().expect("a whole block");
-        for (a, &w) in v.iter_mut().zip(r) {
-            *a = a.wrapping_sub(w);
-        }
-    }
-    for r in add {
-        let r: &[i16; ROW_BLOCK] = r[k..k + ROW_BLOCK].try_into().expect("a whole block");
-        for (a, &w) in v.iter_mut().zip(r) {
-            *a = a.wrapping_add(w);
-        }
-    }
-}
-
-/// `dst = src + Σ add - Σ sub`, in one pass.
-#[inline(always)]
-pub(super) fn rows_into(dst: &mut [i16], src: &[i16], add: &[&[i16]], sub: &[&[i16]]) {
-    assert_eq!(dst.len(), src.len());
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: x86_64 + AVX2 is enabled at compile time; `avx2_rows` asserts `n` and row lengths.
-    unsafe {
-        avx2_rows(src.as_ptr(), dst.as_mut_ptr(), dst.len(), add, sub);
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    for k in (0..dst.len()).step_by(ROW_BLOCK) {
-        let mut v = [0i16; ROW_BLOCK];
-        v.copy_from_slice(&src[k..k + ROW_BLOCK]);
-        rows_block(&mut v, k, add, sub);
-        dst[k..k + ROW_BLOCK].copy_from_slice(&v);
-    }
-}
-
-/// `dst = src + Σ add - Σ sub`, 64 columns at a time with the column block in
-/// registers. `src` and `dst` may be the same buffer.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-#[target_feature(enable = "avx2")]
-unsafe fn avx2_rows(sp: *const i16, ap: *mut i16, n: usize, add: &[&[i16]], sub: &[&[i16]]) {
-    use std::arch::x86_64::*;
-    assert!(n.is_multiple_of(64));
-    assert!(sub.iter().all(|r| r.len() >= n) && add.iter().all(|r| r.len() >= n));
-    let mut k = 0;
-    while k < n {
-        // SAFETY: `k + 64 <= n`, and `sp`, `ap` and every row have at least `n` elements.
-        unsafe {
-            let mut v0 = _mm256_loadu_si256(sp.add(k) as *const __m256i);
-            let mut v1 = _mm256_loadu_si256(sp.add(k + 16) as *const __m256i);
-            let mut v2 = _mm256_loadu_si256(sp.add(k + 32) as *const __m256i);
-            let mut v3 = _mm256_loadu_si256(sp.add(k + 48) as *const __m256i);
-            for r in sub {
-                let p = r.as_ptr().add(k);
-                v0 = _mm256_sub_epi16(v0, _mm256_loadu_si256(p as *const __m256i));
-                v1 = _mm256_sub_epi16(v1, _mm256_loadu_si256(p.add(16) as *const __m256i));
-                v2 = _mm256_sub_epi16(v2, _mm256_loadu_si256(p.add(32) as *const __m256i));
-                v3 = _mm256_sub_epi16(v3, _mm256_loadu_si256(p.add(48) as *const __m256i));
-            }
-            for r in add {
-                let p = r.as_ptr().add(k);
-                v0 = _mm256_add_epi16(v0, _mm256_loadu_si256(p as *const __m256i));
-                v1 = _mm256_add_epi16(v1, _mm256_loadu_si256(p.add(16) as *const __m256i));
-                v2 = _mm256_add_epi16(v2, _mm256_loadu_si256(p.add(32) as *const __m256i));
-                v3 = _mm256_add_epi16(v3, _mm256_loadu_si256(p.add(48) as *const __m256i));
-            }
-            _mm256_storeu_si256(ap.add(k) as *mut __m256i, v0);
-            _mm256_storeu_si256(ap.add(k + 16) as *mut __m256i, v1);
-            _mm256_storeu_si256(ap.add(k + 32) as *mut __m256i, v2);
-            _mm256_storeu_si256(ap.add(k + 48) as *mut __m256i, v3);
-        }
-        k += 64;
-    }
-}
-
-#[inline(always)]
-pub(super) fn add_threat_row(acc: &mut [i16; THREAT_OUT], w: &[i8], sign: i16) {
-    assert!(w.len() >= THREAT_OUT);
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: x86_64 + AVX2 is enabled at compile time; `w` has at least `THREAT_OUT` (64) elements.
-    unsafe {
-        use std::arch::x86_64::*;
-        let ap = acc.as_mut_ptr();
-        let wp = w.as_ptr();
-        for h in 0..2 {
-            let w8 = _mm256_loadu_si256(wp.add(h * 32) as *const __m256i);
-            let lo = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(w8));
-            let hi = _mm256_cvtepi8_epi16(_mm256_extracti128_si256::<1>(w8));
-            let a0 = _mm256_loadu_si256(ap.add(h * 32) as *const __m256i);
-            let a1 = _mm256_loadu_si256(ap.add(h * 32 + 16) as *const __m256i);
-            let (r0, r1) = if sign > 0 {
-                (_mm256_add_epi16(a0, lo), _mm256_add_epi16(a1, hi))
-            } else {
-                (_mm256_sub_epi16(a0, lo), _mm256_sub_epi16(a1, hi))
-            };
-            _mm256_storeu_si256(ap.add(h * 32) as *mut __m256i, r0);
-            _mm256_storeu_si256(ap.add(h * 32 + 16) as *mut __m256i, r1);
-        }
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    for (a, &x) in acc.iter_mut().zip(w.iter()) {
-        *a = a.wrapping_add(i16::from(x) * sign);
-    }
-}
-
 /// A Finny-table entry: an accumulator for one perspective and king frame, and the
-/// pieces it was last brought up to date with.
+/// pieces it was last brought up to date with (each colour's pieces by attack
+/// pattern, which is all a board feature depends on, and the hand counts).
 pub(super) struct CacheEntry<const W: usize> {
     pub(super) acc: [i16; W],
     pub(super) psqt: [i32; BUCKETS],
-    board: [u8; 81],
+    board: [[Bitboard; PATTERN_COUNT]; 2],
     hands: [[u8; 7]; 2],
     valid: bool,
 }
@@ -346,51 +226,48 @@ impl<const W: usize> CacheEntry<W> {
         CacheEntry {
             acc: [0; W],
             psqt: [0; BUCKETS],
-            board: [0; 81],
+            board: [[Bitboard::EMPTY; PATTERN_COUNT]; 2],
             hands: [[0; 7]; 2],
             valid: false,
         }
     }
 }
 
-/// `0` for an empty square, else a code for the piece.
-#[inline(always)]
-fn piece_code(p: Option<Piece>) -> u8 {
-    match p {
-        None => 0,
-        Some(p) => 1 + p.kind as u8 + 8 * p.color as u8 + 16 * p.promoted as u8,
-    }
-}
+/// A piece of each attack pattern. The four promoted minors move as gold and
+/// share its feature plane, so a pattern and a colour name a board feature.
+const PATTERN_PIECE: [(PieceKind, bool); PATTERN_COUNT] = [
+    (PieceKind::Pawn, false),
+    (PieceKind::Lance, false),
+    (PieceKind::Knight, false),
+    (PieceKind::Silver, false),
+    (PieceKind::Gold, false),
+    (PieceKind::Bishop, false),
+    (PieceKind::Rook, false),
+    (PieceKind::Bishop, true),
+    (PieceKind::Rook, true),
+    (PieceKind::King, false),
+];
 
-#[inline(always)]
-fn piece_of(code: u8) -> Piece {
-    let c = code - 1;
-    let kind = match c % 8 {
-        0 => PieceKind::Pawn,
-        1 => PieceKind::Lance,
-        2 => PieceKind::Knight,
-        3 => PieceKind::Silver,
-        4 => PieceKind::Gold,
-        5 => PieceKind::Bishop,
-        6 => PieceKind::Rook,
-        _ => PieceKind::King,
-    };
-    Piece {
-        kind,
-        color: if (c / 8).is_multiple_of(2) {
-            Color::Black
-        } else {
-            Color::White
-        },
-        promoted: c >= 16,
-    }
-}
+const _: () = assert!(
+    pat::PAWN == 0
+        && pat::LANCE == 1
+        && pat::KNIGHT == 2
+        && pat::SILVER == 3
+        && pat::GOLD == 4
+        && pat::BISHOP == 5
+        && pat::ROOK == 6
+        && pat::HORSE == 7
+        && pat::DRAGON == 8
+        && pat::KING == 9
+);
 
 /// The worker's Finny tables: for each perspective, king bucket and mirror, one
 /// for the main transformer and one for the opening one.
 pub struct FinnyCache {
     pub(super) main: Box<[CacheEntry<FT>]>,
     pub(super) opn: Box<[CacheEntry<OPN_W>]>,
+    /// Scratch for the lazy threat sums.
+    pub(super) threat: Box<super::lazy::ThreatScratch>,
 }
 
 impl Default for FinnyCache {
@@ -404,6 +281,7 @@ impl FinnyCache {
         FinnyCache {
             main: (0..2 * 45 * 2).map(|_| CacheEntry::new()).collect(),
             opn: (0..2 * OPN_KB * 2).map(|_| CacheEntry::new()).collect(),
+            threat: super::lazy::ThreatScratch::new(),
         }
     }
 }
@@ -418,11 +296,12 @@ pub(super) fn opn_slot(persp: Color, f: Frame) -> usize {
     (persp.index() * OPN_KB + KB16[f.kb as usize] as usize) * 2 + f.mirror as usize
 }
 
-/// Bring `e` up to `pos`, applying only the rows that changed. `row` maps a
-/// feature to its row.
+/// Bring `e` up to `pos`, applying only the rows that changed, and copy the
+/// result to `out`. `row` maps a feature to its row.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn refresh_entry<'n, const W: usize>(
     e: &mut CacheEntry<W>,
+    out: &mut [i16; W],
     pos: &Position,
     persp: Color,
     f: Frame,
@@ -434,7 +313,7 @@ pub(super) fn refresh_entry<'n, const W: usize>(
     if !e.valid {
         e.acc.copy_from_slice(bias);
         e.psqt = psqt_bias.copied().unwrap_or([0; BUCKETS]);
-        e.board = [0; 81];
+        e.board = [[Bitboard::EMPTY; PATTERN_COUNT]; 2];
         e.hands = [[0; 7]; 2];
         e.valid = true;
     }
@@ -453,38 +332,45 @@ pub(super) fn refresh_entry<'n, const W: usize>(
     let mut psqt_d = [0i32; BUCKETS];
     let with_psqt = psqt_bias.is_some();
     let board = pos.board();
-    for i in 0..81u8 {
-        let sq = Square::from_index(i).expect("below 81");
-        let now = piece_code(board.get(sq));
-        let was = e.board[i as usize];
-        if now == was {
-            continue;
-        }
-        if was != 0 {
-            let r = f.kb as usize * PIECE_INPUTS
-                + board_packed(piece_of(was), i as usize, persp, f.mirror);
-            sub[ns] = row(r);
-            ns += 1;
-            if with_psqt {
-                for (d, &w) in psqt_d.iter_mut().zip(psqt_row(r)) {
-                    *d = d.wrapping_sub(w);
+    for color in [Color::Black, Color::White] {
+        let c = color.index();
+        for (pattern, &(kind, promoted)) in PATTERN_PIECE.iter().enumerate() {
+            let now = board.pieces_pattern(color, pattern);
+            let was = e.board[c][pattern];
+            if now == was {
+                continue;
+            }
+            let piece = Piece {
+                kind,
+                color,
+                promoted,
+            };
+            for (set, adding) in [(was.and_not(now), false), (now.and_not(was), true)] {
+                for sq in set.squares() {
+                    let r = f.kb as usize * PIECE_INPUTS
+                        + board_packed(piece, sq.index() as usize, persp, f.mirror);
+                    if adding {
+                        add[na] = row(r);
+                        na += 1;
+                    } else {
+                        sub[ns] = row(r);
+                        ns += 1;
+                    }
+                    if with_psqt {
+                        for (d, &w) in psqt_d.iter_mut().zip(psqt_row(r)) {
+                            *d = if adding {
+                                d.wrapping_add(w)
+                            } else {
+                                d.wrapping_sub(w)
+                            };
+                        }
+                    }
+                    if na >= 40 || ns >= 40 {
+                        flush(e, &mut add, &mut sub, &mut na, &mut ns);
+                    }
                 }
             }
-        }
-        if now != 0 {
-            let r = f.kb as usize * PIECE_INPUTS
-                + board_packed(piece_of(now), i as usize, persp, f.mirror);
-            add[na] = row(r);
-            na += 1;
-            if with_psqt {
-                for (d, &w) in psqt_d.iter_mut().zip(psqt_row(r)) {
-                    *d = d.wrapping_add(w);
-                }
-            }
-        }
-        e.board[i as usize] = now;
-        if na >= 40 || ns >= 40 {
-            flush(e, &mut add, &mut sub, &mut na, &mut ns);
+            e.board[c][pattern] = now;
         }
     }
     for owner in [Color::Black, Color::White] {
@@ -524,7 +410,7 @@ pub(super) fn refresh_entry<'n, const W: usize>(
             e.hands[owner.index()][ki] = now;
         }
     }
-    flush(e, &mut add, &mut sub, &mut na, &mut ns);
+    add_rows_i16_out(&mut e.acc, out, &add[..na], &sub[..ns]);
     for (p, d) in e.psqt.iter_mut().zip(psqt_d) {
         *p = p.wrapping_add(d);
     }
@@ -742,6 +628,7 @@ impl Accumulator {
                     let e = &mut cache.main[slot(persp, f)];
                     refresh_entry(
                         e,
+                        &mut dst.ft[p],
                         post_pos,
                         persp,
                         f,
@@ -750,7 +637,6 @@ impl Accumulator {
                         |r| net.ft_row(r),
                         |r| net.psqt_row(r),
                     );
-                    dst.ft[p] = e.acc;
                     dst.psqt[p] = e.psqt;
                 }
             }
@@ -817,6 +703,7 @@ impl Accumulator {
                     let kbm = f.main_base();
                     refresh_entry(
                         e,
+                        &mut dst.opn[p],
                         post_pos,
                         persp,
                         f,
@@ -825,7 +712,6 @@ impl Accumulator {
                         |r| net.opn_row(r - kbm + base),
                         |_| &[],
                     );
-                    dst.opn[p] = e.acc;
                 }
             }
             dst.opn_ok = true;

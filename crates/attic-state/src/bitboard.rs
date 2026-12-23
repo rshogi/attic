@@ -19,6 +19,9 @@ use crate::color::Color;
 use crate::movegen::{GOLD_STEPS, KING_STEPS, KNIGHT_STEPS, PAWN_STEPS, SILVER_STEPS};
 use crate::square::Square;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod simd128;
+
 /// The number of board squares (and meaningful low bits).
 const N: usize = Square::COUNT; // 81
 /// Files per board (= ranks per board); an index is `file * RANKS + rank`.
@@ -122,6 +125,13 @@ impl Bitboard {
     /// lane gap; not for hot paths.
     pub const fn raw(self) -> u128 {
         self.to_contiguous()
+    }
+
+    /// The raw two-lane `[p0, p1]` representation (`p0` holds files 0..=6 in
+    /// bits 0..=62; `p1` holds files 7..=8 in bits 0..=17).
+    #[inline(always)]
+    pub const fn lanes(self) -> [u64; 2] {
+        self.p
     }
 
     /// Is the set empty?
@@ -436,10 +446,17 @@ fn lane_eq(a: [u64; 2], b: [u64; 2]) -> bool {
     a[0] == b[0] && a[1] == b[1]
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+)))]
 fn lane_byte_reverse(a: [u64; 2]) -> [u64; 2] {
     [a[1].swap_bytes(), a[0].swap_bytes()]
 }
+
+// WebAssembly has no byte-swap instruction, so this is one `i8x16.shuffle`.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use simd128::lane_byte_reverse;
 
 #[cfg(not(target_arch = "x86_64"))]
 fn lane_byte_reverse_if(a: [u64; 2], reverse: bool) -> [u64; 2] {
@@ -1469,6 +1486,23 @@ fn rook_rank(s: usize, occ: Bitboard) -> Bitboard {
     let mask_lo = QUGIY_ROOK_MASK[s][0].p;
     let mask_hi = QUGIY_ROOK_MASK[s][1].p;
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    return Bitboard {
+        p: simd128::rook_rank(occ.p, mask_lo, mask_hi),
+    };
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    rook_rank_lanes(occ, mask_lo, mask_hi)
+}
+
+/// [`rook_rank`] on the two-lane helpers: the form every target but
+/// WebAssembly SIMD128 runs, and that one's oracle in the tests.
+#[cfg_attr(
+    all(target_arch = "wasm32", target_feature = "simd128", not(test)),
+    allow(dead_code)
+)]
+#[inline(always)]
+fn rook_rank_lanes(occ: Bitboard, mask_lo: [u64; 2], mask_hi: [u64; 2]) -> Bitboard {
     let rocc = lane_byte_reverse(occ.p);
     let (hi, lo) = lane_unpack(rocc, occ.p);
     let hi = lane_and(hi, mask_hi);
@@ -1491,6 +1525,23 @@ pub fn bishop_attacks(sq: Square, occ: Bitboard) -> Bitboard {
     let mask_lo = QUGIY_BISHOP_MASK[s][0].p;
     let mask_hi = QUGIY_BISHOP_MASK[s][1].p;
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    return Bitboard {
+        p: simd128::bishop_attacks(occ.p, &mask_lo, &mask_hi),
+    };
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    bishop_attacks_lanes(occ, mask_lo, mask_hi)
+}
+
+/// [`bishop_attacks`] on the `Bitboard256` helpers: the form every target but
+/// WebAssembly SIMD128 runs, and that one's oracle in the tests.
+#[cfg_attr(
+    all(target_arch = "wasm32", target_feature = "simd128", not(test)),
+    allow(dead_code)
+)]
+#[inline(always)]
+fn bishop_attacks_lanes(occ: Bitboard, mask_lo: [u64; 4], mask_hi: [u64; 4]) -> Bitboard {
     let occ2 = bb256_broadcast(occ.p);
     let rocc2 = bb256_broadcast(lane_byte_reverse(occ.p));
 
@@ -1591,6 +1642,10 @@ mod tests {
     use super::*;
     use crate::movegen::{dr_sign_for, movement, step_signed};
     use crate::piece::{Piece, PieceKind};
+
+    mod set_ops;
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    mod simd128_sliders;
 
     fn all_squares() -> impl Iterator<Item = Square> {
         (0..Square::COUNT as u8).map(|i| Square::from_index(i).unwrap())
@@ -2015,79 +2070,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn empty_and_single_square() {
-        assert!(Bitboard::empty().is_empty());
-        assert_eq!(Bitboard::empty().popcount(), 0);
-        for sq in all_squares() {
-            let bb = Bitboard::from_square(sq);
-            assert!(!bb.is_empty());
-            assert_eq!(bb.popcount(), 1);
-            assert!(bb.test(sq));
-            assert_eq!(bb.squares().next(), Some(sq));
-        }
-    }
-
-    #[test]
-    fn set_and_clear_round_trip() {
-        let mut bb = Bitboard::empty();
-        let a = Square::new(3, 5).unwrap();
-        let b = Square::new(8, 0).unwrap();
-        bb.set(a);
-        bb.set(b);
-        assert!(bb.test(a) && bb.test(b));
-        assert_eq!(bb.popcount(), 2);
-        bb.clear(a);
-        assert!(!bb.test(a) && bb.test(b));
-        assert_eq!(bb.popcount(), 1);
-    }
-
-    #[test]
-    fn from_raw_masks_high_bits() {
-        let bb = Bitboard::from_raw(u128::MAX);
-        assert_eq!(bb.raw(), BOARD_MASK);
-        assert_eq!(bb.popcount(), Square::COUNT as u32);
-    }
-
-    #[test]
-    fn bitwise_ops() {
-        let a = Bitboard::from_square(Square::new(0, 0).unwrap());
-        let b = Bitboard::from_square(Square::new(1, 1).unwrap());
-        assert_eq!((a | b).popcount(), 2);
-        assert_eq!((a & b).popcount(), 0);
-        assert_eq!((a ^ b).popcount(), 2);
-        assert_eq!(((a | b) & a), a);
-        let full = !Bitboard::empty();
-        assert_eq!(full.raw(), BOARD_MASK);
-        assert_eq!((!a).popcount(), Square::COUNT as u32 - 1);
-        assert!(!(!a).test(Square::new(0, 0).unwrap()));
-
-        let mut c = a;
-        c |= b;
-        c &= b;
-        c ^= b;
-        assert!(c.is_empty());
-    }
-
-    #[test]
-    fn iterator_is_ascending_index_order() {
-        let squares = [
-            Square::new(8, 8).unwrap(),
-            Square::new(0, 0).unwrap(),
-            Square::new(4, 3).unwrap(),
-            Square::new(1, 7).unwrap(),
-        ];
-        let mut bb = Bitboard::empty();
-        for &sq in &squares {
-            bb.set(sq);
-        }
-        let got: Vec<u8> = bb.squares().map(|s| s.index()).collect();
-        let mut want: Vec<u8> = squares.iter().map(|s| s.index()).collect();
-        want.sort_unstable();
-        assert_eq!(got, want);
-        assert_eq!(bb.squares().len(), squares.len());
-    }
-
     /// The step-only attack set of `piece` on `from`, walked from the movement
     /// data — the oracle the step tables are pinned against.
     fn step_walk(piece: Piece, from: Square) -> u128 {
@@ -2456,266 +2438,6 @@ mod tests {
     }
 }
 
-/// A single-`u128` [`Bitboard`] twin: the tests below assert the production
-/// two-lane representation agrees with it on every op, `const` helper, and the
-/// iterator — values *and* yield order — through the gap conversion.
 #[cfg(test)]
-mod twin {
-    use super::*;
-
-    const MASK: u128 = (1u128 << N) - 1;
-
-    #[derive(Clone, Copy, PartialEq, Eq, Default, Hash, Debug)]
-    pub(super) struct Twin(pub u128);
-
-    #[allow(dead_code)]
-    impl Twin {
-        pub const EMPTY: Twin = Twin(0);
-        pub const FULL: Twin = Twin(MASK);
-        pub fn empty() -> Twin {
-            Twin(0)
-        }
-        pub fn from_square(sq: Square) -> Twin {
-            Twin(1u128 << sq.index())
-        }
-        pub fn from_raw(bits: u128) -> Twin {
-            Twin(bits & MASK)
-        }
-        pub fn raw(self) -> u128 {
-            self.0
-        }
-        pub fn is_empty(self) -> bool {
-            self.0 == 0
-        }
-        pub fn test(self, sq: Square) -> bool {
-            self.0 & (1u128 << sq.index()) != 0
-        }
-        pub fn set(&mut self, sq: Square) {
-            self.0 |= 1u128 << sq.index();
-        }
-        pub fn clear(&mut self, sq: Square) {
-            self.0 &= !(1u128 << sq.index());
-        }
-        pub fn popcount(self) -> u32 {
-            self.0.count_ones()
-        }
-        pub fn squares(self) -> TwinIter {
-            TwinIter(self.0)
-        }
-        pub fn single(index: usize) -> Twin {
-            Twin((1u128 << index) & MASK)
-        }
-        pub fn or(self, other: Twin) -> Twin {
-            Twin(self.0 | other.0)
-        }
-        pub fn without_index(self, index: usize) -> Twin {
-            Twin(self.0 & !(1u128 << index))
-        }
-        pub fn contains_index(self, index: usize) -> bool {
-            self.0 & (1u128 << index) != 0
-        }
-        pub fn lowest_index(self) -> u32 {
-            self.0.trailing_zeros()
-        }
-    }
-
-    impl core::ops::BitOr for Twin {
-        type Output = Twin;
-        fn bitor(self, rhs: Twin) -> Twin {
-            Twin(self.0 | rhs.0)
-        }
-    }
-    impl core::ops::BitAnd for Twin {
-        type Output = Twin;
-        fn bitand(self, rhs: Twin) -> Twin {
-            Twin(self.0 & rhs.0)
-        }
-    }
-    impl core::ops::BitXor for Twin {
-        type Output = Twin;
-        fn bitxor(self, rhs: Twin) -> Twin {
-            Twin(self.0 ^ rhs.0)
-        }
-    }
-    impl core::ops::Not for Twin {
-        type Output = Twin;
-        fn not(self) -> Twin {
-            Twin(!self.0 & MASK)
-        }
-    }
-    impl core::ops::BitOrAssign for Twin {
-        fn bitor_assign(&mut self, rhs: Twin) {
-            self.0 |= rhs.0;
-        }
-    }
-    impl core::ops::BitAndAssign for Twin {
-        fn bitand_assign(&mut self, rhs: Twin) {
-            self.0 &= rhs.0;
-        }
-    }
-    impl core::ops::BitXorAssign for Twin {
-        fn bitxor_assign(&mut self, rhs: Twin) {
-            self.0 ^= rhs.0;
-        }
-    }
-
-    pub(super) struct TwinIter(u128);
-    impl Iterator for TwinIter {
-        type Item = Square;
-        fn next(&mut self) -> Option<Square> {
-            if self.0 == 0 {
-                return None;
-            }
-            let i = self.0.trailing_zeros();
-            self.0 &= self.0 - 1;
-            Some(Square::from_index(i as u8).unwrap())
-        }
-        fn size_hint(&self) -> (usize, Option<usize>) {
-            let n = self.0.count_ones() as usize;
-            (n, Some(n))
-        }
-    }
-    impl ExactSizeIterator for TwinIter {}
-
-    fn sq(i: usize) -> Square {
-        Square::from_index(i as u8).unwrap()
-    }
-
-    /// Every unary observation agrees with the twin.
-    fn assert_unary_same(bb: Bitboard, tw: Twin) {
-        assert_eq!(bb.raw(), tw.raw(), "raw");
-        assert_eq!(bb.is_empty(), tw.is_empty(), "is_empty");
-        assert_eq!(bb.popcount(), tw.popcount(), "popcount");
-        assert_eq!(bb.lowest_index(), tw.lowest_index(), "lowest_index");
-        for i in 0..N {
-            assert_eq!(bb.test(sq(i)), tw.test(sq(i)), "test {i}");
-            assert_eq!(bb.contains_index(i), tw.contains_index(i), "contains {i}");
-        }
-        let got: Vec<u8> = bb.squares().map(|s| s.index()).collect();
-        let want: Vec<u8> = tw.squares().map(|s| s.index()).collect();
-        assert_eq!(got, want, "squares order/values for {:#x}", tw.raw());
-        assert_eq!(bb.squares().len(), tw.squares().len(), "ExactSize len");
-        assert_eq!((!bb).raw(), (!tw).raw(), "not");
-    }
-
-    /// EMPTY, FULL, every single square, the lane-boundary squares, file/rank
-    /// masks, and fixed-seed xorshift noise.
-    fn corpus() -> Vec<u128> {
-        let mut out = vec![0u128, MASK];
-        for i in 0..N {
-            out.push(1u128 << i);
-        }
-        // 62 is the last lane-0 square, 63 the first lane-1 one.
-        for &i in &[62usize, 63, 80] {
-            out.push(1u128 << i);
-            out.push(MASK & !(1u128 << i));
-        }
-        for f in 0..FILES {
-            out.push(file_mask(f as u8).raw());
-        }
-        for r in 0..RANKS {
-            out.push(rank_mask(r as u8).raw());
-        }
-        let mut state: u128 = 0x1234_5678_9ABC_DEF0_0FED_CBA9_8765_4321;
-        for _ in 0..512 {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            out.push(state & MASK);
-        }
-        out
-    }
-
-    #[test]
-    fn constructors_and_helpers_match_twin() {
-        assert_unary_same(Bitboard::EMPTY, Twin::EMPTY);
-        assert_unary_same(Bitboard::empty(), Twin::empty());
-        assert_unary_same(Bitboard::FULL, Twin::FULL);
-        for i in 0..N {
-            assert_unary_same(Bitboard::from_square(sq(i)), Twin::from_square(sq(i)));
-            assert_unary_same(Bitboard::single(i), Twin::single(i));
-        }
-        for i in N..(N + 4) {
-            assert_unary_same(Bitboard::single(i), Twin::single(i));
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn every_value_matches_twin() {
-        for bits in corpus() {
-            assert_unary_same(Bitboard::from_raw(bits), Twin::from_raw(bits));
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn set_clear_and_without_index_match_twin() {
-        for bits in corpus() {
-            for i in 0..N {
-                let mut bb = Bitboard::from_raw(bits);
-                let mut tw = Twin::from_raw(bits);
-                bb.set(sq(i));
-                tw.set(sq(i));
-                assert_unary_same(bb, tw);
-                bb.clear(sq(i));
-                tw.clear(sq(i));
-                assert_unary_same(bb, tw);
-                assert_unary_same(
-                    Bitboard::from_raw(bits).without_index(i),
-                    Twin::from_raw(bits).without_index(i),
-                );
-            }
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn binary_ops_match_twin() {
-        let c = corpus();
-        // A fixed subset paired against the whole corpus keeps the cross
-        // product bounded.
-        let anchors = [0usize, 1, 2, 65, 83, c.len() - 1];
-        for &ai in &anchors {
-            let a_bits = c[ai];
-            for &b_bits in &c {
-                let (abb, bbb) = (Bitboard::from_raw(a_bits), Bitboard::from_raw(b_bits));
-                let (atw, btw) = (Twin::from_raw(a_bits), Twin::from_raw(b_bits));
-                assert_unary_same(abb | bbb, atw | btw);
-                assert_unary_same(abb & bbb, atw & btw);
-                assert_unary_same(abb ^ bbb, atw ^ btw);
-                assert_unary_same(abb.or(bbb), atw.or(btw));
-                let (mut abo, mut ato) = (abb, atw);
-                abo |= bbb;
-                ato |= btw;
-                assert_unary_same(abo, ato);
-                let (mut aba, mut ata) = (abb, atw);
-                aba &= bbb;
-                ata &= btw;
-                assert_unary_same(aba, ata);
-                let (mut abx, mut atx) = (abb, atw);
-                abx ^= bbb;
-                atx ^= btw;
-                assert_unary_same(abx, atx);
-            }
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn chained_compositions_match_twin() {
-        let c = corpus();
-        for w in c.windows(3) {
-            let (x, y, z) = (w[0], w[1], w[2]);
-            let (xb, yb, zb) = (
-                Bitboard::from_raw(x),
-                Bitboard::from_raw(y),
-                Bitboard::from_raw(z),
-            );
-            let (xt, yt, zt) = (Twin::from_raw(x), Twin::from_raw(y), Twin::from_raw(z));
-            assert_unary_same((xb | yb) & !zb, (xt | yt) & !zt);
-            assert_unary_same(!(xb & yb) ^ zb, !(xt & yt) ^ zt);
-            assert_unary_same((xb ^ yb) | (yb & zb), (xt ^ yt) | (yt & zt));
-        }
-    }
-}
+#[path = "bitboard_twin_tests.rs"]
+mod twin;

@@ -26,20 +26,25 @@
 
 use attic_state::{Color, Position};
 
+mod kernels;
+#[cfg(test)]
+mod tests;
+mod threats;
+
+use super::P2Network;
 use super::accumulator::{
-    Accumulator, FinnyCache, KB16, MoveDelta, add_threat_row, opn_slot, packed, refresh_entry,
-    rows_into, slot,
+    Accumulator, FinnyCache, Frame, KB16, MoveDelta, opn_slot, packed, refresh_entry, rows_into,
+    slot,
 };
-use super::threat::{self, THREAT_OUT};
-use super::{P2Network, add_kh_row, kh};
+use super::net::{BUCKETS, FT};
+pub(super) use kernels::prefetch;
+pub(super) use threats::ThreatScratch;
+use threats::{threat_plan, threat_sum};
 
 /// How many plies up a transformer catch-up looks for its source before it falls
 /// back to the Finny table. Each ply moves at most two items out and two in.
 const MAX_CATCH_UP: usize = 8;
 const MAX_ROWS: usize = 2 * MAX_CATCH_UP;
-/// How many plies up a threat diff looks for its source before it sums the rows
-/// whole.
-const MAX_THREAT_SEARCH: usize = 16;
 
 impl Accumulator {
     /// Make `dst` the light state of `post_pos`, the position after the move
@@ -109,6 +114,12 @@ fn nearest(anc: &[Accumulator], cap: usize, ok: impl Fn(&Accumulator) -> bool) -
     (lo..anc.len()).rev().find(|&i| ok(&anc[i]))
 }
 
+/// Make the accumulators `cur` lacks. The work is ordered for the memory
+/// system: the transformer rows the main catch-up reads are listed and
+/// requested; the board is scanned for the threat edges and KH features (all
+/// arithmetic, during which those rows arrive) and the threat rows are listed
+/// and requested; then the transformer is summed (while the threat rows
+/// arrive), and last the threat sums.
 #[inline(never)]
 fn materialize_slow(
     stack: &mut [Accumulator],
@@ -121,14 +132,13 @@ fn materialize_slow(
     let (anc, cur) = stack.split_at_mut(d);
     let cur = &mut cur[0];
     if cur.lam < 256 {
-        if !cur.main_ok {
-            let src =
-                nearest(anc, MAX_CATCH_UP, |a| a.main_ok).map(|i| (&anc[i], &deltas[i + 1..=d]));
-            main_from(cur, src, net, pos, cache);
+        let main = (!cur.main_ok).then(|| MainPlan::new(cur, anc, deltas, net));
+        let threat = (!cur.threat_ok).then(|| threat_plan(cur, anc, net, pos, &mut cache.threat));
+        if let Some(plan) = main {
+            main_from(cur, anc, &plan, net, pos, cache);
         }
-        if !cur.threat_ok {
-            let src = nearest(anc, MAX_THREAT_SEARCH, |a| a.threat_ok).map(|i| &anc[i]);
-            threat_from(cur, src, net, pos);
+        if let Some(plan) = threat {
+            threat_sum(cur, anc, &plan, net, &mut cache.threat);
         }
     }
     if cur.lam > 0 && !cur.opn_ok {
@@ -137,50 +147,146 @@ fn materialize_slow(
     }
 }
 
-/// The main transformer and PSQT of `cur`, from `src` (an ancestor and the moves
-/// since) where its frame is `cur`'s, else from the Finny table.
+/// The rows a catch-up adds and subtracts. A row both added and subtracted on
+/// the way (a piece that moved twice, a recapture, a captured piece dropped
+/// again) cancels out of a wrapping sum, so it is dropped from both lists.
+#[derive(Clone, Copy)]
+struct RowDelta {
+    add: [u32; MAX_ROWS],
+    sub: [u32; MAX_ROWS],
+    na: usize,
+    ns: usize,
+}
+
+impl RowDelta {
+    #[inline(always)]
+    fn push(&mut self, r: usize, adding: bool) {
+        let r = r as u32;
+        let (same, sn, other, on) = if adding {
+            (&mut self.add, &mut self.na, &mut self.sub, &mut self.ns)
+        } else {
+            (&mut self.sub, &mut self.ns, &mut self.add, &mut self.na)
+        };
+        if let Some(i) = other[..*on].iter().position(|&x| x == r) {
+            *on -= 1;
+            other[i] = other[*on];
+        } else {
+            same[*sn] = r;
+            *sn += 1;
+        }
+    }
+
+    /// The rows of the moves `ds` in `persp`'s frame `f`, `base` the first row of
+    /// the frame's king bucket.
+    #[inline(always)]
+    fn of_moves(ds: &[MoveDelta], persp: Color, f: Frame, base: usize) -> Self {
+        debug_assert!(ds.len() <= MAX_CATCH_UP);
+        let mut rd = RowDelta {
+            add: [0; MAX_ROWS],
+            sub: [0; MAX_ROWS],
+            na: 0,
+            ns: 0,
+        };
+        for delta in ds {
+            for it in delta.removed.iter().flatten() {
+                rd.push(base + packed(*it, persp, f.mirror), false);
+            }
+            for it in delta.added.iter().flatten() {
+                rd.push(base + packed(*it, persp, f.mirror), true);
+            }
+        }
+        rd
+    }
+
+    #[inline(always)]
+    fn add(&self) -> &[u32] {
+        &self.add[..self.na]
+    }
+
+    #[inline(always)]
+    fn sub(&self) -> &[u32] {
+        &self.sub[..self.ns]
+    }
+}
+
+/// What [`main_from`] will do for each perspective: catch up from `anc[src]` by
+/// the rows listed, or (`None`) refresh from the Finny table.
+struct MainPlan {
+    src: usize,
+    rows: [Option<RowDelta>; 2],
+}
+
+impl MainPlan {
+    /// List the rows and request their first lines (and their PSQT lines).
+    #[inline(always)]
+    fn new(cur: &Accumulator, anc: &[Accumulator], deltas: &[MoveDelta], net: &P2Network) -> Self {
+        let d = anc.len();
+        let mut plan = MainPlan {
+            src: 0,
+            rows: [None, None],
+        };
+        let Some(i) = nearest(anc, MAX_CATCH_UP, |a| a.main_ok) else {
+            return plan;
+        };
+        plan.src = i;
+        let a = &anc[i];
+        let ds = &deltas[i + 1..=d];
+        for persp in [Color::Black, Color::White] {
+            let p = persp.index();
+            let f = cur.frames[p];
+            if a.frames[p] == f {
+                let rd = RowDelta::of_moves(ds, persp, f, f.main_base());
+                for &r in rd.add().iter().chain(rd.sub()) {
+                    let r = r as usize;
+                    let ft = net.tables.ft_w_view.as_ptr().wrapping_add(r * FT);
+                    for k in 0..kernels::FT_HEAD_LINES {
+                        prefetch(ft.wrapping_add(k * 32));
+                    }
+                    prefetch(net.tables.psqt_w_view.as_ptr().wrapping_add(r * BUCKETS));
+                }
+                plan.rows[p] = Some(rd);
+            }
+        }
+        plan
+    }
+}
+
+/// The main transformer and PSQT of `cur`, as `plan` says.
+#[inline(always)]
 fn main_from(
     cur: &mut Accumulator,
-    src: Option<(&Accumulator, &[MoveDelta])>,
+    anc: &[Accumulator],
+    plan: &MainPlan,
     net: &P2Network,
     pos: &Position,
     cache: &mut FinnyCache,
 ) {
     for persp in [Color::Black, Color::White] {
         let p = persp.index();
-        let f = cur.frames[p];
-        match src {
-            Some((a, ds)) if a.frames[p] == f => {
-                debug_assert!(ds.len() <= MAX_CATCH_UP);
-                let mut add: [&[i16]; MAX_ROWS] = [&[]; MAX_ROWS];
-                let mut sub: [&[i16]; MAX_ROWS] = [&[]; MAX_ROWS];
-                let (mut na, mut ns) = (0, 0);
-                let mut psqt = a.psqt[p];
-                for delta in ds {
-                    for it in delta.removed.iter().flatten() {
-                        let r = f.main_base() + packed(*it, persp, f.mirror);
-                        sub[ns] = net.ft_row(r);
-                        ns += 1;
-                        for (d, &w) in psqt.iter_mut().zip(net.psqt_row(r)) {
-                            *d = d.wrapping_sub(w);
-                        }
-                    }
-                    for it in delta.added.iter().flatten() {
-                        let r = f.main_base() + packed(*it, persp, f.mirror);
-                        add[na] = net.ft_row(r);
-                        na += 1;
-                        for (d, &w) in psqt.iter_mut().zip(net.psqt_row(r)) {
-                            *d = d.wrapping_add(w);
-                        }
-                    }
-                }
-                rows_into(&mut cur.ft[p], &a.ft[p], &add[..na], &sub[..ns]);
-                cur.psqt[p] = psqt;
+        match &plan.rows[p] {
+            Some(rd) => {
+                let a = &anc[plan.src];
+                kernels::ft_rows_into(
+                    &mut cur.ft[p],
+                    &a.ft[p],
+                    &net.tables.ft_w_view,
+                    rd.add(),
+                    rd.sub(),
+                );
+                kernels::psqt_rows_into(
+                    &mut cur.psqt[p],
+                    &a.psqt[p],
+                    &net.tables.psqt_w_view,
+                    rd.add(),
+                    rd.sub(),
+                );
             }
-            _ => {
+            None => {
+                let f = cur.frames[p];
                 let e = &mut cache.main[slot(persp, f)];
                 refresh_entry(
                     e,
+                    &mut cur.ft[p],
                     pos,
                     persp,
                     f,
@@ -189,54 +295,11 @@ fn main_from(
                     |r| net.ft_row(r),
                     |r| net.psqt_row(r),
                 );
-                cur.ft[p] = e.acc;
                 cur.psqt[p] = e.psqt;
             }
         }
     }
     cur.main_ok = true;
-}
-
-/// The threat sums of `cur`: its edge list, diffed against `src`'s where the table
-/// and the mirror agree, else summed whole; and the same with the KH rows added,
-/// whose features come from the same attack sets as the edges.
-fn threat_from(cur: &mut Accumulator, src: Option<&Accumulator>, net: &P2Network, pos: &Position) {
-    let mut feats = [[0u16; kh::MAX_FEATURES]; 2];
-    let mut count = [0usize; 2];
-    net.kh
-        .features_and_edges(pos, &mut feats, &mut count, &mut cur.edges);
-    let group = net.bucket_group[cur.bucket as usize];
-    cur.threat_group = group;
-    let edges = cur.edges.as_slice();
-    for persp in [Color::Black, Color::White] {
-        let p = persp.index();
-        let mirror = cur.frames[p].mirror;
-        let acc = &mut cur.threat[p];
-        match src {
-            Some(a) if a.threat_group == group && a.frames[p].mirror == mirror => {
-                *acc = a.threat[p];
-                threat::diff(a.edges.as_slice(), edges, |e, sign| {
-                    add_threat_row(
-                        acc,
-                        net.threat_row(group, threat::row(e, persp, mirror)),
-                        sign,
-                    )
-                });
-            }
-            _ => {
-                *acc = [0; THREAT_OUT];
-                for &e in edges {
-                    add_threat_row(acc, net.threat_row(group, threat::row(e, persp, mirror)), 1);
-                }
-            }
-        }
-        cur.kh_thr[p] = cur.threat[p];
-        for &f in &feats[p][..count[p]] {
-            add_kh_row(&mut cur.kh_thr[p], net.kh.row(f));
-        }
-    }
-    cur.threat_ok = true;
-    cur.kh_ok = true;
 }
 
 /// The opening transformer of `cur`, from `src` where its rows are `cur`'s (the
@@ -278,6 +341,7 @@ fn opn_from(
                 let kbm = f.main_base();
                 refresh_entry(
                     e,
+                    &mut cur.opn[p],
                     pos,
                     persp,
                     f,
@@ -286,7 +350,6 @@ fn opn_from(
                     |r| net.opn_row(r - kbm + base),
                     |_| &[],
                 );
-                cur.opn[p] = e.acc;
             }
         }
     }
