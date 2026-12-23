@@ -37,6 +37,14 @@ Attic 10.0.1 のネイティブ AVX2（PGO ビルド）と WebAssembly SIMD128 �
 
 † は過去の計測値です（単一局面を `go nodes 1000000` で 10 回、`USI_Hash=16`）。† の行の参照欄も当時の YaneuraOu 10.00beta の値です。条件が異なるため、† のない行とは比較できません。
 
+## 探索速度比（YaneuraOu AVX2 を 1.00 倍とした場合）
+
+![YaneuraOu AVX2 を基準にした探索速度比](benchmark/attic-vs-yaneuraou-ratio.svg)
+
+## 実測 NPS
+
+![ネットワーク別の YaneuraOu AVX2、Attic AVX2、Attic WASM の NPS](benchmark/attic-vs-yaneuraou-nps.svg)
+
 ## LLVM PGO ビルド
 
 `cargo xtask build-pgo` で LLVM IR ベースの PGO ビルドを作成できます（別ホスト向けには `--instrument-only` / `--profile-use` の段階ビルドにも対応）。

@@ -295,7 +295,7 @@ def group_by_network(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def render_ratio_svg(groups: list[dict[str, Any]], version: str) -> str:
     compared = [g for g in groups if g["ref"] is not None]
     if not compared:
-        raise ValueError("No reference C++ rows available for attic-vs-yaneuraou.svg")
+        raise ValueError("No reference C++ rows available for attic-vs-yaneuraou-ratio.svg")
 
     width = 1060
     bar_x = 415
@@ -316,12 +316,12 @@ def render_ratio_svg(groups: list[dict[str, Any]], version: str) -> str:
 
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="title">',
-        f'<title id="title">Search speed · Attic {html.escape(version)} vs Reference C++ AVX2 = 1.00×</title>',
+        f'<title id="title">Search speed · Attic {html.escape(version)} vs YaneuraOu AVX2 = 1.00×</title>',
         f'<rect width="{width}" height="{height}" rx="12" fill="#f8fafc"/>',
         '<g font-family="system-ui,sans-serif" fill="#163047">',
-        f'<text x="22" y="33" font-size="20" font-weight="600">Search speed · Attic {html.escape(version)} vs Reference C++ AVX2 = 1.00×</text>',
+        f'<text x="22" y="33" font-size="20" font-weight="600">Search speed · Attic {html.escape(version)} vs YaneuraOu AVX2 = 1.00×</text>',
         '<rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>',
-        '<text x="45" y="63" font-size="14">Reference C++ AVX2 (1.00×)</text>',
+        '<text x="45" y="63" font-size="14">YaneuraOu AVX2 (1.00×)</text>',
         '<rect x="290" y="51" width="13" height="13" rx="2" fill="#087b70"/>',
         f'<text x="311" y="63" font-size="14">Attic {html.escape(version)} AVX2</text>',
         '<rect x="520" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>',
@@ -334,6 +334,7 @@ def render_ratio_svg(groups: list[dict[str, Any]], version: str) -> str:
         lines.append(f'<rect x="13" y="{y}" width="{width - 26}" height="{row_h}" rx="5" fill="{bg}"/>')
         lines.append(
             f'<text x="24" y="{y + 24}" font-family="monospace" font-size="14.5">{html.escape(g["network"])}</text>'
+            f'<text x="24" y="{y + 47}" font-size="13" fill="#516577">{(g["avx2"] or g["wasm"] or g["ref"])["runs"]} runs</text>'
         )
         bars = [
             (1.0, "#40688d", y + 12),
@@ -376,12 +377,12 @@ def render_nps_svg(groups: list[dict[str, Any]], version: str, cpu_label: str) -
 
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="title">',
-        f'<title id="title">Attic {html.escape(version)} · Engine-reported NPS across {len(groups)} network configurations</title>',
+        f'<title id="title">Attic {html.escape(version)} · Measured NPS across {len(groups)} network configurations</title>',
         f'<rect width="{width}" height="{height}" rx="12" fill="#f8fafc"/>',
         '<g font-family="system-ui,sans-serif" fill="#163047">',
-        f'<text x="22" y="33" font-size="20" font-weight="600">Attic {html.escape(version)} · Engine-reported NPS ({html.escape(cpu_label)})</text>',
+        f'<text x="22" y="33" font-size="20" font-weight="600">Attic {html.escape(version)} · Measured NPS ({html.escape(cpu_label)})</text>',
         '<rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>',
-        '<text x="45" y="63" font-size="14">Reference C++ AVX2</text>',
+        '<text x="45" y="63" font-size="14">YaneuraOu AVX2</text>',
         '<rect x="240" y="51" width="13" height="13" rx="2" fill="#087b70"/>',
         f'<text x="261" y="63" font-size="14">Attic {html.escape(version)} AVX2</text>',
         '<rect x="450" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>',
@@ -394,6 +395,7 @@ def render_nps_svg(groups: list[dict[str, Any]], version: str, cpu_label: str) -
         lines.append(f'<rect x="13" y="{y}" width="{width - 26}" height="{row_h}" rx="5" fill="{bg}"/>')
         lines.append(
             f'<text x="24" y="{y + 24}" font-family="monospace" font-size="14.5">{html.escape(g["network"])}</text>'
+            f'<text x="24" y="{y + 47}" font-size="13" fill="#516577">{(g["avx2"] or g["wasm"] or g["ref"])["runs"]} runs</text>'
         )
         entries: list[tuple[float, str]] = []
         if g["ref"] and g["ref"].get("nps") is not None:
@@ -457,12 +459,12 @@ def main() -> int:
         "--out-dir",
         type=Path,
         default=Path("docs/benchmark"),
-        help="Output directory for attic-vs-yaneuraou.svg, nps.svg (and optional results.csv)",
+        help="Output directory for attic-vs-yaneuraou-ratio.svg, attic-vs-yaneuraou-nps.svg (and optional results.csv)",
     )
     ap.add_argument("--write-csv", action="store_true", help="Also write normalized results.csv to --out-dir")
     ap.add_argument("--version", default="10.0.1", help="Attic version label")
     ap.add_argument("--ref-engine", default="YaneuraOu 10.00beta", help="Reference engine label for --ref-json")
-    ap.add_argument("--cpu-label", default="Intel Core Ultra 7 265KF, CPU 7, 1 thread", help="CPU subtitle in nps.svg")
+    ap.add_argument("--cpu-label", default="1 thread", help="CPU subtitle in attic-vs-yaneuraou-nps.svg")
     ap.add_argument("--logical-cpu", type=int, default=7, help="Logical CPU number for CSV output")
     args = ap.parse_args()
 
@@ -483,11 +485,11 @@ def main() -> int:
         print(f"wrote {csv_path} ({len(rows)} rows)")
 
     if any(g["ref"] is not None for g in groups):
-        ratio_path = args.out_dir / "attic-vs-yaneuraou.svg"
+        ratio_path = args.out_dir / "attic-vs-yaneuraou-ratio.svg"
         ratio_path.write_text(render_ratio_svg(groups, args.version), encoding="utf-8")
         print(f"wrote {ratio_path} ({sum(1 for g in groups if g['ref'])} compared configs)")
 
-    nps_path = args.out_dir / "nps.svg"
+    nps_path = args.out_dir / "attic-vs-yaneuraou-nps.svg"
     nps_path.write_text(render_nps_svg(groups, args.version, args.cpu_label), encoding="utf-8")
     print(f"wrote {nps_path} ({len(groups)} configs)")
     return 0
