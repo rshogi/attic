@@ -60,6 +60,38 @@ pub(crate) fn pattern_of(piece: Piece) -> usize {
     PATTERN_OF_CODE[piece.code()] as usize
 }
 
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+static YO_CODE: [u8; Piece::CODES] = {
+    let mut table = [0u8; Piece::CODES];
+    let mut code = 0;
+    while code < Piece::CODES {
+        let piece = Piece::from_code(code);
+        let base = match piece.kind {
+            PieceKind::Pawn => 1,
+            PieceKind::Lance => 2,
+            PieceKind::Knight => 3,
+            PieceKind::Silver => 4,
+            PieceKind::Bishop => 5,
+            PieceKind::Rook => 6,
+            PieceKind::Gold => 7,
+            PieceKind::King => 8,
+        };
+        let promoted = if piece.promoted && piece.kind.can_promote() {
+            8
+        } else {
+            0
+        };
+        let white = if matches!(piece.color, Color::White) {
+            16
+        } else {
+            0
+        };
+        table[code] = base + promoted + white;
+        code += 1;
+    }
+    table
+};
+
 /// The 81-square board and the piece-set bitboards maintained incrementally
 /// alongside it. `squares` is the source of truth; `occupied`, `by_color`, and
 /// `by_pattern` are derived caches, and [`Board::set`] is the single mutation
@@ -68,6 +100,9 @@ pub(crate) fn pattern_of(piece: Piece) -> usize {
 #[derive(Debug, Clone, Copy)]
 pub struct Board {
     squares: [Option<Piece>; Square::COUNT],
+    /// 駒を置き換えるときだけ更新する。末尾7バイトは常にゼロ。
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    threat_codes: [u8; 88],
     /// Every occupied square.
     occupied: Bitboard,
     /// Occupied squares per colour, indexed by [`Color::index`].
@@ -90,6 +125,8 @@ impl Board {
     pub const fn empty() -> Self {
         Self {
             squares: [None; Square::COUNT],
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            threat_codes: [0; 88],
             occupied: Bitboard::EMPTY,
             by_color: [Bitboard::EMPTY; Color::COUNT],
             by_pattern: [[Bitboard::EMPTY; PATTERN_COUNT]; Color::COUNT],
@@ -100,12 +137,22 @@ impl Board {
         self.squares[sq.index() as usize]
     }
 
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[inline]
+    pub fn threat_codes(&self) -> &[u8; 88] {
+        &self.threat_codes
+    }
+
     pub fn set(&mut self, sq: Square, piece: Option<Piece>) {
         let i = sq.index() as usize;
         if let Some(old) = self.squares[i] {
             self.toggle_sets(old, sq);
         }
         self.squares[i] = piece;
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        {
+            self.threat_codes[i] = piece.map_or(0, |pc| YO_CODE[pc.code()]);
+        }
         if let Some(new) = piece {
             self.toggle_sets(new, sq);
         }

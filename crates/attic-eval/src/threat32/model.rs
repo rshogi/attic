@@ -149,6 +149,7 @@ pub(super) struct Model {
     pub(super) auxiliary: Table<i8>,
     pub(super) networks: Vec<Dense>,
     pub(super) king_piece: Vec<f32>,
+    pub(super) units: Vec<i32>,
     pub(super) bases: Vec<i32>,
     pub(super) relations: Vec<u32>,
     pub(super) attack_class: [i32; 32],
@@ -220,6 +221,18 @@ fn invalid(reason: impl Into<String>) -> NnueError {
 }
 
 impl Model {
+    // 76項以内。各項を2^20倍して整数化すれば、差分を何回重ねても丸めは増えない。
+    pub(super) fn prepare_progress(&mut self) {
+        self.units = if self.king_piece.iter().all(|v| v.abs() <= 1.0) {
+            self.king_piece
+                .iter()
+                .map(|x| (x * 1_048_576.0) as i32)
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
+
     /// Builds the model from named sections, each of exactly the size [`FILES`] gives.
     pub(super) fn from_sections<'a>(
         get: impl Fn(&str) -> Option<&'a [u8]>,
@@ -246,7 +259,7 @@ impl Model {
             attack,
         ] = parts;
         let attack: Vec<i32> = i32s(attack);
-        let model = Model {
+        let mut model = Model {
             id: next_model_id(),
             bias: i16s(bias),
             primary: Table::decode(primary, i16::from_le_bytes),
@@ -257,12 +270,14 @@ impl Model {
                 .iter()
                 .map(|n| Dense::parse(n))
                 .collect(),
+            units: Vec::new(),
             king_piece: f32s(king_piece),
             bases: i32s(bases),
             relations: u32s(relations),
             attack_class: attack.try_into().expect("32 entries"),
         };
         model.validate()?;
+        model.prepare_progress();
         Ok(model)
     }
 

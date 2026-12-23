@@ -12,8 +12,7 @@
 //!
 //! The sums wrap, as the reference's do, and wrapping addition is associative and
 //! commutative, so a derived sum is bit for bit a rebuilt one whatever the order of the
-//! rows. The progress sum is `f32`, and is not: it is recomputed from the snapshot in
-//! the reference's order on every derive, never carried by difference.
+//! rows. 進行度の枠を整数差分で確定できない場合は、元の順序で再計算する。
 //!
 //! A perspective is rebuilt instead when its own king has moved (every transformer row
 //! is keyed by that square, and the auxiliary rows by its mirror side), the parent is
@@ -58,16 +57,18 @@ pub(super) enum Status {
 
 /// The accumulator's contents. Boxed by [`super::Accumulator`]; about 4.2 KiB.
 #[derive(Clone, Debug)]
+#[repr(C, align(64))]
 pub(super) struct State {
+    /// Black's sum, then White's.
+    pub(super) accs: [[i16; WIDTH]; 2],
     pub(super) status: Status,
     /// The [`Model::id`] the sums were built from.
     pub(super) model_id: u64,
     /// Each perspective's own king square: Black's, then White's (not inverted).
     pub(super) kings: [usize; 2],
-    /// The reference's progress sum, in its order.
+    // 枠の選択にだけ使う。境界に近い場合は元の単精度和。
+    units: i32,
     pub(super) progress: f32,
-    /// Black's sum, then White's.
-    pub(super) accs: [[i16; WIDTH]; 2],
     /// The position the sums were built for.
     pub(super) snapshot: Snapshot,
 }
@@ -191,6 +192,7 @@ impl State {
         status: Status::Empty,
         model_id: 0,
         kings: [0; 2],
+        units: 0,
         progress: 0.0,
         accs: [[0; WIDTH]; 2],
         snapshot: Snapshot::EMPTY,
@@ -211,6 +213,34 @@ impl State {
         true
     }
 
+    #[inline]
+    fn set_progress(&mut self, model: &Model, src: Option<&Self>) {
+        if !model.units.is_empty() {
+            let old = src
+                .filter(|s| s.kings == self.kings)
+                .map(|s| (&s.snapshot, s.units));
+            self.units = self.snapshot.units(model, self.kings, old);
+            let p = self.units as f32 * (1.0 / 1_048_576.0);
+            // 係数の切捨て誤差は各2^-20未満。和の絶対値は128未満なので
+            // 各加算と最後の変換を2^-17ずつ見積もっても合計は2^-10未満。
+            if !super::eval::THRESHOLDS
+                .iter()
+                .any(|&t| (p - t).abs() <= 1.0 / 1024.0)
+            {
+                self.progress = p;
+                #[cfg(test)]
+                {
+                    let exact = self.snapshot.progress(model, self.kings);
+                    for t in super::eval::THRESHOLDS {
+                        assert_eq!(exact >= t, p >= t);
+                    }
+                }
+                return;
+            }
+        }
+        self.progress = self.snapshot.progress(model, self.kings);
+    }
+
     /// Builds everything for `pos` from scratch.
     pub(super) fn refresh(&mut self, model: &Model, pos: &Position) {
         self.status = Status::Invalid;
@@ -220,7 +250,7 @@ impl State {
         let Some(rows) = Rows::of(model, &self.snapshot, self.kings) else {
             return;
         };
-        self.progress = self.snapshot.progress(model, self.kings);
+        self.set_progress(model, None);
         for p in 0..2 {
             rows.rebuild(model, &mut self.accs[p], p);
         }
@@ -281,7 +311,7 @@ impl State {
                     for p in (0..2).filter(|&p| keep[p]) {
                         simd::prefetch(model, &dirty.delta(p));
                     }
-                    dst.progress = dst.snapshot.progress(model, dst.kings);
+                    dst.set_progress(model, Some(src));
                     for p in (0..2).filter(|&p| keep[p]) {
                         simd::update(&mut dst.accs[p], &src.accs[p], model, &dirty.delta(p));
                         (stats.primary[p], stats.attacks[p]) = dirty.counts(p);
@@ -301,7 +331,7 @@ impl State {
                 Some(all) => rows = Some(all),
                 None => return stats,
             }
-            dst.progress = dst.snapshot.progress(model, dst.kings);
+            dst.set_progress(model, None);
         }
         for p in (0..2).filter(|&p| !keep[p]) {
             stats.rebuilt[p] = true;

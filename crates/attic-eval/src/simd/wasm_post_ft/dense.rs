@@ -13,9 +13,6 @@ use core::arch::wasm32::*;
 /// 16-byte chunks per block: `32 * 16 * 128 * 127 * 256 < 2^31`.
 const BLOCK_CHUNKS: usize = 32;
 
-/// Rows up to this many inputs use the unscaled kernel.
-const EXT_MAX_IN: usize = 64;
-
 /// Sum the four lanes of each of `a0..a3` into one vector `[Σa0, Σa1, Σa2, Σa3]`.
 #[inline(always)]
 fn reduce4(a0: v128, a1: v128, a2: v128, a3: v128) -> v128 {
@@ -33,6 +30,14 @@ fn reduce4(a0: v128, a1: v128, a2: v128, a3: v128) -> v128 {
     )
 }
 
+/// Sum of the four lanes.
+#[inline(always)]
+fn hsum(a: v128) -> i32 {
+    let s2 = i32x4_add(a, i32x4_shuffle::<2, 3, 0, 1>(a, a));
+    let s1 = i32x4_add(s2, i32x4_shuffle::<1, 0, 3, 2>(s2, s2));
+    i32x4_extract_lane::<0>(s1)
+}
+
 /// `acc += dot(256 * w_even, x_even) + dot(256 * w_odd, x_odd)` for one chunk.
 #[inline(always)]
 fn mac(acc: v128, w: v128, xe: v128, xo: v128, odd_mask: v128) -> v128 {
@@ -44,78 +49,52 @@ fn mac(acc: v128, w: v128, xe: v128, xo: v128, odd_mask: v128) -> v128 {
     )
 }
 
-/// Dense kernel for short rows: widens the weights with sign extensions (no
-/// scaling, so no blocking), four rows at a time sharing the input widening and
-/// one horizontal reduction. A lane gains at most `4 * 128 * 127` per chunk, so any
-/// row of up to `2^15` inputs stays inside `i32`.
+/// Dense kernel for rows of `16 * C` inputs: widens the weights with sign extensions (no
+/// scaling, so no blocking). The input is widened once for all rows, and four rows share one
+/// horizontal reduction. A lane gains at most `4 * 128 * 127` per chunk, far inside `i32`.
 ///
 /// # Safety
-/// As [`affine_u7`].
+/// As [`affine_u7`], with `in_dims == 16 * C`.
 #[inline(always)]
-unsafe fn affine_u7_ext(
+unsafe fn affine_u7_ext<const C: usize>(
     output: *mut i32,
     biases: *const i32,
     weights: *const i8,
     input: *const u8,
     out: usize,
-    in_dims: usize,
     padded_in: usize,
 ) {
     // SAFETY: the caller upholds this function's `# Safety` contract.
     unsafe {
-        let zero = i32x4_splat(0);
-        let chunks = in_dims / 16;
-        let mut r = 0usize;
-        while r + 4 <= out {
-            let rows = weights.add(r * padded_in);
-            let (mut a0, mut a1, mut a2, mut a3) = (zero, zero, zero, zero);
-            for c in 0..chunks {
-                let off = c * 16;
-                let x = v128_load(input.add(off).cast::<v128>());
-                let xl = u16x8_extend_low_u8x16(x);
-                let xh = u16x8_extend_high_u8x16(x);
-                macro_rules! row {
-                    ($a:ident, $i:expr) => {{
-                        let w = v128_load(rows.add($i * padded_in + off).cast::<v128>());
-                        $a = i32x4_add(
-                            $a,
-                            i32x4_add(
-                                i32x4_dot_i16x8(i16x8_extend_low_i8x16(w), xl),
-                                i32x4_dot_i16x8(i16x8_extend_high_i8x16(w), xh),
-                            ),
-                        );
-                    }};
-                }
-                row!(a0, 0);
-                row!(a1, 1);
-                row!(a2, 2);
-                row!(a3, 3);
-            }
-            let b = v128_load(biases.add(r).cast::<v128>());
-            v128_store(
-                output.add(r).cast::<v128>(),
-                i32x4_add(reduce4(a0, a1, a2, a3), b),
-            );
-            r += 4;
+        let mut x = [(i32x4_splat(0), i32x4_splat(0)); C];
+        for (c, slot) in x.iter_mut().enumerate() {
+            let v = v128_load(input.add(c * 16).cast::<v128>());
+            *slot = (u16x8_extend_low_u8x16(v), u16x8_extend_high_u8x16(v));
         }
-        while r < out {
-            let row = weights.add(r * padded_in);
-            let mut a = zero;
-            for c in 0..chunks {
-                let off = c * 16;
-                let x = v128_load(input.add(off).cast::<v128>());
-                let w = v128_load(row.add(off).cast::<v128>());
+        let row = |r: usize| {
+            let weights = weights.add(r * padded_in);
+            let mut a = i32x4_splat(0);
+            for (c, &(xl, xh)) in x.iter().enumerate() {
+                let w = v128_load(weights.add(c * 16).cast::<v128>());
                 a = i32x4_add(
                     a,
                     i32x4_add(
-                        i32x4_dot_i16x8(i16x8_extend_low_i8x16(w), u16x8_extend_low_u8x16(x)),
-                        i32x4_dot_i16x8(i16x8_extend_high_i8x16(w), u16x8_extend_high_u8x16(x)),
+                        i32x4_dot_i16x8(i16x8_extend_low_i8x16(w), xl),
+                        i32x4_dot_i16x8(i16x8_extend_high_i8x16(w), xh),
                     ),
                 );
             }
-            let s2 = i32x4_add(a, i32x4_shuffle::<2, 3, 0, 1>(a, a));
-            let s1 = i32x4_add(s2, i32x4_shuffle::<1, 0, 3, 2>(s2, s2));
-            *output.add(r) = (*biases.add(r)).wrapping_add(i32x4_extract_lane::<0>(s1));
+            a
+        };
+        let mut r = 0usize;
+        while r + 4 <= out {
+            let sums = reduce4(row(r), row(r + 1), row(r + 2), row(r + 3));
+            let b = v128_load(biases.add(r).cast::<v128>());
+            v128_store(output.add(r).cast::<v128>(), i32x4_add(sums, b));
+            r += 4;
+        }
+        while r < out {
+            *output.add(r) = (*biases.add(r)).wrapping_add(hsum(row(r)));
             r += 1;
         }
     }
@@ -138,8 +117,14 @@ pub unsafe fn affine_u7(
 ) {
     // SAFETY: the caller upholds this function's `# Safety` contract.
     unsafe {
-        if in_dims <= EXT_MAX_IN {
-            return affine_u7_ext(output, biases, weights, input, out, in_dims, padded_in);
+        // Short rows use the unscaled kernel, monomorphised so its input stays in registers.
+        match in_dims / 16 {
+            0 => return affine_u7_ext::<0>(output, biases, weights, input, out, padded_in),
+            1 => return affine_u7_ext::<1>(output, biases, weights, input, out, padded_in),
+            2 => return affine_u7_ext::<2>(output, biases, weights, input, out, padded_in),
+            3 => return affine_u7_ext::<3>(output, biases, weights, input, out, padded_in),
+            4 => return affine_u7_ext::<4>(output, biases, weights, input, out, padded_in),
+            _ => {}
         }
         let zero = i32x4_splat(0);
         let even_mask = i16x8_splat(0x00ff);
@@ -197,9 +182,7 @@ pub unsafe fn affine_u7(
                     a = mac(a, w, xe, xo, odd_mask);
                     c += 1;
                 }
-                let s2 = i32x4_add(a, i32x4_shuffle::<2, 3, 0, 1>(a, a));
-                let s1 = i32x4_add(s2, i32x4_shuffle::<1, 0, 3, 2>(s2, s2));
-                sum = sum.wrapping_add(i32x4_extract_lane::<0>(s1) >> 8);
+                sum = sum.wrapping_add(hsum(a) >> 8);
             }
             *output.add(r) = (*biases.add(r)).wrapping_add(sum);
             r += 1;

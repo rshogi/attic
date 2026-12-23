@@ -8,51 +8,17 @@
 //! `kpp_hand_index` order, every piece's Black term before its White term.
 
 use attic_state::board::pat;
-use attic_state::{Bitboard, Color, Hand, Piece, PieceKind, Position, Square};
+use attic_state::{Bitboard, Color, Hand, Position};
 
 use super::eval::{BOARD_INDEX, HAND_INDEX, inv};
 use super::model::{Model, PIECE_DIMS, SQ_NB};
 
-/// Bytes of [`Snapshot::codes`]: the 81 squares, padded to whole `u64` words.
 const CODES: usize = 88;
 
-/// YaneuraOu's piece code (`B_PAWN = 1 .. B_DRAGON = 14`, `+16` for White) by
-/// [`Piece::code`]: the table form of [`super::eval::piece_code`].
-static YO_CODE: [u8; Piece::CODES] = {
-    let mut table = [0u8; Piece::CODES];
-    let mut code = 0;
-    while code < Piece::CODES {
-        let piece = Piece::from_code(code);
-        let base = match piece.kind {
-            PieceKind::Pawn => 1,
-            PieceKind::Lance => 2,
-            PieceKind::Knight => 3,
-            PieceKind::Silver => 4,
-            PieceKind::Bishop => 5,
-            PieceKind::Rook => 6,
-            PieceKind::Gold => 7,
-            PieceKind::King => 8,
-        };
-        let promoted = if piece.promoted && piece.kind.can_promote() {
-            8
-        } else {
-            0
-        };
-        let white = if matches!(piece.color, Color::White) {
-            16
-        } else {
-            0
-        };
-        table[code] = base + promoted + white;
-        code += 1;
-    }
-    table
-};
-
-/// The square of a board index below 81.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
 #[inline]
-pub(super) fn square(index: usize) -> Square {
-    Square::from_index(index as u8).expect("a board index")
+pub(super) fn square(index: usize) -> attic_state::Square {
+    attic_state::Square::from_index(index as u8).expect("a board index")
 }
 
 /// Whether a piece code names a piece the features count (not empty, not a king).
@@ -121,34 +87,41 @@ impl Snapshot {
         let occupied = board.occupied();
         let kings = board.pieces_pattern(Color::Black, pat::KING)
             | board.pieces_pattern(Color::White, pat::KING);
-        self.codes = [0; CODES];
-        for sq in occupied.squares() {
-            let piece = board.get(sq).expect("occupied square");
-            self.codes[usize::from(sq.index())] = YO_CODE[piece.code()];
-        }
+        self.codes = *board.threat_codes();
         self.occupied = occupied;
         self.non_king = occupied.and_not(kings);
         self.hands = [*pos.hand(Color::Black), *pos.hand(Color::White)];
-        let held: usize = self
-            .hands
-            .iter()
-            .flat_map(|h| {
-                HAND_INDEX
-                    .iter()
-                    .map(|&(kind, _, _)| usize::from(h.count(kind)))
-            })
-            .sum();
+        let held = self.hands[0].total() + self.hands[1].total();
         self.non_king.popcount() as usize + held
+    }
+
+    #[inline]
+    pub(super) fn changed(&self, other: &Snapshot) -> Bitboard {
+        self.changed_codes(&other.codes)
     }
 
     /// The squares whose piece differs between `self` and `other`, empty included.
     #[inline]
-    pub(super) fn changed(&self, other: &Snapshot) -> Bitboard {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    pub(super) fn changed_codes(&self, other: &[u8; CODES]) -> Bitboard {
+        use std::arch::x86_64::*;
+        // 末尾は56〜87。重なる8升はORで統合し、盤外は常に一致する。
+        let diff = |i: usize| unsafe {
+            // 各配列は88バイトあり、3回の読み出しはすべてその範囲内。
+            let a = _mm256_loadu_si256(self.codes.as_ptr().add(i).cast());
+            let b = _mm256_loadu_si256(other.as_ptr().add(i).cast());
+            !_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32 as u128
+        };
+        Bitboard::from_raw(diff(0) | diff(32) << 32 | diff(56) << 56)
+    }
+
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    pub(super) fn changed_codes(&self, other: &[u8; CODES]) -> Bitboard {
         const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
         const HIGH: u64 = 0x8080_8080_8080_8080;
         let mut changed = Bitboard::EMPTY;
         let words = self.codes.as_chunks::<8>().0.iter();
-        for (w, (a, b)) in words.zip(other.codes.as_chunks::<8>().0).enumerate() {
+        for (w, (a, b)) in words.zip(other.as_chunks::<8>().0).enumerate() {
             let x = u64::from_le_bytes(*a) ^ u64::from_le_bytes(*b);
             if x == 0 {
                 continue;
@@ -162,6 +135,50 @@ impl Snapshot {
             }
         }
         changed
+    }
+
+    // 玉が同じときは、前後で変化した駒と持駒に限って加減算する。
+    // old がない場合は空盤との差を取る。両視点とも反転前の升を使う。
+    pub(super) fn units(&self, model: &Model, kings: [usize; 2], old: Option<(&Self, i32)>) -> i32 {
+        let (a, mut sum) = old.unwrap_or((&Self::EMPTY, 0));
+        let changed = if old.is_some() {
+            self.changed(a)
+        } else {
+            self.non_king
+        };
+        let black = &model.units[kings[0] * PIECE_DIMS..][..PIECE_DIMS];
+        let white = &model.units[inv(kings[1]) * PIECE_DIMS..][..PIECE_DIMS];
+        let add = |code, sq| {
+            let (fb, fw) = BOARD_INDEX[code as usize];
+            black[fb as usize + sq] + white[fw as usize + inv(sq)]
+        };
+        for sq in changed.squares() {
+            let i = sq.index() as usize;
+            if counted(a.codes[i]) {
+                sum -= add(a.codes[i], i);
+            }
+            if counted(self.codes[i]) {
+                sum += add(self.codes[i], i);
+            }
+        }
+        for c in 0..2 {
+            if self.hands[c] == a.hands[c] {
+                continue;
+            }
+            for &(kind, f, e) in &HAND_INDEX {
+                let (fb, fw) = if c == 0 { (f, e) } else { (e, f) };
+                let term =
+                    |i: u8| black[(fb + i as u16) as usize] + white[(fw + i as u16) as usize];
+                let (was, is) = (a.hands[c].count(kind), self.hands[c].count(kind));
+                for i in is..was {
+                    sum -= term(i);
+                }
+                for i in was..is {
+                    sum += term(i);
+                }
+            }
+        }
+        sum
     }
 
     /// The reference's progress sum for this position with the kings on `kings`.

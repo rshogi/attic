@@ -23,6 +23,11 @@
 use attic_state::board::{PATTERN_COUNT, pat};
 use attic_state::{Bitboard, Color, Move, Piece, PieceKind, Position, Square};
 
+mod rows;
+
+use rows::{add_rows_i16, add_rows_i16_out};
+pub(super) use rows::{add_threat_row, rows_into};
+
 use super::P2Network;
 use super::features::{
     HAND_KINDS, PIECE_INPUTS, board_packed, for_each_packed, hand_bona, king, king_frame,
@@ -202,175 +207,6 @@ pub(super) fn packed(item: Item, persp: Color, mirror: bool) -> usize {
     match item {
         Item::Board(p, sq) => board_packed(p, sq.index() as usize, persp, mirror),
         Item::Hand(kind, owner, k) => hand_bona(kind, owner, k, persp) as usize,
-    }
-}
-
-#[inline(always)]
-fn add_rows_i16(acc: &mut [i16], add: &[&[i16]], sub: &[&[i16]]) {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: x86_64 + AVX2 is enabled at compile time; `avx2_rows` asserts `n` and row lengths.
-    unsafe {
-        let p = acc.as_mut_ptr();
-        avx2_rows(p, p, acc.len(), add, sub);
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    for k in (0..acc.len()).step_by(ROW_BLOCK) {
-        let mut v = [0i16; ROW_BLOCK];
-        v.copy_from_slice(&acc[k..k + ROW_BLOCK]);
-        rows_block(&mut v, k, add, sub);
-        acc[k..k + ROW_BLOCK].copy_from_slice(&v);
-    }
-}
-
-/// `acc += Σ add - Σ sub`, the result also stored to `out`, in one pass.
-#[inline(always)]
-fn add_rows_i16_out(acc: &mut [i16], out: &mut [i16], add: &[&[i16]], sub: &[&[i16]]) {
-    assert_eq!(acc.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: x86_64 + AVX2 is enabled at compile time; `avx2_rows2` asserts `n` and
-    // row lengths, and `out` is as long as `acc`.
-    unsafe {
-        let p = acc.as_mut_ptr();
-        avx2_rows2::<true>(p, p, out.as_mut_ptr(), acc.len(), add, sub);
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    for k in (0..acc.len()).step_by(ROW_BLOCK) {
-        let mut v = [0i16; ROW_BLOCK];
-        v.copy_from_slice(&acc[k..k + ROW_BLOCK]);
-        rows_block(&mut v, k, add, sub);
-        acc[k..k + ROW_BLOCK].copy_from_slice(&v);
-        out[k..k + ROW_BLOCK].copy_from_slice(&v);
-    }
-}
-
-/// Columns the portable kernels keep in registers at a time.
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-const ROW_BLOCK: usize = 64;
-
-/// `v += Σ add[k..] - Σ sub[k..]` over one block of columns, which the compiler
-/// keeps in vector registers across the rows.
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-#[inline(always)]
-fn rows_block(v: &mut [i16; ROW_BLOCK], k: usize, add: &[&[i16]], sub: &[&[i16]]) {
-    for r in sub {
-        let r: &[i16; ROW_BLOCK] = r[k..k + ROW_BLOCK].try_into().expect("a whole block");
-        for (a, &w) in v.iter_mut().zip(r) {
-            *a = a.wrapping_sub(w);
-        }
-    }
-    for r in add {
-        let r: &[i16; ROW_BLOCK] = r[k..k + ROW_BLOCK].try_into().expect("a whole block");
-        for (a, &w) in v.iter_mut().zip(r) {
-            *a = a.wrapping_add(w);
-        }
-    }
-}
-
-/// `dst = src + Σ add - Σ sub`, in one pass.
-#[inline(always)]
-pub(super) fn rows_into(dst: &mut [i16], src: &[i16], add: &[&[i16]], sub: &[&[i16]]) {
-    assert_eq!(dst.len(), src.len());
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: x86_64 + AVX2 is enabled at compile time; `avx2_rows` asserts `n` and row lengths.
-    unsafe {
-        avx2_rows(src.as_ptr(), dst.as_mut_ptr(), dst.len(), add, sub);
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    for k in (0..dst.len()).step_by(ROW_BLOCK) {
-        let mut v = [0i16; ROW_BLOCK];
-        v.copy_from_slice(&src[k..k + ROW_BLOCK]);
-        rows_block(&mut v, k, add, sub);
-        dst[k..k + ROW_BLOCK].copy_from_slice(&v);
-    }
-}
-
-/// `dst = src + Σ add - Σ sub`, 64 columns at a time with the column block in
-/// registers. `src` and `dst` may be the same buffer.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-#[target_feature(enable = "avx2")]
-unsafe fn avx2_rows(sp: *const i16, ap: *mut i16, n: usize, add: &[&[i16]], sub: &[&[i16]]) {
-    // SAFETY: as the caller promises.
-    unsafe { avx2_rows2::<false>(sp, ap, ap, n, add, sub) }
-}
-
-/// [`avx2_rows`], storing the result to `bp` as well when `TWO`.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-#[target_feature(enable = "avx2")]
-unsafe fn avx2_rows2<const TWO: bool>(
-    sp: *const i16,
-    ap: *mut i16,
-    bp: *mut i16,
-    n: usize,
-    add: &[&[i16]],
-    sub: &[&[i16]],
-) {
-    use std::arch::x86_64::*;
-    assert!(n.is_multiple_of(64));
-    assert!(sub.iter().all(|r| r.len() >= n) && add.iter().all(|r| r.len() >= n));
-    let mut k = 0;
-    while k < n {
-        // SAFETY: `k + 64 <= n`, and `sp`, `ap` and every row have at least `n` elements.
-        unsafe {
-            let mut v0 = _mm256_loadu_si256(sp.add(k) as *const __m256i);
-            let mut v1 = _mm256_loadu_si256(sp.add(k + 16) as *const __m256i);
-            let mut v2 = _mm256_loadu_si256(sp.add(k + 32) as *const __m256i);
-            let mut v3 = _mm256_loadu_si256(sp.add(k + 48) as *const __m256i);
-            for r in sub {
-                let p = r.as_ptr().add(k);
-                v0 = _mm256_sub_epi16(v0, _mm256_loadu_si256(p as *const __m256i));
-                v1 = _mm256_sub_epi16(v1, _mm256_loadu_si256(p.add(16) as *const __m256i));
-                v2 = _mm256_sub_epi16(v2, _mm256_loadu_si256(p.add(32) as *const __m256i));
-                v3 = _mm256_sub_epi16(v3, _mm256_loadu_si256(p.add(48) as *const __m256i));
-            }
-            for r in add {
-                let p = r.as_ptr().add(k);
-                v0 = _mm256_add_epi16(v0, _mm256_loadu_si256(p as *const __m256i));
-                v1 = _mm256_add_epi16(v1, _mm256_loadu_si256(p.add(16) as *const __m256i));
-                v2 = _mm256_add_epi16(v2, _mm256_loadu_si256(p.add(32) as *const __m256i));
-                v3 = _mm256_add_epi16(v3, _mm256_loadu_si256(p.add(48) as *const __m256i));
-            }
-            _mm256_storeu_si256(ap.add(k) as *mut __m256i, v0);
-            _mm256_storeu_si256(ap.add(k + 16) as *mut __m256i, v1);
-            _mm256_storeu_si256(ap.add(k + 32) as *mut __m256i, v2);
-            _mm256_storeu_si256(ap.add(k + 48) as *mut __m256i, v3);
-            if TWO {
-                _mm256_storeu_si256(bp.add(k) as *mut __m256i, v0);
-                _mm256_storeu_si256(bp.add(k + 16) as *mut __m256i, v1);
-                _mm256_storeu_si256(bp.add(k + 32) as *mut __m256i, v2);
-                _mm256_storeu_si256(bp.add(k + 48) as *mut __m256i, v3);
-            }
-        }
-        k += 64;
-    }
-}
-
-#[inline(always)]
-pub(super) fn add_threat_row(acc: &mut [i16; THREAT_OUT], w: &[i8], sign: i16) {
-    assert!(w.len() >= THREAT_OUT);
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    // SAFETY: x86_64 + AVX2 is enabled at compile time; `w` has at least `THREAT_OUT` (64) elements.
-    unsafe {
-        use std::arch::x86_64::*;
-        let ap = acc.as_mut_ptr();
-        let wp = w.as_ptr();
-        for h in 0..2 {
-            let w8 = _mm256_loadu_si256(wp.add(h * 32) as *const __m256i);
-            let lo = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(w8));
-            let hi = _mm256_cvtepi8_epi16(_mm256_extracti128_si256::<1>(w8));
-            let a0 = _mm256_loadu_si256(ap.add(h * 32) as *const __m256i);
-            let a1 = _mm256_loadu_si256(ap.add(h * 32 + 16) as *const __m256i);
-            let (r0, r1) = if sign > 0 {
-                (_mm256_add_epi16(a0, lo), _mm256_add_epi16(a1, hi))
-            } else {
-                (_mm256_sub_epi16(a0, lo), _mm256_sub_epi16(a1, hi))
-            };
-            _mm256_storeu_si256(ap.add(h * 32) as *mut __m256i, r0);
-            _mm256_storeu_si256(ap.add(h * 32 + 16) as *mut __m256i, r1);
-        }
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    for (a, &x) in acc.iter_mut().zip(w.iter()) {
-        *a = a.wrapping_add(i16::from(x) * sign);
     }
 }
 

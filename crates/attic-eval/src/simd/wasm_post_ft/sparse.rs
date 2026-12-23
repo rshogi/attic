@@ -46,32 +46,42 @@ static NNZ_TABLE: [[u16; 8]; 256] = {
     t
 };
 
-/// Branch-free compaction of the non-zero 4-byte chunk indices of `input`.
+/// Branch-free compaction of the indices, from `base`, of the non-zero 4-byte chunks of
+/// `[v0 | v1]` to the front of `out`. Returns how many there are.
+///
+/// # Safety
+/// `out` must be writable for eight `u16`s, whatever the count.
+#[inline(always)]
+pub(super) unsafe fn emit_nnz(v0: v128, v1: v128, base: u16, out: *mut u16) -> usize {
+    let zero = i32x4_splat(0);
+    let ne = i16x8_narrow_i32x4(i32x4_ne(v0, zero), i32x4_ne(v1, zero));
+    let mask = i16x8_bitmask(ne) as usize;
+    // SAFETY: `mask < 256`; the store is the caller's contract.
+    unsafe {
+        let lanes = v128_load(NNZ_TABLE.as_ptr().add(mask).cast::<v128>());
+        v128_store(out.cast::<v128>(), i16x8_add(lanes, u16x8_splat(base)));
+    }
+    mask.count_ones() as usize
+}
+
+/// The indices of the non-zero 4-byte chunks of `input`, as the initialised front of `nnz`.
 ///
 /// # Safety
 /// `input.len()` must be a multiple of 32 and at most 4096.
 #[inline(always)]
-pub(super) unsafe fn collect_nnz(input: &[u8], nnz: &mut [MaybeUninit<u16>; 1024]) -> usize {
-    // SAFETY: the caller upholds this function's `# Safety` contract.
+unsafe fn collect_nnz<'a>(input: &[u8], nnz: &'a mut [MaybeUninit<u16>; 1024]) -> &'a [u16] {
+    // SAFETY: the caller upholds this function's `# Safety` contract. At most `g * 8` entries
+    // are live before group `g`, so each 8-lane store ends at or before 1024.
     unsafe {
-        let zero = i32x4_splat(0);
         let in_ptr = input.as_ptr();
         let out = nnz.as_mut_ptr().cast::<u16>();
         let mut count = 0usize;
         for g in 0..input.len() / 32 {
             let v0 = v128_load(in_ptr.add(g * 32).cast::<v128>());
             let v1 = v128_load(in_ptr.add(g * 32 + 16).cast::<v128>());
-            let ne = i16x8_narrow_i32x4(i32x4_ne(v0, zero), i32x4_ne(v1, zero));
-            let mask = i16x8_bitmask(ne) as usize;
-            let idx = i16x8_add(
-                v128_load(NNZ_TABLE.as_ptr().add(mask).cast::<v128>()),
-                i16x8_splat((g * 8) as i16),
-            );
-            // At most `g * 8` entries are live, so the 8-lane store ends at `<= 1024`.
-            v128_store(out.add(count).cast::<v128>(), idx);
-            count += mask.count_ones() as usize;
+            count += emit_nnz(v0, v1, (g * 8) as u16, out.add(count));
         }
-        count
+        core::slice::from_raw_parts(out, count)
     }
 }
 
@@ -136,32 +146,55 @@ unsafe fn pass<const N: usize>(
     }
 }
 
-/// See [`super::affine_u7_sparse`].
+/// Sparse-input `fc_0` kernel over column-major `weights_col` (`[in/4][out][4]`),
+/// matching [`scalar_post_ft::affine`](crate::simd::scalar_post_ft::affine) bit for bit for
+/// 7-bit inputs (`0..=127`).
+///
+/// `input.len()` must be a multiple of 32 (`<= 4096`), `output.len()` a
+/// multiple of 8 (`<= 64`), and `weights_col.len() == input.len() * output.len()`.
 #[inline]
 pub fn affine_u7_sparse(output: &mut [i32], biases: &[i32], weights_col: &[i8], input: &[u8]) {
-    let in_dims = input.len();
+    assert_eq!(input.len() % 32, 0);
+    assert!(input.len() / 4 <= 1024);
+    let mut nnz = [MaybeUninit::<u16>::uninit(); 1024];
+    // SAFETY: the input length was just checked, and every index `collect_nnz` returns is
+    // `< input.len() / 4`.
+    unsafe {
+        let nnz = collect_nnz(input, &mut nnz);
+        affine_u7_sparse_with_nnz(output, biases, weights_col, input, nnz);
+    }
+}
+
+/// [`affine_u7_sparse`] over the non-zero 4-byte chunks already listed in `nnz`.
+///
+/// # Safety
+/// Every index in `nnz` must be `< input.len() / 4`.
+#[inline]
+pub unsafe fn affine_u7_sparse_with_nnz(
+    output: &mut [i32],
+    biases: &[i32],
+    weights_col: &[i8],
+    input: &[u8],
+    nnz: &[u16],
+) {
     let out_dims = output.len();
     assert_eq!(biases.len(), out_dims);
-    assert_eq!(in_dims % 32, 0);
-    assert!(in_dims / 4 <= 1024);
     assert_eq!(out_dims % 8, 0);
-    assert!(out_dims <= 64);
-    assert_eq!(weights_col.len(), in_dims * out_dims);
+    assert_eq!(weights_col.len(), input.len() * out_dims);
     debug_assert!(input.iter().all(|&x| x <= 127));
-    if in_dims == 0 {
-        // No chunks: the result is the biases, and no column pointer is formed.
+    debug_assert!(nnz.iter().all(|&i| (i as usize) < input.len() / 4));
+    if nnz.is_empty() {
+        // The result is the biases, and no column pointer is formed.
         output.copy_from_slice(biases);
         return;
     }
 
-    let mut nnz = [MaybeUninit::<u16>::uninit(); 1024];
-    // SAFETY: `in_dims` is a multiple of 32 and at most 4096; every index written
-    // by `collect_nnz` is `< in_dims / 4`, so each column read stays inside
-    // `weights_col` (`in_dims * out_dims` bytes, column stride `out_dims * 4`), and
+    // SAFETY: every index is `< input.len() / 4`, so each column read stays inside
+    // `weights_col` (`input.len() * out_dims` bytes, column stride `out_dims * 4`), and
     // `biases`/`output` have `out_dims` (a multiple of 8) elements.
     unsafe {
-        let count = collect_nnz(input, &mut nnz);
-        let nnz = nnz.as_ptr().cast::<u16>();
+        let count = nnz.len();
+        let nnz = nnz.as_ptr();
         let (inp, w) = (input.as_ptr(), weights_col.as_ptr());
         let (b, o) = (biases.as_ptr(), output.as_mut_ptr());
         let stride = out_dims * 4;

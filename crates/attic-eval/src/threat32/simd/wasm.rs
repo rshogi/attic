@@ -5,11 +5,49 @@
 use std::arch::wasm32::*;
 
 use super::super::model::WIDTH;
-use super::{Delta, scalar};
+use super::Delta;
 
-/// `i16` columns an update keeps in registers at once.
-const CHUNK: usize = 128;
+/// `i16` columns an update keeps in registers at once (8 live `v128`s avoids XMM
+/// register spilling on V8/TurboFan x86_64).
+const CHUNK: usize = 64;
 const REGS: usize = CHUNK / 8;
+
+/// Precomputed 4-bit NNZ LUT: `NNZ_LUT[mask]` holds the packed `u16` lane indices
+/// (0..4) for each set bit in `mask` (0..16), padded with zeros.
+const NNZ_LUT: [[u16; 4]; 16] = {
+    let mut table = [[0u16; 4]; 16];
+    let mut m = 0usize;
+    while m < 16 {
+        let mut idx = 0usize;
+        let mut b = 0u16;
+        while b < 4 {
+            if (m & (1 << b)) != 0 {
+                table[m][idx] = b;
+                idx += 1;
+            }
+            b += 1;
+        }
+        m += 1;
+    }
+    table
+};
+
+/// Branchlessly emit the set-bit indices of a 4-bit `mask` shifted by `base` into
+/// `nnz` at `len`, returning the updated `len`.
+///
+/// # Safety
+/// `len + 4 <= nnz.len()` must hold so the 8-byte unaligned store is in bounds.
+#[inline(always)]
+unsafe fn emit_nnz_4(nnz: &mut [u16], len: usize, mask: usize, base: u16) -> usize {
+    debug_assert!(mask < 16);
+    debug_assert!(len + 4 <= nnz.len());
+    let lut = unsafe { NNZ_LUT.get_unchecked(mask) };
+    let v = [base + lut[0], base + lut[1], base + lut[2], base + lut[3]];
+    unsafe {
+        std::ptr::copy_nonoverlapping(v.as_ptr(), nnz.as_mut_ptr().add(len), 4);
+    }
+    len + mask.count_ones() as usize
+}
 
 /// `dst = src + Σ added rows - Σ subtracted rows`, chunk by chunk.
 ///
@@ -87,21 +125,24 @@ pub(super) unsafe fn transform(
     let a = acc.as_ptr();
     for i in (0..WIDTH / 2).step_by(32) {
         // SAFETY: `i + 32 <= WIDTH / 2`, so the loads stay inside `acc` and the stores
-        // inside `out`.
-        let (v0, v1) = unsafe {
+        // inside `out`. `len + 8 <= nnz.len()` because at most 8 indices are written per
+        // step and there are `128 / 8 = 16` steps.
+        unsafe {
             let load = |at: usize| i16x8_max(i16x8_min(v128_load(a.add(at).cast()), top), zero);
             let products = |at: usize| {
                 let p0 = u16x8_shr(i16x8_mul(load(at), load(at + WIDTH / 2)), 7);
                 let p1 = u16x8_shr(i16x8_mul(load(at + 8), load(at + 8 + WIDTH / 2)), 7);
                 u8x16_narrow_i16x8(p0, p1)
             };
-            let v = (products(i), products(i + 16));
-            v128_store(out.as_mut_ptr().add(i).cast(), v.0);
-            v128_store(out.as_mut_ptr().add(i + 16).cast(), v.1);
-            v
-        };
-        let mask = i32x4_bitmask(i32x4_ne(v0, zero)) | i32x4_bitmask(i32x4_ne(v1, zero)) << 4;
-        len = scalar::push_mask(nnz, len, usize::from(mask), base);
+            let v0 = products(i);
+            let v1 = products(i + 16);
+            v128_store(out.as_mut_ptr().add(i).cast(), v0);
+            v128_store(out.as_mut_ptr().add(i + 16).cast(), v1);
+            let m0 = i32x4_bitmask(i32x4_ne(v0, zero)) as usize;
+            let m1 = i32x4_bitmask(i32x4_ne(v1, zero)) as usize;
+            len = emit_nnz_4(nnz, len, m0, base);
+            len = emit_nnz_4(nnz, len, m1, base + 4);
+        }
         base += 8;
     }
     len
@@ -111,6 +152,9 @@ pub(super) unsafe fn transform(
 /// holds four outputs' four weights; widened to two `i16x8`s and multiplied against the
 /// group's bytes repeated twice, `dot_i16x8_s` leaves two partial sums per output,
 /// which are added at the end.
+///
+/// Split into two 16-output passes (8 live `v128` accumulators per pass) to avoid XMM
+/// register spilling on V8/TurboFan x86_64.
 ///
 /// # Safety
 /// The module must be built with SIMD128; every group must be below
@@ -123,37 +167,34 @@ pub(super) unsafe fn dense(
     weights: &[i8],
 ) -> [i32; 32] {
     let (x, w) = (input.as_ptr(), weights.as_ptr());
-    let mut lo = [i32x4_splat(0); 8];
-    let mut hi = [i32x4_splat(0); 8];
+    let mut out = [0i32; 32];
     // SAFETY: each group's four input bytes and 128 weights are inside `input` and
-    // `weights` by the caller's bounds.
+    // `weights` by the caller's bounds; `biases` and `out` have 32 `i32`s (8 `v128`s).
     unsafe {
-        for &g in groups {
-            let g = usize::from(g);
-            let word = x.add(4 * g).cast::<u32>().read_unaligned();
-            let xs = u16x8_extend_low_u8x16(u32x4_splat(word));
-            let block = w.add(128 * g);
-            for k in 0..8 {
-                let ws = v128_load(block.add(16 * k).cast());
-                lo[k] = i32x4_add(lo[k], i32x4_dot_i16x8(i16x8_extend_low_i8x16(ws), xs));
-                hi[k] = i32x4_add(hi[k], i32x4_dot_i16x8(i16x8_extend_high_i8x16(ws), xs));
+        for half in 0..2 {
+            let k_base = half * 4;
+            let w_off = k_base * 16;
+            let mut lo = [i32x4_splat(0); 4];
+            let mut hi = [i32x4_splat(0); 4];
+            for &g in groups {
+                let g = usize::from(g);
+                let xs = u16x8_extend_low_u8x16(v128_load32_splat(x.add(4 * g).cast()));
+                let block = w.add(128 * g + w_off);
+                for k in 0..4 {
+                    let ws = v128_load(block.add(16 * k).cast());
+                    lo[k] = i32x4_add(lo[k], i32x4_dot_i16x8(i16x8_extend_low_i8x16(ws), xs));
+                    hi[k] = i32x4_add(hi[k], i32x4_dot_i16x8(i16x8_extend_high_i8x16(ws), xs));
+                }
             }
-        }
-    }
-    let mut out = *biases;
-    for k in 0..8 {
-        let sums = i32x4_add(
-            i32x4_shuffle::<0, 2, 4, 6>(lo[k], hi[k]),
-            i32x4_shuffle::<1, 3, 5, 7>(lo[k], hi[k]),
-        );
-        for (j, o) in out[4 * k..4 * k + 4].iter_mut().enumerate() {
-            let lane = match j {
-                0 => i32x4_extract_lane::<0>(sums),
-                1 => i32x4_extract_lane::<1>(sums),
-                2 => i32x4_extract_lane::<2>(sums),
-                _ => i32x4_extract_lane::<3>(sums),
-            };
-            *o = o.wrapping_add(lane);
+            for k in 0..4 {
+                let sums = i32x4_add(
+                    i32x4_shuffle::<0, 2, 4, 6>(lo[k], hi[k]),
+                    i32x4_shuffle::<1, 3, 5, 7>(lo[k], hi[k]),
+                );
+                let idx = 4 * (k_base + k);
+                let b = v128_load(biases.as_ptr().add(idx).cast());
+                v128_store(out.as_mut_ptr().add(idx).cast(), i32x4_add(b, sums));
+            }
         }
     }
     out
@@ -198,7 +239,8 @@ pub(super) unsafe fn activate(input: &[i32; 32], out: &mut [u8; 64]) {
 /// The module must be built with SIMD128.
 #[target_feature(enable = "simd128")]
 pub(super) unsafe fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
-    let mut sum = i32x4_splat(0);
+    let mut sum0 = i32x4_splat(0);
+    let mut sum1 = i32x4_splat(0);
     for k in 0..8 {
         // SAFETY: `16 * k + 16 <= 128`.
         let (xs, ws) = unsafe {
@@ -207,15 +249,16 @@ pub(super) unsafe fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
                 v128_load(w.as_ptr().add(16 * k).cast()),
             )
         };
-        sum = i32x4_add(
-            sum,
+        sum0 = i32x4_add(
+            sum0,
             i32x4_dot_i16x8(u16x8_extend_low_u8x16(xs), i16x8_extend_low_i8x16(ws)),
         );
-        sum = i32x4_add(
-            sum,
+        sum1 = i32x4_add(
+            sum1,
             i32x4_dot_i16x8(u16x8_extend_high_u8x16(xs), i16x8_extend_high_i8x16(ws)),
         );
     }
+    let sum = i32x4_add(sum0, sum1);
     i32x4_extract_lane::<0>(sum)
         .wrapping_add(i32x4_extract_lane::<1>(sum))
         .wrapping_add(i32x4_extract_lane::<2>(sum))

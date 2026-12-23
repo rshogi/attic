@@ -1,121 +1,153 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1030" height="1333" viewBox="0 0 1030 1333" role="img" aria-labelledby="title">
-<title id="title">Engine-reported NPS · Attic 9.96.1</title>
-<rect width="1030" height="1333" rx="12" fill="#f8fafc"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="1969" viewBox="0 0 1060 1969" role="img" aria-labelledby="title">
+<title id="title">Attic 10.0.1 · Engine-reported NPS across 19 network configurations</title>
+<rect width="1060" height="1969" rx="12" fill="#f8fafc"/>
 <g font-family="system-ui,sans-serif" fill="#163047">
-<text x="22" y="33" font-size="20" font-weight="600">Engine-reported NPS · Attic 9.96.1</text>
+<text x="22" y="33" font-size="20" font-weight="600">Attic 10.0.1 · Engine-reported NPS (Intel Core Ultra 7 265KF, CPU 7, 1 thread)</text>
 <rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>
-<text x="45" y="63" font-size="14">YaneuraOu AVX2</text>
-<rect x="210" y="51" width="13" height="13" rx="2" fill="#087b70"/>
-<text x="231" y="63" font-size="14">Attic 9.96.1 AVX2 (LLVM PGO)</text>
-<rect x="465" y="51" width="13" height="13" rx="2" fill="#87a5bf"/>
-<text x="486" y="63" font-size="14">YaneuraOu WASM</text>
-<rect x="655" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>
-<text x="676" y="63" font-size="14">Attic 9.96.1 WASM</text>
-<rect x="13" y="82" width="1004" height="111" rx="5" fill="#edf3f8"/>
-<text x="24" y="106" font-family="monospace" font-size="15">nnue_kp_256x2_32_32</text>
-<rect x="397" y="94" width="386.14" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="793.14" y="107" font-size="14">1,944,389</text>
-<rect x="397" y="117" width="479.04" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="886.04" y="130" font-size="14">2,412,220</text>
-<rect x="397" y="140" width="265.83" height="16" rx="3" fill="#87a5bf"/>
-<text class="value" x="672.83" y="153" font-size="14">1,338,606</text>
-<rect x="397" y="163" width="208.56" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="615.56" y="176" font-size="14">1,050,223</text>
-<rect x="13" y="199" width="1004" height="111" rx="5" fill="#f8fafc"/>
-<text x="24" y="223" font-family="monospace" font-size="15">nnue_halfkp_128x2_32_32</text>
-<rect x="397" y="211" width="436.26" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="843.26" y="224" font-size="14">2,196,773</text>
-<rect x="397" y="234" width="485.00" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="892.00" y="247" font-size="14">2,442,208</text>
-<rect x="397" y="257" width="251.27" height="16" rx="3" fill="#87a5bf"/>
-<text class="value" x="658.27" y="270" font-size="14">1,265,268</text>
-<rect x="397" y="280" width="236.14" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="643.14" y="293" font-size="14">1,189,098</text>
-<rect x="13" y="316" width="1004" height="111" rx="5" fill="#edf3f8"/>
-<text x="24" y="340" font-family="monospace" font-size="15">nnue_halfkp_256x2_32_32</text>
-<rect x="397" y="328" width="375.56" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="782.56" y="341" font-size="14">1,891,111</text>
-<rect x="397" y="351" width="432.61" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="839.61" y="364" font-size="14">2,178,385</text>
-<rect x="397" y="374" width="199.49" height="16" rx="3" fill="#87a5bf"/>
-<text class="value" x="606.49" y="387" font-size="14">1,004,538</text>
-<rect x="397" y="397" width="201.41" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="608.41" y="410" font-size="14">1,014,178</text>
-<rect x="13" y="433" width="1004" height="111" rx="5" fill="#f8fafc"/>
-<text x="24" y="457" font-family="monospace" font-size="15">nnue_halfkp_768x2_16_64</text>
-<rect x="397" y="445" width="257.17" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="664.17" y="458" font-size="14">1,294,996</text>
-<rect x="397" y="468" width="361.84" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="768.84" y="481" font-size="14">1,822,055</text>
-<rect x="397" y="491" width="147.24" height="16" rx="3" fill="#87a5bf"/>
-<text class="value" x="554.24" y="504" font-size="14">741,442</text>
-<rect x="397" y="514" width="150.34" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="557.34" y="527" font-size="14">757,056</text>
-<rect x="13" y="550" width="1004" height="111" rx="5" fill="#edf3f8"/>
-<text x="24" y="574" font-family="monospace" font-size="15">sfnn_halfkahm2_1024_15_64_progress8kpabs</text>
-<rect x="397" y="562" width="295.19" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="702.19" y="575" font-size="14">1,486,422</text>
-<rect x="397" y="585" width="303.41" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="710.41" y="598" font-size="14">1,527,795</text>
-<rect x="397" y="608" width="147.32" height="16" rx="3" fill="#87a5bf"/>
-<text class="value" x="554.32" y="621" font-size="14">741,826</text>
-<rect x="397" y="631" width="141.27" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="548.27" y="644" font-size="14">711,374</text>
-<rect x="13" y="667" width="1004" height="111" rx="5" fill="#f8fafc"/>
-<text x="24" y="691" font-family="monospace" font-size="15">sfnn_halfkahm2_2304_15_64_progress8ek</text>
-<rect x="397" y="679" width="210.15" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="617.15" y="692" font-size="14">1,058,185</text>
-<rect x="397" y="702" width="209.32" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="616.32" y="715" font-size="14">1,054,026</text>
-<rect x="397" y="725" width="104.47" height="16" rx="3" fill="#87a5bf"/>
-<text class="value" x="511.47" y="738" font-size="14">526,065</text>
-<rect x="397" y="748" width="91.52" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="498.52" y="761" font-size="14">460,834</text>
-<rect x="13" y="784" width="1004" height="111" rx="5" fill="#edf3f8"/>
-<text x="24" y="808" font-family="monospace" font-size="15">sfnn_ka2_2048_8_64_progress8x</text>
-<rect x="397" y="796" width="172.07" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="579.07" y="809" font-size="14">866,474</text>
-<rect x="397" y="819" width="272.20" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="679.20" y="832" font-size="14">1,370,678</text>
-<rect x="397" y="842" width="100.62" height="16" rx="3" fill="#87a5bf"/>
-<text class="value" x="507.62" y="855" font-size="14">506,670</text>
-<rect x="397" y="865" width="118.17" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="525.17" y="878" font-size="14">595,024</text>
-<rect x="13" y="901" width="1004" height="111" rx="5" fill="#f8fafc"/>
-<text x="24" y="925" font-family="monospace" font-size="15">sfnn_ka2_4096_8_64_progress8x</text>
-<rect x="397" y="913" width="102.05" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="509.05" y="926" font-size="14">513,872</text>
-<rect x="397" y="936" width="194.01" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="601.01" y="949" font-size="14">976,953</text>
-<rect x="397" y="959" width="56.99" height="16" rx="3" fill="#87a5bf"/>
-<text class="value" x="463.99" y="972" font-size="14">286,972</text>
-<rect x="397" y="982" width="73.09" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="480.09" y="995" font-size="14">368,062</text>
-<rect x="13" y="1018" width="1004" height="111" rx="5" fill="#edf3f8"/>
-<text x="24" y="1042" font-family="monospace" font-size="15">sfnn_halfkahm2_threat_1024_15_64_8gp</text>
-<rect x="397" y="1030" width="99.20" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="506.20" y="1043" font-size="14">499,537</text>
-<rect x="397" y="1053" width="158.53" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="565.53" y="1066" font-size="14">798,252</text>
-<rect x="397" y="1076" width="69.49" height="16" rx="3" fill="#87a5bf"/>
-<text class="value" x="476.49" y="1089" font-size="14">349,912</text>
-<rect x="397" y="1099" width="80.11" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="487.11" y="1112" font-size="14">403,390</text>
-<rect x="13" y="1135" width="1004" height="88" rx="5" fill="#f8fafc"/>
-<text x="24" y="1159" font-family="monospace" font-size="15">sfnn_halfkahm2txd_768_15_32_k3k3</text>
-<rect x="397" y="1147" width="287.80" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="694.80" y="1160" font-size="14">1,449,216</text>
-<rect x="397" y="1170" width="289.45" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="696.45" y="1183" font-size="14">1,457,541</text>
-<rect x="397" y="1193" width="141.42" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="548.42" y="1206" font-size="14">712,094</text>
-<rect x="13" y="1229" width="1004" height="88" rx="5" fill="#edf3f8"/>
-<text x="24" y="1253" font-family="monospace" font-size="15">p2nnue_halfkahm_1024_15_32_opn_kh</text>
-<rect x="397" y="1241" width="232.01" height="16" rx="3" fill="#40688d"/>
-<text class="value" x="639.01" y="1254" font-size="14">1,168,282</text>
-<rect x="397" y="1264" width="160.26" height="16" rx="3" fill="#087b70"/>
-<text class="value" x="567.26" y="1277" font-size="14">806,970</text>
-<rect x="397" y="1287" width="61.05" height="16" rx="3" fill="#4caf9d"/>
-<text class="value" x="468.05" y="1300" font-size="14">307,408</text>
+<text x="45" y="63" font-size="14">Reference C++ AVX2</text>
+<rect x="240" y="51" width="13" height="13" rx="2" fill="#087b70"/>
+<text x="261" y="63" font-size="14">Attic 10.0.1 AVX2</text>
+<rect x="450" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>
+<text x="471" y="63" font-size="14">Attic 10.0.1 WASM (SIMD128)</text>
+<rect x="13" y="82" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="106" font-family="monospace" font-size="14.5">nnue_kp_256x2_32_32</text>
+<rect x="415" y="94" width="231.14" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="656.14" y="107" font-size="14">1,593,474</text>
+<rect x="415" y="117" width="312.28" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="737.28" y="130" font-size="14">2,152,870</text>
+<rect x="415" y="140" width="166.53" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="591.53" y="153" font-size="14">1,148,079</text>
+<rect x="13" y="181" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="205" font-family="monospace" font-size="14.5">nnue_halfkp_128x2_32_32</text>
+<rect x="415" y="193" width="261.17" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="686.17" y="206" font-size="14">1,800,505</text>
+<rect x="415" y="216" width="317.82" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="742.82" y="229" font-size="14">2,191,081</text>
+<rect x="415" y="239" width="182.68" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="607.68" y="252" font-size="14">1,259,397</text>
+<rect x="13" y="280" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="304" font-family="monospace" font-size="14.5">nnue_halfkp_256x2_32_32</text>
+<rect x="415" y="292" width="226.64" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="651.64" y="305" font-size="14">1,562,473</text>
+<rect x="415" y="315" width="291.56" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="716.56" y="328" font-size="14">2,010,064</text>
+<rect x="415" y="338" width="160.54" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="585.54" y="351" font-size="14">1,106,787</text>
+<rect x="13" y="379" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="403" font-family="monospace" font-size="14.5">nnue_halfkp_768x2_16_64</text>
+<rect x="415" y="391" width="169.60" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="594.60" y="404" font-size="14">1,169,260</text>
+<rect x="415" y="414" width="254.41" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="679.41" y="427" font-size="14">1,753,938</text>
+<rect x="415" y="437" width="140.70" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="565.70" y="450" font-size="14">969,976</text>
+<rect x="13" y="478" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="502" font-family="monospace" font-size="14.5">sfnn_halfkahm2_1024_15_64_progress8kpabs</text>
+<rect x="415" y="490" width="142.70" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="567.70" y="503" font-size="14">983,812</text>
+<rect x="415" y="513" width="218.66" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="643.66" y="526" font-size="14">1,507,444</text>
+<rect x="415" y="536" width="121.41" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="546.41" y="549" font-size="14">837,029</text>
+<rect x="13" y="577" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="601" font-family="monospace" font-size="14.5">sfnn_halfkahm2_1024_15_64_progress8ek</text>
+<rect x="415" y="589" width="142.70" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="567.70" y="602" font-size="14">983,812</text>
+<rect x="415" y="612" width="219.71" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="644.71" y="625" font-size="14">1,514,740</text>
+<rect x="415" y="635" width="121.03" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="546.03" y="648" font-size="14">834,373</text>
+<rect x="13" y="676" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="700" font-family="monospace" font-size="14.5">sfnn_halfkahm2_1536_15_32_k3k3</text>
+<rect x="415" y="688" width="93.14" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="518.14" y="701" font-size="14">642,094</text>
+<rect x="415" y="711" width="151.37" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="576.37" y="724" font-size="14">1,043,586</text>
+<rect x="415" y="734" width="77.16" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="502.16" y="747" font-size="14">531,943</text>
+<rect x="13" y="775" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="799" font-family="monospace" font-size="14.5">sfnn_halfkahm2_2304_15_64_progress8ek</text>
+<rect x="415" y="787" width="87.41" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="512.41" y="800" font-size="14">602,595</text>
+<rect x="415" y="810" width="162.45" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="587.45" y="823" font-size="14">1,119,959</text>
+<rect x="415" y="833" width="86.31" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="511.31" y="846" font-size="14">595,018</text>
+<rect x="13" y="874" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="898" font-family="monospace" font-size="14.5">sfnn_ka2_2048_8_64_progress8x</text>
+<rect x="415" y="886" width="97.59" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="522.59" y="899" font-size="14">672,827</text>
+<rect x="415" y="909" width="198.20" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="623.20" y="922" font-size="14">1,366,396</text>
+<rect x="415" y="932" width="104.46" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="529.46" y="945" font-size="14">720,145</text>
+<rect x="13" y="973" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="997" font-family="monospace" font-size="14.5">sfnn_ka2_4096_8_64_progress8x</text>
+<rect x="415" y="985" width="57.83" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="482.83" y="998" font-size="14">398,699</text>
+<rect x="415" y="1008" width="141.82" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="566.82" y="1021" font-size="14">977,710</text>
+<rect x="415" y="1031" width="72.91" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="497.91" y="1044" font-size="14">502,633</text>
+<rect x="13" y="1072" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="1096" font-family="monospace" font-size="14.5">sfnn_halfkahm2_threat_1024_15_64_8gp</text>
+<rect x="415" y="1084" width="72.46" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="497.46" y="1097" font-size="14">499,537</text>
+<rect x="415" y="1107" width="116.07" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="541.07" y="1120" font-size="14">800,180</text>
+<rect x="415" y="1130" width="69.31" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="494.31" y="1143" font-size="14">477,799</text>
+<rect x="13" y="1171" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="1195" font-family="monospace" font-size="14.5">sfnn_halfkahm2txd_768_15_32_k3k3</text>
+<rect x="415" y="1183" width="210.21" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="635.21" y="1196" font-size="14">1,449,216</text>
+<rect x="415" y="1206" width="214.62" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="639.62" y="1219" font-size="14">1,479,612</text>
+<rect x="415" y="1229" width="124.38" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="549.38" y="1242" font-size="14">857,464</text>
+<rect x="13" y="1270" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="1294" font-family="monospace" font-size="14.5">p2nnue_halfkahm_1024_15_32_opn_kh</text>
+<rect x="415" y="1282" width="169.46" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="594.46" y="1295" font-size="14">1,168,282</text>
+<rect x="415" y="1305" width="147.17" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="572.17" y="1318" font-size="14">1,014,584</text>
+<rect x="415" y="1328" width="93.89" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="518.89" y="1341" font-size="14">647,257</text>
+<rect x="13" y="1369" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="1393" font-family="monospace" font-size="14.5">synn_kp_256x2_32_32</text>
+<rect x="415" y="1393" width="148.09" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="573.09" y="1406" font-size="14">1,020,979</text>
+<rect x="415" y="1416" width="77.91" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="502.91" y="1429" font-size="14">537,096</text>
+<rect x="13" y="1468" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="1492" font-family="monospace" font-size="14.5">synn_token_128x2_32_32</text>
+<rect x="415" y="1492" width="181.44" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="606.44" y="1505" font-size="14">1,250,881</text>
+<rect x="415" y="1515" width="93.69" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="518.69" y="1528" font-size="14">645,894</text>
+<rect x="13" y="1567" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="1591" font-family="monospace" font-size="14.5">synn_token_128x2_32_32_pair16</text>
+<rect x="415" y="1591" width="175.27" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="600.27" y="1604" font-size="14">1,208,307</text>
+<rect x="415" y="1614" width="82.81" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="507.81" y="1627" font-size="14">570,886</text>
+<rect x="13" y="1666" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="1690" font-family="monospace" font-size="14.5">synn_token_128x2_32_32_pair16_o1</text>
+<rect x="415" y="1690" width="210.61" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="635.61" y="1703" font-size="14">1,451,978</text>
+<rect x="415" y="1713" width="83.58" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="508.58" y="1726" font-size="14">576,205</text>
+<rect x="13" y="1765" width="1034" height="93" rx="5" fill="#f8fafc"/>
+<text x="24" y="1789" font-family="monospace" font-size="14.5">hce_material_17</text>
+<rect x="415" y="1789" width="510.00" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="935.00" y="1802" font-size="14">3,516,000</text>
+<rect x="415" y="1812" width="307.68" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="732.68" y="1825" font-size="14">2,121,151</text>
+<rect x="13" y="1864" width="1034" height="93" rx="5" fill="#edf3f8"/>
+<text x="24" y="1888" font-family="monospace" font-size="14.5">hce_mobility_107_57</text>
+<rect x="415" y="1888" width="420.27" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="845.27" y="1901" font-size="14">2,897,373</text>
+<rect x="415" y="1911" width="260.54" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="685.54" y="1924" font-size="14">1,796,198</text>
 </g>
 </svg>
