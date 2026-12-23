@@ -330,6 +330,7 @@ pub unsafe fn refresh_and_copy(
 
 #[path = "avx2_derive.rs"]
 mod avx2_derive;
+#[allow(unused_imports)]
 pub use avx2_derive::*;
 
 #[cfg(test)]

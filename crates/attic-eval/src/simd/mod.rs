@@ -473,6 +473,59 @@ pub mod post_ft_kernel {
         // SAFETY: a build enabling avx512bw enables avx2 with it.
         unsafe { crate::simd::avx2_post_ft::affine_u7_sparse(output, biases, weights_col, input) }
     }
+
+    /// Sparse-input `fc_0` kernel consuming precomputed non-zero 4-byte chunk indices.
+    ///
+    /// # Safety
+    /// Every index in `nnz` must be `< input.len() / 4`.
+    #[inline]
+    #[allow(dead_code)]
+    pub unsafe fn affine_u7_sparse_with_nnz(
+        output: &mut [i32],
+        biases: &[i32],
+        weights_col: &[i8],
+        input: &[u8],
+        nnz: &[u16],
+    ) {
+        // SAFETY: `avx512bw` implies `avx2`; caller upholds `nnz` bounds.
+        unsafe {
+            crate::simd::avx2_post_ft::affine_u7_sparse_with_nnz(
+                output,
+                biases,
+                weights_col,
+                input,
+                nnz,
+            )
+        }
+    }
+
+    /// Pairwise element-wise multiply for one perspective fused with `find_nnz`.
+    ///
+    /// # Safety
+    /// See `avx2_post_ft::ewm_one_perspective_with_nnz_ptr`.
+    #[inline]
+    #[allow(dead_code)]
+    pub unsafe fn ewm_one_perspective_with_nnz_ptr(
+        half: *const i16,
+        out: *mut u8,
+        nnz_out: *mut u16,
+        base_chunk: u16,
+    ) -> usize {
+        // SAFETY: `avx512bw` implies `avx2`; caller upholds pointer bounds.
+        unsafe {
+            crate::simd::avx2_post_ft::ewm_one_perspective_with_nnz_ptr(
+                half, out, nnz_out, base_chunk,
+            )
+        }
+    }
+
+    /// Fused `sqr_clipped_relu` + `clipped_relu` into contiguous `[u8; 2 * hidden1]`.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn sqr_and_clipped_relu_into(fc_0_out: &[i32], fc_1_in: &mut [u8], hidden1: usize) {
+        // SAFETY: `avx512bw` implies `avx2`.
+        unsafe { crate::simd::avx2_post_ft::sqr_and_clipped_relu_into(fc_0_out, fc_1_in, hidden1) }
+    }
 }
 
 #[cfg(not(all(
@@ -491,50 +544,5 @@ mod post_ft_dispatch;
 pub use post_ft_dispatch::post_ft_kernel;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn active_backend_follows_compile_time_target_features() {
-        // Only the shape that has the AVX-512 kernels reports the SIMD backend;
-        // every other shape runs the AVX2 or scalar kernels on the same target
-        // features, and says so.
-        let simd_build = cfg!(all(
-            target_arch = "x86_64",
-            target_feature = "avx512f",
-            target_feature = "avx512bw",
-            target_feature = "avx512vnni",
-            feature = "sfnn_halfkahm2_1536_15_32_k3k3"
-        ));
-        let expected = if simd_build {
-            Backend::Avx512Vnni
-        } else {
-            Backend::Scalar
-        };
-        assert_eq!(active_backend(), expected);
-    }
-
-    // Only a `-C target-cpu=native` build promises the host's features; under a
-    // fixed baseline (CI pins `x86-64-v3`) the scalar backend is correct on any
-    // CPU, a runner that happens to have AVX-512 VNNI included. The shape with
-    // the AVX-512 kernels is the one that must pick them up.
-    #[cfg(all(
-        target_cpu_native,
-        target_arch = "x86_64",
-        feature = "sfnn_halfkahm2_1536_15_32_k3k3"
-    ))]
-    #[test]
-    fn native_build_on_a_vnni_host_is_the_simd_build() {
-        let has_vnni = std::arch::is_x86_feature_detected!("avx512f")
-            && std::arch::is_x86_feature_detected!("avx512bw")
-            && std::arch::is_x86_feature_detected!("avx512vnni");
-        if has_vnni {
-            assert_eq!(
-                active_backend(),
-                Backend::Avx512Vnni,
-                "a `-C target-cpu=native` build on an AVX-512 VNNI host compiled \
-                 the scalar backend",
-            );
-        }
-    }
-}
+#[path = "mod_tests.rs"]
+mod tests;
