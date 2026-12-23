@@ -63,7 +63,7 @@ use std::hint::select_unpredictable;
 use std::sync::atomic::{AtomicI16, Ordering};
 
 use attic_state::board::{PATTERN_COUNT, pat};
-use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Piece, Position, piece_value};
+use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Piece, Position};
 
 use crate::history::{LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_TO_LEN, move16_index, piece_to_index};
 use crate::tune::T;

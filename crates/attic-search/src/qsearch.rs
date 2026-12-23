@@ -512,7 +512,11 @@ pub struct QSearch<'a> {
     /// Pending per-ply incremental deltas for lazy accumulator evaluation. Under
     /// p2nnue, `acc_deltas[d]` is the move from slot `d - 1` to slot `d` (see
     /// [`Accumulator::materialize`]), whether or not slot `d` is materialized.
-    #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+    #[cfg(not(any(
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "sfnn_threat",
+        feature = "hce"
+    )))]
     acc_deltas: Box<[MoveDelta; ACC_LEN]>,
     /// 各深さから見て最も近い計算済みの祖先。評価要求時に子を実体化し、
     /// 逆算で未計算の親を復元したときはその親だけを更新する。
@@ -789,7 +793,11 @@ impl<'a> QSearch<'a> {
                 feature = "p2nnue"
             )))]
             acc_nearest_valid: [[0; Color::COUNT]; ACC_LEN],
-            #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+            #[cfg(not(any(
+                feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+                feature = "sfnn_threat",
+                feature = "hce"
+            )))]
             acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
             #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             acc_nearest_valid: [0; ACC_LEN],
