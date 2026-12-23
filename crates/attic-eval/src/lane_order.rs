@@ -48,8 +48,27 @@ const _: () = assert!(FIXED.is_multiple_of(CHUNK) && FIXED < HALF);
 
 /// `net` with its lanes in the order [`choose`] finds.
 pub(crate) fn reorder(net: NnueNetwork) -> NnueNetwork {
+    // The order would be the identity, and finding that out takes a debug build tens of seconds.
+    if transformer_is_zero(&net) {
+        return net;
+    }
     let order = choose(&net);
     net.reorder_ft_lanes(&order)
+}
+
+/// Whether every transformer parameter is zero, as in a placeholder network. Every byte
+/// [`activity`] samples is then zero, so all pairs tie and no swap lowers the cost.
+fn transformer_is_zero(net: &NnueNetwork) -> bool {
+    // Whole slices are compared, which stays fast without optimisation.
+    fn zero<T: Copy + Default + Eq>(values: &[T]) -> bool {
+        let zeros = [T::default(); 1024];
+        values.chunks(zeros.len()).all(|c| c == &zeros[..c.len()])
+    }
+    #[cfg(feature = "sfnn_txd")]
+    if !zero(&net.threat_weights) {
+        return false;
+    }
+    zero(&net.ft_biases) && zero(&net.ft_weights)
 }
 
 /// For each lane pair, a bitset over the sample halves of whether its fc_0 input byte is
