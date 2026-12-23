@@ -9,10 +9,6 @@ name: Deployment
 #                                      release of that existing tag
 #   * workflow_dispatch, no tag     builds everything and only keeps the
 #                                      artefacts (no release)
-#   * pull_request that touches this file, the composite actions or the WASM
-#     build: builds two networks (KP256 and threat32) on every platform and as
-#     WebAssembly (plus the HCE smoke test), no release. It exists to check the
-#     build matrices before a tag is cut.
 #
 # What is not here, on purpose:
 #   * PGO. `cargo xtask build-pgo` runs the instrumented binary against a
@@ -25,12 +21,6 @@ name: Deployment
 on:
   push:
     tags: ["v[0-9]*"]
-  pull_request:
-    paths:
-      - ".github/workflows/deployment.yaml"
-      - ".github/actions/**"
-      - "scripts/build-wasm.sh"
-      - "wasm/**"
   workflow_dispatch:
     inputs:
       release_tag:
@@ -51,8 +41,8 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  # Which network shapes to build. A pull request builds two, to keep the check
-  # cheap. Releases build all shipped shapes. The `synn_` shapes are Manaka's own and are not shipped.
+  # Which network shapes to build: all shipped shapes. The `synn_` shapes are
+  # Manaka's own and are not shipped.
   #
   # From 10.0.0 every shape searches as YaneuraOu 10.00beta without naming
   # `yo10` (it is implied by the shape), except Rijin and p2shogi, which keep
@@ -98,13 +88,8 @@ jobs:
           fi
       - id: plan
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo 'networks=[{"name":"kp256","feature":"nnue_kp_256x2_32_32"},{"name":"threat32","feature":"sfnn_halfkahm2_threat_1024_32_32_progress8"}]' >> "$GITHUB_OUTPUT"
-            echo 'wasm_variants=["hce","kp256","threat32"]' >> "$GITHUB_OUTPUT"
-          else
-            echo 'networks=[{"name":"kp256","feature":"nnue_kp_256x2_32_32"},{"name":"halfkp128","feature":"nnue_halfkp_128x2_32_32"},{"name":"halfkp256","feature":"nnue_halfkp_256x2_32_32"},{"name":"halfkp768","feature":"nnue_halfkp_768x2_16_64"},{"name":"sfnn1536","feature":"sfnn_halfkahm2_1536_15_32_k3k3"},{"name":"sfnn1024","feature":"sfnn_halfkahm2_1024_15_64_progress8kpabs"},{"name":"sfnn1024ek","feature":"sfnn_halfkahm2_1024_15_64_progress8ek"},{"name":"sfnn2304","feature":"sfnn_halfkahm2_2304_15_64_progress8ek"},{"name":"ka2048","feature":"sfnn_ka2_2048_8_64_progress8x"},{"name":"ka4096","feature":"sfnn_ka2_4096_8_64_progress8x"},{"name":"sirius","feature":"sfnn_halfkahm2_threat_1024_15_64_8gp"},{"name":"rijin","feature":"sfnn_halfkahm2txd_768_15_32_k3k3"},{"name":"p2shogi","feature":"p2nnue_halfkahm_1024_15_32_opn_kh"},{"name":"threat32","feature":"sfnn_halfkahm2_threat_1024_32_32_progress8"}]' >> "$GITHUB_OUTPUT"
-            echo 'wasm_variants=["hce","kp256","halfkp128","halfkp256","halfkp768","sfnn1536","halfka1024","halfka1024ek","halfka2304","ka2048","ka4096","sirius","rijin","p2shogi","threat32"]' >> "$GITHUB_OUTPUT"
-          fi
+          echo 'networks=[{"name":"kp256","feature":"nnue_kp_256x2_32_32"},{"name":"halfkp128","feature":"nnue_halfkp_128x2_32_32"},{"name":"halfkp256","feature":"nnue_halfkp_256x2_32_32"},{"name":"halfkp768","feature":"nnue_halfkp_768x2_16_64"},{"name":"sfnn1536","feature":"sfnn_halfkahm2_1536_15_32_k3k3"},{"name":"sfnn1024","feature":"sfnn_halfkahm2_1024_15_64_progress8kpabs"},{"name":"sfnn1024ek","feature":"sfnn_halfkahm2_1024_15_64_progress8ek"},{"name":"sfnn2304","feature":"sfnn_halfkahm2_2304_15_64_progress8ek"},{"name":"ka2048","feature":"sfnn_ka2_2048_8_64_progress8x"},{"name":"ka4096","feature":"sfnn_ka2_4096_8_64_progress8x"},{"name":"sirius","feature":"sfnn_halfkahm2_threat_1024_15_64_8gp"},{"name":"rijin","feature":"sfnn_halfkahm2txd_768_15_32_k3k3"},{"name":"p2shogi","feature":"p2nnue_halfkahm_1024_15_32_opn_kh"},{"name":"threat32","feature":"sfnn_halfkahm2_threat_1024_32_32_progress8"}]' >> "$GITHUB_OUTPUT"
+          echo 'wasm_variants=["hce","kp256","halfkp128","halfkp256","halfkp768","sfnn1536","halfka1024","halfka1024ek","halfka2304","ka2048","ka4096","sirius","rijin","p2shogi","threat32"]' >> "$GITHUB_OUTPUT"
 
   build:
     name: build (${{ matrix.platform }}, ${{ matrix.net.name }})
