@@ -1,0 +1,43 @@
+network,engine,platform,logical_cpu,runs,mean_seconds,nps,yaneuraou_avx2_ratio
+nnue_kp_256x2_32_32,YaneuraOu 9.96,AVX2,7,10,0.514926,1944389.4,1.000000
+nnue_kp_256x2_32_32,Attic 9.96.1,AVX2,7,10,0.432281,2318920.8,1.191184
+nnue_kp_256x2_32_32,Attic 9.96.1,WASM,7,10,0.953281,1050223.3,0.540162
+nnue_halfkp_128x2_32_32,YaneuraOu 9.96,AVX2,7,10,0.455877,2196772.7,1.000000
+nnue_halfkp_128x2_32_32,Attic 9.96.1,AVX2,7,10,0.432142,2318268.6,1.054924
+nnue_halfkp_128x2_32_32,Attic 9.96.1,WASM,7,10,0.842232,1189098.5,0.541272
+nnue_halfkp_256x2_32_32,YaneuraOu 9.96,AVX2,7,10,0.529489,1891110.6,1.000000
+nnue_halfkp_256x2_32_32,Attic 9.96.1,AVX2,7,10,0.484378,2068420.7,1.093132
+nnue_halfkp_256x2_32_32,Attic 9.96.1,WASM,7,10,0.987000,1014178.3,0.536463
+nnue_halfkp_768x2_16_64,YaneuraOu 9.96,AVX2,7,10,0.772714,1294995.9,1.000000
+nnue_halfkp_768x2_16_64,Attic 9.96.1,AVX2,7,10,0.568925,1760633.9,1.358200
+nnue_halfkp_768x2_16_64,Attic 9.96.1,WASM,7,10,1.322176,757056.0,0.584426
+sfnn_halfkahm2_1024_15_64_progress8kpabs,YaneuraOu 9.96,AVX2,7,10,0.955642,1047244.5,1.000000
+sfnn_halfkahm2_1024_15_64_progress8kpabs,Attic 9.96.1,AVX2,7,10,0.695139,1440182.2,1.374750
+sfnn_halfkahm2_1024_15_64_progress8kpabs,Attic 9.96.1,WASM,7,10,1.407202,711374.5,0.679108
+sfnn_halfkahm2_1024_15_64_progress8ek,YaneuraOu 9.96,AVX2,7,10,0.955642,1047244.5,1.000000
+sfnn_halfkahm2_1024_15_64_progress8ek,Attic 9.96.1,AVX2,7,10,0.924860,1121921.9,1.033283
+sfnn_halfkahm2_1536_15_32_k3k3,Attic 9.96.1,AVX2,7,10,0.957518,1046078.7,
+sfnn_halfkahm2_2304_15_64_progress8ek,YaneuraOu 9.96,AVX2,7,10,1.605641,622906.8,1.000000
+sfnn_halfkahm2_2304_15_64_progress8ek,Attic 9.96.1,AVX2,7,10,1.905229,550808.3,0.842755
+sfnn_halfkahm2_2304_15_64_progress8ek,Attic 9.96.1,WASM,7,10,2.171250,460833.8,0.739501
+sfnn_ka2_2048_8_64_progress8x,YaneuraOu 9.96,AVX2,7,10,1.401982,713606.9,1.000000
+sfnn_ka2_2048_8_64_progress8x,Attic 9.96.1,AVX2,7,10,0.956865,1115977.1,1.465183
+sfnn_ka2_2048_8_64_progress8x,Attic 9.96.1,WASM,7,10,1.681664,595024.3,0.833687
+sfnn_ka2_4096_8_64_progress8x,YaneuraOu 9.96,AVX2,7,10,2.727873,384305.0,1.000000
+sfnn_ka2_4096_8_64_progress8x,Attic 9.96.1,AVX2,7,10,2.208487,453237.8,1.235177
+sfnn_ka2_4096_8_64_progress8x,Attic 9.96.1,WASM,7,10,2.718514,368062.2,1.003443
+sfnn_halfkahm2_threat_1024_15_64_8gp,YaneuraOu 9.96,AVX2,7,10,1.617816,618581.0,1.000000
+sfnn_halfkahm2_threat_1024_15_64_8gp,Attic 9.96.1,AVX2,7,10,1.562136,696991.9,1.035644
+sfnn_halfkahm2_threat_1024_15_64_8gp,Attic 9.96.1,WASM,7,10,2.480080,403389.9,0.652324
+sfnn_halfkahm2txd_768_15_32_k3k3,YaneuraOu 9.96 (BulletOu),AVX2,7,10,0.761646,1313821.0,1.000000
+sfnn_halfkahm2txd_768_15_32_k3k3,Attic 9.96.1,AVX2,7,10,0.750472,1334317.7,1.014889
+sfnn_halfkahm2txd_768_15_32_k3k3,Attic 9.96.1,WASM,7,10,1.405158,712093.5,0.542036
+p2nnue_halfkahm_1024_15_32_opn_kh,YaneuraOu 9.96 (C++ PGO),AVX2,7,10,0.886122,1130027.1,1.000000
+p2nnue_halfkahm_1024_15_32_opn_kh,Attic 9.96.1,AVX2,7,10,1.311190,763312.4,0.675815
+p2nnue_halfkahm_1024_15_32_opn_kh,Attic 9.96.1,WASM,7,10,3.254147,307407.5,0.272305
+synn_kp_256x2_32_32,Attic 9.96.1,AVX2,7,10,1.034922,967238.5,
+synn_token_128x2_32_32,Attic 9.96.1,AVX2,7,10,0.833807,1200754.0,
+synn_token_128x2_32_32_pair16,Attic 9.96.1,AVX2,7,10,0.924072,1083025.3,
+synn_token_128x2_32_32_pair16_o1,Attic 9.96.1,AVX2,7,10,0.682966,1466589.2,
+hce_material_17,Attic 9.96.1,AVX2,7,10,0.334531,2998721.4,
+hce_mobility_107_57,Attic 9.96.1,AVX2,7,10,1.068877,937033.4,

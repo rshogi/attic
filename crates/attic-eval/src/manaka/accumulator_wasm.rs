@@ -1,5 +1,5 @@
 use super::{DIM, ORDER};
-use crate::tokens::FeatureIndex;
+use crate::FeatureIndex;
 
 #[cfg(all(
     feature = "sym_token",
