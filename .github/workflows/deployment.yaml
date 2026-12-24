@@ -58,6 +58,7 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       native: ${{ steps.plan.outputs.native }}
+      native_nets: ${{ steps.plan.outputs.native_nets }}
       wasm: ${{ steps.plan.outputs.wasm }}
     steps:
       - uses: actions/checkout@v7
@@ -88,17 +89,18 @@ jobs:
         run: |
           matrices="$(jq -c -f .github/matrix.jq .github/matrix.json)"
           native="$(jq -ce .native <<<"$matrices")"
+          native_nets="$(jq -ce .native_nets <<<"$matrices")"
           wasm="$(jq -ce .wasm <<<"$matrices")"
-          printf '%s\n' "native=$native" "wasm=$wasm" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "native=$native" "native_nets=$native_nets" "wasm=$wasm" >> "$GITHUB_OUTPUT"
 
   build:
-    name: build (${{ matrix.platform }}, ${{ matrix.net.name }})
+    name: build (${{ matrix.platform }})
     needs: plan
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    # The networks and platforms are listed in `.github/matrix.json`. Each platform
-    # names its runner, target and `rustflags`; `platform` is also an axis of the
-    # matrix so that those are added to the combinations of that platform only.
+    # One job per platform builds every shipped network in sequence. Keeping the
+    # 14 networks inside one job cuts macOS runner acquisitions from 28 to 2 and
+    # reuses compiled dependencies across networks in the same `target/`.
     #
     # `.cargo/config.toml` compiles for the host CPU, which is wrong for a
     # binary that runs elsewhere. `RUSTFLAGS` overrides it, so each
@@ -137,33 +139,42 @@ jobs:
           echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.platform }}-${{ matrix.net.name }}
+          key: ${{ matrix.platform }}
       # The crate's default features stay on (`quick-draw`): the shipped binary
       # is the tournament-style build, not the YaneuraOu-parity one.
-      - name: Build
-        shell: bash
-        run: cargo build --release -p attic --target "${{ matrix.target }}" --features "${{ matrix.net.feature }}"
-      - name: Package
+      - name: Build and package
         shell: bash
         env:
+          NETS_JSON: ${{ needs.plan.outputs.native_nets }}
           REF_NAME: ${{ github.ref_name }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
+          set -euo pipefail
           tag="${RELEASE_TAG:-$REF_NAME}"
           case "$tag" in v[0-9]*) version="${tag#v}" ;; *) version="dev-${GITHUB_SHA::7}" ;; esac
-          name="attic-${version}-${{ matrix.platform }}-${{ matrix.net.name }}"
-          mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" "dist/$name/"
-          cp LICENSE README.md "dist/$name/"
-          tar czf "dist/$name.tar.gz" -C dist "$name"
-          # Linux and Git Bash on Windows have `sha256sum`; macOS has `shasum`.
-          cd dist
-          if command -v sha256sum >/dev/null 2>&1; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256"
-          cd ..
+          mkdir -p dist
+          while IFS=$'\t' read -r net_name net_feature; do
+            net_feature="${net_feature%$'\r'}"
+            echo "::group::Build ${net_name} (${net_feature})"
+            cargo build --release -p attic --target "${{ matrix.target }}" --features "$net_feature"
+            name="attic-${version}-${{ matrix.platform }}-${net_name}"
+            rm -rf "dist/$name"
+            mkdir -p "dist/$name"
+            cp "target/${{ matrix.target }}/release/${{ matrix.exe }}" "dist/$name/"
+            cp LICENSE README.md "dist/$name/"
+            tar czf "dist/$name.tar.gz" -C dist "$name"
+            rm -rf "dist/$name"
+            # Linux and Git Bash on Windows have `sha256sum`; macOS has `shasum`.
+            (
+              cd dist
+              if command -v sha256sum >/dev/null 2>&1; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256"
+            )
+            echo "::endgroup::"
+          done < <(jq -r '.[] | "\(.name)\t\(.feature)"' <<<"$NETS_JSON")
           ls -l dist
       - uses: actions/upload-artifact@v7
         with:
-          name: attic-${{ matrix.platform }}-${{ matrix.net.name }}
+          name: attic-${{ matrix.platform }}
           path: |
             dist/*.tar.gz
             dist/*.sha256
@@ -226,7 +237,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build, build-wasm]
+    needs: [plan, build, build-wasm]
     if: >-
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
@@ -250,6 +261,19 @@ jobs:
           pattern: wasm-*
           path: dist
           merge-multiple: true
+      - name: Check the native archives
+        env:
+          NATIVE_JSON: ${{ needs.plan.outputs.native }}
+          NETS_JSON: ${{ needs.plan.outputs.native_nets }}
+        run: |
+          platforms="$(jq -r '.include | length' <<<"$NATIVE_JSON")"
+          nets="$(jq -r 'length' <<<"$NETS_JSON")"
+          expected="$((platforms * nets))"
+          targz="$(find dist -maxdepth 1 -name '*.tar.gz' | wc -l)"
+          sums="$(find dist -maxdepth 1 -name '*.tar.gz.sha256' | wc -l)"
+          echo "Native archives: $targz (expected $expected), checksums: $sums"
+          test "$targz" -eq "$expected"
+          test "$sums" -eq "$expected"
       # One npm tarball per shipped network, each with its checksum.
       - name: Check the WebAssembly packages
         run: |
