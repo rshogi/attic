@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Turn the built `Frameworks/*.xcframework` into release artifacts:
 #
-#   <output>/<name>.xcframework.zip   one per network shape (all 11)
+#   <output>/<name>.xcframework.zip   one per neural network shape (10)
 #   <output>/checksums.txt            SHA-256 of each zip
 #   <output>/Package.swift            URL-based SwiftPM manifest
+#
+# HCE is not released: `Frameworks/hce_mobility107_57.xcframework` stays local.
 #
 # This only writes local files; uploading them is up to the caller. Build first
 # with `scripts/build-attic-xcframeworks.sh --skip-host`. Zips are not
@@ -21,19 +23,18 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FRAMEWORKS="$ROOT/Frameworks"
 OUT="$ROOT/dist/apple"
-# Same names as `name_for` in scripts/build-attic-xcframeworks.sh.
+# Same names as `name_for` in scripts/build-attic-xcframeworks.sh, without HCE.
 NAMES=(
-  hceMobility107_57
-  halfKP256x2_32_32
-  halfKAhm2_1536_15_32_k3k3
+  halfkp256x2_32_32
+  halfkahm2_1536_15_32_k3k3
   kp256x2_32_32
-  halfKP768x2_16_64
-  halfKAhm2_threat_1024_15_64_8gp
-  halfKAhm2_1024_15_64_progress8kpabs
+  halfkp768x2_16_64
+  halfkahm2_threat_1024_15_64_8gp
+  halfkahm2_1024_15_64_progress8kpabs
   ka2_2048_8_64_progress8x
   ka2_4096_8_64_progress8x
-  halfKAhm2_2304_15_64_progress8ek
-  halfKAhm_1024_15_32_opn_kh
+  halfkahm2_2304_15_64_progress8ek
+  halfkahm_1024_15_32_opn_kh
 )
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -70,6 +71,10 @@ for name in "${NAMES[@]}"; do
     for file in "$name" Info.plist Headers/artemis_attic.h Modules/module.modulemap; do
       [[ -f "$fw/$file" ]] || die "missing $fw/$file (rebuild $name)"
     done
+    # `-f` ignores case on a default APFS volume; a stale build whose name
+    # differs only in case must not be zipped.
+    grep -qxF "framework module $name {" "$fw/Modules/module.modulemap" \
+      || die "$fw was built under another name (rebuild $name)"
   done
 done
 

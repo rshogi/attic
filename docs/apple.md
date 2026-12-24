@@ -1,6 +1,7 @@
 # Apple プラットフォーム向けパッケージ（AtticEngines）
 
-評価関数の構成ごとに 1 つ、計 11 個の動的 `.xcframework` を SwiftPM で配布します。
+ニューラルネットワークの構成ごとに 1 つ、計 10 個の動的 `.xcframework` を SwiftPM で配布します。
+HCE は手元でのビルドだけに対応し、リリースにも SwiftPM プロダクトにも含めません。
 C ABI は `apple/attic-bridge/include/artemis_attic.h` です。
 対象は iOS 18 以降の arm64 実機と arm64 シミュレータです。
 
@@ -16,25 +17,27 @@ C ABI は `apple/attic-bridge/include/artemis_attic.h` です。
 
 ## 構成と名前
 
-framework、モジュール、SwiftPM プロダクトは同じ名前です。
+framework、モジュール、SwiftPM プロダクトは同じ名前で、すべて小文字です。
 ビルドスクリプトの `--variant` には左の短い名前を指定します。
 
 | `--variant` | 名前                                  |
 | ----------- | ------------------------------------- |
-| `HCE`       | `hceMobility107_57`                   |
-| `HalfKP256` | `halfKP256x2_32_32`                   |
-| `SFNN1536`  | `halfKAhm2_1536_15_32_k3k3`           |
+| `HCE`       | `hce_mobility107_57`（配布対象外）    |
+| `HalfKP256` | `halfkp256x2_32_32`                   |
+| `SFNN1536`  | `halfkahm2_1536_15_32_k3k3`           |
 | `KP256`     | `kp256x2_32_32`                       |
-| `HalfKP768` | `halfKP768x2_16_64`                   |
-| `Sirius`    | `halfKAhm2_threat_1024_15_64_8gp`     |
-| `Nagisa3`   | `halfKAhm2_1024_15_64_progress8kpabs` |
+| `HalfKP768` | `halfkp768x2_16_64`                   |
+| `Sirius`    | `halfkahm2_threat_1024_15_64_8gp`     |
+| `Nagisa3`   | `halfkahm2_1024_15_64_progress8kpabs` |
 | `KA2048`    | `ka2_2048_8_64_progress8x`            |
 | `KA4096`    | `ka2_4096_8_64_progress8x`            |
-| `Nagisa4`   | `halfKAhm2_2304_15_64_progress8ek`    |
-| `P2Shogi`   | `halfKAhm_1024_15_32_opn_kh`          |
+| `Nagisa4`   | `halfkahm2_2304_15_64_progress8ek`    |
+| `P2Shogi`   | `halfkahm_1024_15_32_opn_kh`          |
 
 `CFBundleIdentifier` は `org.rshogi.attic.` に名前を続け、`_` を `-` に置き換えたものです。
-`10.0.2-apple.1` の `ArtemisAttic*` という名前は `10.0.2-apple.2` で廃止しました。
+`10.0.2-apple.1` の `ArtemisAttic*` という名前は `10.0.2-apple.2` で、
+`10.0.2-apple.2` の `halfKP` や `halfKAhm2` のように大文字を含む名前と HCE の配布は
+`10.0.2-apple.3` で廃止しました。
 C ABI のシンボル（`artemis_attic_*`）とヘッダー名は変わりません。
 
 ## ビルド
@@ -53,7 +56,10 @@ iOS 向けスライスは rustflags を空にしてビルドします。`RUSTFLA
 `target-cpu=native` はどちらも適用されません。`Frameworks/macos-host/` の dylib は
 macOS のテスト専用で、arm64 では既定で `target-cpu=apple-m1` を使用します。
 
-手元のビルドを使う場合は次のように追加します。
+HCE は `Frameworks/hce_mobility107_57.xcframework` に出力されます。使う場合は、この
+`.xcframework` を利用側へ直接コピーしてください。
+
+手元のビルドを使う場合は次のように追加します（HCE は含まれません）。
 
 ```swift
 .package(path: "../attic/apple/AtticEngines")
@@ -65,7 +71,7 @@ macOS のテスト専用で、arm64 では既定で `target-cpu=apple-m1` を使
 タグには `v` を付けません（`v*` はエンジン本体のリリースワークフローを起動します）。
 
 ```sh
-tag=10.0.2-apple.2
+tag=10.0.2-apple.3
 scripts/build-attic-xcframeworks.sh --skip-host
 scripts/package-attic-release.sh \
   --base-url "https://github.com/rshogi/attic/releases/download/$tag" \
@@ -82,19 +88,19 @@ gh release create "$tag" --verify-tag --latest=false \
 zip は再生成するとチェックサムが変わります。アップロードするのは、コミットした
 `Package.swift` を生成したときの `dist/apple/` のファイルそのものにしてください。
 
-利用側はバージョンを完全一致で指定します。`10.0.2-apple.2` はプレリリース扱いのため、
+利用側はバージョンを完全一致で指定します。`10.0.2-apple.3` はプレリリース扱いのため、
 `from: "10.0.2"` では選ばれません。
 
 ```swift
-.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.2-apple.2")
+.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.2-apple.3")
 // .product(name: "AtticEngines", package: "attic")
 ```
 
-構成を絞る場合は `AtticEngines` の代わりに `hceMobility107_57` などの個別プロダクトを指定します。
+構成を絞る場合は `AtticEngines` の代わりに `halfkp256x2_32_32` などの個別プロダクトを指定します。
 
 ## アプリへの組み込み
 
-- **dlopen で使う**: 11 個すべてが同じ `artemis_attic_*` シンボルを公開します。複数の構成を
+- **dlopen で使う**: すべての framework が同じ `artemis_attic_*` シンボルを公開します。複数の構成を
   直接呼び出すと 1 つの framework に解決されるため、実行時に
   `Frameworks/<名前>.framework/<名前>` を `dlopen` し、`dlsym` してください。
 - **起動時ロードを避ける**: SwiftPM はプロダクト内の framework をリンクします。アプリの

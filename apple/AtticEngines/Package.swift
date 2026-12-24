@@ -6,19 +6,18 @@ import PackageDescription
 // `scripts/build-attic-xcframeworks.sh` before resolving this package.
 // Consume with `.package(path: "<attic>/apple/AtticEngines")`.
 
-/// One dynamic framework per evaluation network shape.
+/// One dynamic framework per neural network shape. HCE is built locally but is not a product.
 let engines = [
-    "hceMobility107_57",
-    "halfKP256x2_32_32",
-    "halfKAhm2_1536_15_32_k3k3",
+    "halfkp256x2_32_32",
+    "halfkahm2_1536_15_32_k3k3",
     "kp256x2_32_32",
-    "halfKP768x2_16_64",
-    "halfKAhm2_threat_1024_15_64_8gp",
-    "halfKAhm2_1024_15_64_progress8kpabs",
+    "halfkp768x2_16_64",
+    "halfkahm2_threat_1024_15_64_8gp",
+    "halfkahm2_1024_15_64_progress8kpabs",
     "ka2_2048_8_64_progress8x",
     "ka2_4096_8_64_progress8x",
-    "halfKAhm2_2304_15_64_progress8ek",
-    "halfKAhm_1024_15_32_opn_kh",
+    "halfkahm2_2304_15_64_progress8ek",
+    "halfkahm_1024_15_32_opn_kh",
 ]
 
 let package = Package(

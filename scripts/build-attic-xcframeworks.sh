@@ -3,17 +3,20 @@
 # shape, plus a macOS host dylib for integration tests on this machine.
 #
 #   --variant  xcframework / module name            Cargo feature (network ID)
-#   HCE        hceMobility107_57                    hce_mobility_107_57
-#   HalfKP256  halfKP256x2_32_32                    nnue_halfkp_256x2_32_32
-#   SFNN1536   halfKAhm2_1536_15_32_k3k3            sfnn_halfkahm2_1536_15_32_k3k3
+#   HCE        hce_mobility107_57                   hce_mobility_107_57
+#   HalfKP256  halfkp256x2_32_32                    nnue_halfkp_256x2_32_32
+#   SFNN1536   halfkahm2_1536_15_32_k3k3            sfnn_halfkahm2_1536_15_32_k3k3
 #   KP256      kp256x2_32_32                        nnue_kp_256x2_32_32
-#   HalfKP768  halfKP768x2_16_64                    nnue_halfkp_768x2_16_64
-#   Sirius     halfKAhm2_threat_1024_15_64_8gp      sfnn_halfkahm2_threat_1024_15_64_8gp
-#   Nagisa3    halfKAhm2_1024_15_64_progress8kpabs  sfnn_halfkahm2_1024_15_64_progress8kpabs
+#   HalfKP768  halfkp768x2_16_64                    nnue_halfkp_768x2_16_64
+#   Sirius     halfkahm2_threat_1024_15_64_8gp      sfnn_halfkahm2_threat_1024_15_64_8gp
+#   Nagisa3    halfkahm2_1024_15_64_progress8kpabs  sfnn_halfkahm2_1024_15_64_progress8kpabs
 #   KA2048     ka2_2048_8_64_progress8x             sfnn_ka2_2048_8_64_progress8x
 #   KA4096     ka2_4096_8_64_progress8x             sfnn_ka2_4096_8_64_progress8x
-#   Nagisa4    halfKAhm2_2304_15_64_progress8ek     sfnn_halfkahm2_2304_15_64_progress8ek
-#   P2Shogi    halfKAhm_1024_15_32_opn_kh           p2nnue_halfkahm_1024_15_32_opn_kh
+#   Nagisa4    halfkahm2_2304_15_64_progress8ek     sfnn_halfkahm2_2304_15_64_progress8ek
+#   P2Shogi    halfkahm_1024_15_32_opn_kh           p2nnue_halfkahm_1024_15_32_opn_kh
+#
+# HCE is a local-only build: `scripts/package-attic-release.sh` and the SwiftPM
+# manifests leave it out, so consumers copy its xcframework by hand.
 #
 # Outputs: Frameworks/<name>.xcframework and
 #   Frameworks/macos-host/libartemis_attic_hce.dylib
@@ -21,6 +24,9 @@
 # `--all-host` additionally builds one macOS host dylib per selected variant,
 # `Frameworks/macos-host/libartemis_attic_<lowercase variant>.dylib` (the HCE
 # one is always built unless `--skip-host`).
+#
+# Runs share the Cargo target directory and overwrite each other's dylib, so give
+# every concurrent run its own absolute `ARTEMIS_ATTIC_TARGET_DIR`.
 #
 # Each framework slice (aarch64-apple-ios, aarch64-apple-ios-sim) is a cdylib
 # linked with an @rpath install name and an exported-symbols list, so only the
@@ -43,7 +49,7 @@ BRIDGE="$ROOT/apple/attic-bridge"
 OUT="$ROOT/Frameworks"
 EXP="$BRIDGE/artemis_attic.exp"
 HEADER="$BRIDGE/include/artemis_attic.h"
-TARGET_DIR="$BRIDGE/target"
+TARGET_DIR="${ARTEMIS_ATTIC_TARGET_DIR:-$BRIDGE/target}"
 BUNDLE_PREFIX="${ARTEMIS_ATTIC_BUNDLE_PREFIX:-org.rshogi.attic}"
 IOS_MIN="18.0"
 MACOS_MIN="15.0"
@@ -74,20 +80,20 @@ feature_for() {
 }
 
 # name_for <variant>
-# Framework, module and SwiftPM product name; must be a valid Swift/C identifier.
+# Framework, module and SwiftPM product name; lowercase, and a valid Swift/C identifier.
 name_for() {
   case "$1" in
-    HCE) echo hceMobility107_57 ;;
-    HalfKP256) echo halfKP256x2_32_32 ;;
-    SFNN1536) echo halfKAhm2_1536_15_32_k3k3 ;;
+    HCE) echo hce_mobility107_57 ;;
+    HalfKP256) echo halfkp256x2_32_32 ;;
+    SFNN1536) echo halfkahm2_1536_15_32_k3k3 ;;
     KP256) echo kp256x2_32_32 ;;
-    HalfKP768) echo halfKP768x2_16_64 ;;
-    Sirius) echo halfKAhm2_threat_1024_15_64_8gp ;;
-    Nagisa3) echo halfKAhm2_1024_15_64_progress8kpabs ;;
+    HalfKP768) echo halfkp768x2_16_64 ;;
+    Sirius) echo halfkahm2_threat_1024_15_64_8gp ;;
+    Nagisa3) echo halfkahm2_1024_15_64_progress8kpabs ;;
     KA2048) echo ka2_2048_8_64_progress8x ;;
     KA4096) echo ka2_4096_8_64_progress8x ;;
-    Nagisa4) echo halfKAhm2_2304_15_64_progress8ek ;;
-    P2Shogi) echo halfKAhm_1024_15_32_opn_kh ;;
+    Nagisa4) echo halfkahm2_2304_15_64_progress8ek ;;
+    P2Shogi) echo halfkahm_1024_15_32_opn_kh ;;
     *) echo "unknown variant: $1" >&2; return 1 ;;
   esac
 }
