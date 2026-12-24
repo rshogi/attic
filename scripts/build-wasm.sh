@@ -17,9 +17,9 @@ case "$variant" in
   halfka2304) feature=sfnn_halfkahm2_2304_15_64_progress8ek ;;
   ka2048) feature=sfnn_ka2_2048_8_64_progress8x ;;
   ka4096) feature=sfnn_ka2_4096_8_64_progress8x ;;
-  sirius) feature=sfnn_halfkahm2_threat_1024_15_64_8gp ;;
-  rijin) feature=sfnn_halfkahm2txd_768_15_32_k3k3 ;;
-  p2shogi) feature=p2nnue_halfkahm_1024_15_32_opn_kh ;;
+  threat15) feature=sfnn_halfkahm2_threat_1024_15_64_8gp ;;
+  txd768) feature=sfnn_halfkahm2txd_768_15_32_k3k3 ;;
+  opnkh1024) feature=p2nnue_halfkahm_1024_15_32_opn_kh ;;
   threat32) feature=sfnn_halfkahm2_threat_1024_32_32_progress8 ;;
   aonly1024) feature=aonly_1024_i8_progress8 ;;
   hce) feature=hce_material_17 ;;

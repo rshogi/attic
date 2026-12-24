@@ -6,6 +6,7 @@ Rust 製の [YaneuraOu](https://github.com/yaneurao/YaneuraOu) 互換探索エ�
 - [YaneuraOu 10.00beta との互換性](docs/yaneuraou-10.md)
 - [YaneuraOu 9.96 との互換性](docs/compatibility.md)
 - [A-only 評価関数 (`aonly_1024_i8_progress8`) の使い方](docs/aonly.md)
+- [Apple プラットフォーム向けパッケージ（AtticEngines）](docs/apple.md)
 
 ## 探索の回帰テスト
 
@@ -59,7 +60,7 @@ COEP `require-corp` を付けた環境で JS と WASM を配信してくださ�
 rustup component add rust-src
 rustup target add wasm32-unknown-emscripten
 # Emscripten 7.0.1 を PATH に追加してから実行
-scripts/build-wasm.sh sirius
+scripts/build-wasm.sh threat15
 scripts/build-wasm.sh hce
 node tests/wasm/smoke.mjs "$PWD/dist/wasm/hce/engine.mjs"
 ```
@@ -72,6 +73,20 @@ node tests/wasm/smoke.mjs "$PWD/dist/wasm/hce/engine.mjs"
 `wasmBinary` として渡せます。Vite では使用する
 `@rshogi/attic-wasm-<variant>/engine` を `optimizeDeps.exclude` に追加し、
 開発時も pthread の JS をパッケージから解決できるようにしてください。
+
+## Apple プラットフォーム向け SwiftPM パッケージ
+
+`10.0.4` からは、`v*` タグの [GitHub Release](https://github.com/rshogi/attic/releases) に、
+ネイティブ版・WebAssembly 版とあわせて 15 個の `.xcframework.zip` と `checksums.txt` を公開します。
+対象は iOS 18 以降の arm64 実機と arm64 シミュレータです。
+旧来の HalfKP128（`halfkp128x2_32_32`）も含みます。評価ファイルは別途必要です。
+
+```swift
+.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.4")
+// .product(name: "AtticEngines", package: "attic")
+```
+
+プロダクト名、組み込み方、リリース手順は [docs/apple.md](docs/apple.md) を参照してください。
 
 ## 対応している評価関数
 

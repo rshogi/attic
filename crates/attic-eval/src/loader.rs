@@ -19,6 +19,16 @@ use std::path::Path;
 
 use crate::types::{NetDims, NetHeader, NnueError, NnueNetwork, NnueNetworkBuilder};
 
+#[cfg(all(
+    feature = "embedded",
+    feature = "sfnn_progress",
+    not(feature = "sfnn_ka2")
+))]
+mod embedded;
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+mod lanes;
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+use lanes::reorder_lanes_if_sparse;
 mod sha256;
 
 // One version word for every NNUE architecture, so it identifies the format
@@ -167,6 +177,8 @@ fn parse_from_bytes(
     let mut warnings = Vec::new();
     let mut reader = ByteReader::new(bytes);
     let header = read_header(&mut reader, &mut warnings)?;
+    #[cfg(all(feature = "embedded", feature = "sfnn_progress_ek"))]
+    let declares_nine_stacks = header.arch_id.contains("{LayerStack=9}");
     // The builder allocates its arena up front and hands out mutable views, so
     // the ~215 MiB `ft_weights` is decoded straight into its final home.
     let mut builder = NnueNetworkBuilder::with_dims(header, sha256, dims);
@@ -179,59 +191,22 @@ fn parse_from_bytes(
     scale_ft_i16_x2_in_place(builder.ft_biases_mut())?;
     read_i16_block_into(&mut reader, builder.ft_weights_mut())?;
     scale_ft_i16_x2_in_place(builder.ft_weights_mut())?;
-    for i in 0..dims.layer_stacks {
+    #[cfg(all(feature = "embedded", feature = "sfnn_progress_ek"))]
+    embedded::fit_progress_stacks(&reader, &mut builder, dims, declares_nine_stacks)?;
+    for i in 0..builder.layer_stacks() {
         read_network_block(&mut reader, &mut builder, i, &mut warnings)?;
     }
+    #[cfg(all(
+        feature = "embedded",
+        feature = "sfnn_progress",
+        not(any(feature = "sfnn_progress_ek", feature = "sfnn_ka2"))
+    ))]
+    embedded::skip_ninth_stack(&mut reader, dims)?;
     reader.assert_eof()?;
     let net = builder.build();
     #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
     let net = reorder_lanes_if_sparse(net, dims);
     Ok((net, warnings))
-}
-
-/// `net` in the lane order that makes fc_0's sparse input sparser ([`crate::lane_order`]),
-/// where this build runs the sparse fc_0 and `net` has this build's dimensions; otherwise `net`
-/// as the file lays it out. A file read against other dimensions (the loader tests do that)
-/// is never evaluated, and a dense fc_0 gains nothing from the order.
-#[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
-fn reorder_lanes_if_sparse(net: NnueNetwork, dims: &NetDims) -> NnueNetwork {
-    if crate::network::SPARSE_FC_0
-        && dims_match_build(dims)
-        && net.stacks.iter().all(|s| !s.fc_0_weights_col.is_empty())
-    {
-        crate::lane_order::reorder(net)
-    } else {
-        net
-    }
-}
-
-/// Whether `dims` are the dimensions this build evaluates.
-#[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
-fn dims_match_build(dims: &NetDims) -> bool {
-    let own = NetDims::STANDARD;
-    (
-        dims.hidden_size,
-        dims.num_features,
-        dims.layer_stacks,
-        dims.fc_0_output,
-        dims.fc_0_padded_input,
-        dims.fc_1_output,
-        dims.fc_1_padded_input,
-        dims.fc_2_output,
-        dims.fc_2_padded_input,
-        dims.threat_rows,
-    ) == (
-        own.hidden_size,
-        own.num_features,
-        own.layer_stacks,
-        own.fc_0_output,
-        own.fc_0_padded_input,
-        own.fc_1_output,
-        own.fc_1_padded_input,
-        own.fc_2_output,
-        own.fc_2_padded_input,
-        own.threat_rows,
-    )
 }
 
 /// Sirius's file: header, feature transformer (LEB128, at the scale the file holds), the
@@ -421,7 +396,7 @@ fn read_threat_header(reader: &mut ByteReader) -> Result<NetHeader, NnueError> {
         return Err(NnueError::InvalidFormat {
             reason: format!(
                 "header hash {hash:#010x} is not {NNUE_HASH_VALUE:#010x}: this build reads only \
-                 Sirius's threat network (sfnn_halfkahm2_threat_1024_15_64_8gp)"
+                 sfnn_halfkahm2_threat_1024_15_64_8gp"
             ),
         });
     }
@@ -430,7 +405,7 @@ fn read_threat_header(reader: &mut ByteReader) -> Result<NetHeader, NnueError> {
         return Err(NnueError::InvalidFormat {
             reason: format!(
                 "architecture string of {arch_size} bytes: this build reads only the file \
-                 that leaves it empty, as Sirius's does"
+                 that leaves it empty"
             ),
         });
     }
@@ -699,7 +674,7 @@ impl<'a> ByteReader<'a> {
 mod tests {
     use super::*;
 
-    const TEST_DIMS: NetDims = NetDims {
+    pub(super) const TEST_DIMS: NetDims = NetDims {
         hidden_size: 4,
         num_features: 2,
         layer_stacks: 1,
@@ -712,7 +687,7 @@ mod tests {
         threat_rows: 0,
     };
 
-    fn build_valid_bytes(dims: &NetDims, arch: &str) -> Vec<u8> {
+    pub(super) fn build_valid_bytes(dims: &NetDims, arch: &str) -> Vec<u8> {
         build_valid_bytes_arch(dims, arch.as_bytes())
     }
 
@@ -1157,7 +1132,7 @@ mod tests {
             "arch_id={}",
             net.header.arch_id
         );
-        assert_eq!(net.stacks.len(), 9);
+        assert_eq!(net.stacks.len(), NetDims::HALFKA1024.layer_stacks);
         assert!(warnings.is_empty(), "hash mismatches: {warnings:?}");
     }
 }

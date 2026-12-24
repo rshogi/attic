@@ -4,17 +4,24 @@ name: Deployment
 # network shape, and the Browser / Node.js WebAssembly npm package for each
 # network shape, and attaches both to the same GitHub Release.
 #
-#   * push of a tag `v*`            builds everything and creates the release
-#   * workflow_dispatch + release_tag  builds everything and attaches it to the
-#                                      release of that existing tag
+#   * push of a tag `v*`            builds everything and creates a draft release
+#   * workflow_dispatch + release_tag  builds that existing tag's commit and
+#                                      attaches it to the tag's draft release
 #   * workflow_dispatch, no tag     builds everything and only keeps the
 #                                      artefacts (no release)
 #
+# The release stages (commands in `docs/apple.md`):
+#   1. The maintainer packages XCFrameworks and checksums, then commits
+#      the manifest and pushes the tag.
+#   2. This workflow creates the draft with the native and WebAssembly builds.
+#   3. The maintainer uploads exactly the zips and `checksums.txt` of step 1.
+#   4. The maintainer verifies them and publishes everything together.
+# A release that is already published is never changed: the release job fails.
+#
 # What is not here, on purpose:
-#   * PGO. `cargo xtask build-pgo` runs the instrumented binary against a
-#     network file, which a release job does not have, and cannot do so for a
-#     cross-compiled target. Release binaries are plain `--release` builds,
-#     a few percent slower than the PGO build the README describes.
+#   * PGO. `cargo xtask build-pgo` needs a network file, which a release job
+#     does not have, and a target it can run. Release binaries are plain
+#     `--release` builds, a few percent slower than the README's PGO build.
 #   * Evaluation files. The archives hold the engine only; each network shape
 #     reads its own `nn.bin` (and, for some shapes, the files beside it).
 
@@ -24,7 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Attach the builds to the release of this existing tag (e.g. v10.0.0). Empty = build only"
+        description: "Attach the builds to the draft release of this existing tag (e.g. v10.0.4). Empty = build only"
         required: false
         default: ""
 
@@ -44,10 +51,8 @@ jobs:
   # Which network shapes to build: all shipped shapes. The `synn_` shapes are
   # Manaka's own and are not shipped.
   #
-  # From 10.0.0 every shape searches as YaneuraOu 10.00beta without naming
-  # `yo10` (it is implied by the shape), except Rijin and p2shogi, which keep
-  # the search of the engine they come from. 9.96 builds stay on the v9.96.x
-  # releases.
+  # From 10.0.0 every shape but `txd768` and `opnkh1024` searches as YaneuraOu
+  # 10.00beta without naming `yo10` (the shape implies it).
   #
   # Both build matrices come from `.github/matrix.json` through `.github/matrix.jq`.
   # The `wasm` one lists `scripts/build-wasm.sh` variants: one npm package per
@@ -60,14 +65,16 @@ jobs:
       native: ${{ steps.plan.outputs.native }}
       native_nets: ${{ steps.plan.outputs.native_nets }}
       wasm: ${{ steps.plan.outputs.wasm }}
+      sha: ${{ steps.plan.outputs.sha }}
     steps:
+      # A manual run may start from any ref: with `release_tag`, check out that tag.
       - uses: actions/checkout@v7
+        with: { ref: "${{ inputs.release_tag != '' && format('refs/tags/{0}', inputs.release_tag) || '' }}" }
       - name: Validate release tag and version
         if: >-
           (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
           (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         env:
-          EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
@@ -82,39 +89,33 @@ jobs:
             echo "Cargo.toml version ($cargo_version) does not match release tag ($tag)" >&2
             exit 1
           fi
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null
-          fi
       - id: plan
         run: |
           matrices="$(jq -c -f .github/matrix.jq .github/matrix.json)"
           native="$(jq -ce .native <<<"$matrices")"
           native_nets="$(jq -ce .native_nets <<<"$matrices")"
           wasm="$(jq -ce .wasm <<<"$matrices")"
-          printf '%s\n' "native=$native" "native_nets=$native_nets" "wasm=$wasm" >> "$GITHUB_OUTPUT"
+          sha="$(git rev-parse HEAD)"
+          printf '%s\n' "native=$native" "native_nets=$native_nets" "wasm=$wasm" "sha=$sha" >> "$GITHUB_OUTPUT"
 
   build:
     name: build (${{ matrix.platform }})
     needs: plan
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    # One job per platform builds every shipped network in sequence. Keeping all
-    # the networks inside one job acquires one runner per platform, not one per
-    # platform and network, and reuses compiled dependencies across networks in
-    # the same `target/`.
+    # One job per platform builds every shipped network in sequence: one runner
+    # per platform, and compiled dependencies are reused in the same `target/`.
     #
-    # `.cargo/config.toml` compiles for the host CPU, which is wrong for a
-    # binary that runs elsewhere. `RUSTFLAGS` overrides it, so each
-    # platform names the baseline it needs.
+    # `.cargo/config.toml` compiles for the host CPU, wrong for a binary that runs
+    # elsewhere. `RUSTFLAGS` overrides it: each platform names its baseline.
     #
-    # x86-64-v3 is AVX2, which every x86-64 CPU since Haswell (2013) and
-    # Zen 1 has, and is the level the AVX2 kernels are selected at. It is
-    # not AVX-512: that needs its own build, and is not shipped yet.
+    # x86-64-v3 is AVX2 (Haswell, Zen 1 and later), the level the AVX2 kernels
+    # are selected at. AVX-512 needs its own build, and is not shipped yet.
     #
     # `generic` rather than an empty value, so `.cargo/config.toml`'s
     # `native` cannot apply to a target the build host is not.
     #
-    # On arm64, `aonly1024`, `threat32` and `p2shogi` have NEON kernels (not
+    # On arm64, `aonly1024`, `threat32` and `opnkh1024` have NEON kernels (not
     # necessarily for every layer). The other networks take the scalar path, so
     # they work and are slow. `aonly1024` detects `dotprod` at run time;
     # `threat32` needs it at build time, which `apple-m1` enables and `generic`
@@ -128,6 +129,7 @@ jobs:
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@v7
+        with: { ref: "${{ needs.plan.outputs.sha }}" }
       - uses: ./.github/actions/setup-rust
       - name: Add the target
         shell: bash
@@ -199,6 +201,7 @@ jobs:
       RUSTFLAGS: ""
     steps:
       - uses: actions/checkout@v7
+        with: { ref: "${{ needs.plan.outputs.sha }}" }
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -255,6 +258,24 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: echo "tag=${RELEASE_TAG:-$REF_NAME}" >> "$GITHUB_OUTPUT"
+      # Manual runs and re-runs may only fill a draft. A failed API call fails the
+      # step, so an unknown state is never treated as "not published".
+      - name: Refuse a published release or a moved tag
+        env:
+          BUILT_SHA: ${{ needs.plan.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          published="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
+            jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag and (.draft | not)) | .html_url')"
+          if [ -n "$published" ]; then
+            echo "::error::The release for $TAG is already published: $published" >&2
+            exit 1
+          fi
+          tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)"
+          test "$tagged" = "$BUILT_SHA" ||
+            { echo "::error::$TAG points to $tagged, but the builds are from $BUILT_SHA" >&2; exit 1; }
       - uses: actions/download-artifact@v8
         with:
           pattern: attic-*
@@ -318,53 +339,59 @@ jobs:
       - name: Write the release notes
         run: |
           cat > notes.md <<'EOF'
-          Engine builds only, for Windows, macOS and Linux and for browsers and Node.js:
+          Engine builds only, for Windows, macOS and Linux, for browsers and Node.js, and for iOS:
 
           - `attic-<version>-<platform>-<network>.tar.gz`: the native engine. Each archive holds `attic`, the licence and the README.
           - `rshogi-attic-wasm-<package>-<version>.tgz`: the WebAssembly engine as an npm package (`@rshogi/attic-wasm-<package>`). In a browser it needs SharedArrayBuffer, so serve the JS and WASM with COOP `same-origin` and COEP `require-corp`.
+          - `<product>.xcframework.zip`: the engine for Swift apps, as 15 dynamic XCFrameworks for iOS 18 or later (arm64 device and arm64 simulator). Add them with SwiftPM: `.package(url: "https://github.com/rshogi/attic.git", exact: "<version>")`, then the `AtticEngines` product or one product from the table below. See `docs/apple.md`.
 
-          Every `.tar.gz` and `.tgz` has a matching `.sha256` file.
+          Every `.tar.gz` and `.tgz` has a matching `.sha256` file. The SHA-256 of every XCFramework zip is listed in `checksums.txt`.
 
           Pick the build whose network matches the evaluation file you have; the engine refuses any other `nn.bin`.
 
-          | network | WASM package | evaluation file |
-          | --- | --- | --- |
-          | `kp256` | `kp256` | `nn.bin` for `nnue_kp_256x2_32_32` |
-          | `halfkp128` | `halfkp128` | `nn.bin` for `nnue_halfkp_128x2_32_32` |
-          | `halfkp256` | `halfkp256` | `nn.bin` for `nnue_halfkp_256x2_32_32` |
-          | `halfkp768` | `halfkp768` | `nn.bin` for `nnue_halfkp_768x2_16_64` |
-          | `sfnn1536` | `sfnn1536` | `nn.bin` for `sfnn_halfkahm2_1536_15_32_k3k3` |
-          | `sfnn1024` | `halfka1024` | `nn.bin` and `progress.bin` for `sfnn_halfkahm2_1024_15_64_progress8kpabs` |
-          | `sfnn1024ek` | `halfka1024ek` | `nn.bin` and `progress.bin` for `sfnn_halfkahm2_1024_15_64_progress8ek` |
-          | `sfnn2304` | `halfka2304` | `nn.bin` and `progress.bin` for `sfnn_halfkahm2_2304_15_64_progress8ek` |
-          | `ka2048` | `ka2048` | `nn.bin` and `progress.bin` for `sfnn_ka2_2048_8_64_progress8x` |
-          | `ka4096` | `ka4096` | `nn.bin` and `progress.bin` for `sfnn_ka2_4096_8_64_progress8x` |
-          | `sirius` | `sirius` | `nn.bin` for `sfnn_halfkahm2_threat_1024_15_64_8gp` (Sirius) |
-          | `rijin` | `rijin` | `nn.bin` for `sfnn_halfkahm2txd_768_15_32_k3k3` (Rijin 1.0) |
-          | `p2shogi` | `p2shogi` | `nn.bin`, `opn.bin`, `kh.bin`, `progress.bin` for `p2nnue_halfkahm_1024_15_32_opn_kh` (p2shogi v9) |
-          | `threat32` | `threat32` | Single-file `nn.bin` for `sfnn_halfkahm2_threat_1024_32_32_progress8` (the older five-file layout is also supported) |
-          | `aonly1024` | `aonly1024` | `nn.bin`: an external `RSNNPKG` v1 package for `aonly1024_i8_progress8_v1`, the `aonly_1024_i8_progress8` Cargo feature (copy a `.rsnn` file to `nn.bin`; see `docs/aonly.md`) |
+          | network | WASM package | XCFramework product | evaluation file |
+          | --- | --- | --- | --- |
+          | `kp256` | `kp256` | `kp256x2_32_32` | `nn.bin` for `nnue_kp_256x2_32_32` |
+          | `halfkp128` | `halfkp128` | `halfkp128x2_32_32` | `nn.bin` for `nnue_halfkp_128x2_32_32` |
+          | `halfkp256` | `halfkp256` | `halfkp256x2_32_32` | `nn.bin` for `nnue_halfkp_256x2_32_32` |
+          | `halfkp768` | `halfkp768` | `halfkp768x2_16_64` | `nn.bin` for `nnue_halfkp_768x2_16_64` |
+          | `sfnn1536` | `sfnn1536` | `halfkahm2_1536_15_32_k3k3` | `nn.bin` for `sfnn_halfkahm2_1536_15_32_k3k3` |
+          | `sfnn1024` | `halfka1024` | `halfkahm2_1024_15_64_progress8kpabs` | `nn.bin` and `progress.bin` for `sfnn_halfkahm2_1024_15_64_progress8kpabs` |
+          | `sfnn1024ek` | `halfka1024ek` | `halfkahm2_1024_15_64_progress8ek` | `nn.bin` and `progress.bin` for `sfnn_halfkahm2_1024_15_64_progress8ek` |
+          | `sfnn2304` | `halfka2304` | `halfkahm2_2304_15_64_progress8ek` | `nn.bin` and `progress.bin` for `sfnn_halfkahm2_2304_15_64_progress8ek` |
+          | `ka2048` | `ka2048` | `ka2_2048_8_64_progress8x` | `nn.bin` and `progress.bin` for `sfnn_ka2_2048_8_64_progress8x` |
+          | `ka4096` | `ka4096` | `ka2_4096_8_64_progress8x` | `nn.bin` and `progress.bin` for `sfnn_ka2_4096_8_64_progress8x` |
+          | `threat15` | `threat15` | `halfkahm2_threat_1024_15_64_8gp` | `nn.bin` for `sfnn_halfkahm2_threat_1024_15_64_8gp` |
+          | `txd768` | `txd768` | `halfkahm2txd_768_15_32_k3k3` | `nn.bin` for `sfnn_halfkahm2txd_768_15_32_k3k3` |
+          | `opnkh1024` | `opnkh1024` | `halfkahm_1024_15_32_opn_kh` | `nn.bin`, `opn.bin`, `kh.bin`, `progress.bin` for `p2nnue_halfkahm_1024_15_32_opn_kh` |
+          | `threat32` | `threat32` | `halfkahm2_threat_1024_32_32_progress8` | Single-file `nn.bin` for `sfnn_halfkahm2_threat_1024_32_32_progress8` (the older five-file layout is also supported) |
+          | `aonly1024` | `aonly1024` | `aonly_1024_i8_progress8` | `nn.bin`: an external `RSNNPKG` v1 package for `aonly1024_i8_progress8_v1`, the `aonly_1024_i8_progress8` Cargo feature (copy a `.rsnn` file to `nn.bin`; see `docs/aonly.md`) |
 
-          Evaluation files are not included. For the native engine, put the file in `eval/` next to where the engine starts, or point `EvalDir` at it.
+          From 10.0.4, the native archives and WebAssembly packages of three networks are named after their architecture: `threat15`, `txd768` and `opnkh1024`. Only the names changed; find yours by the evaluation file column, and update any download script or `@rshogi/attic-wasm-<package>` import that used the earlier name. The Cargo features and evaluation files are the same.
+
+          `halfkp128` (XCFramework `halfkp128x2_32_32`) is the legacy HalfKP128 network, `nnue_halfkp_128x2_32_32`.
+
+          Evaluation files are not included. For the native engine, put the file in `eval/` next to where the engine starts, or point `EvalDir` at it. For an XCFramework, set `EvalDir` to the absolute path of the directory that holds the file.
 
           Search:
 
-          - Every network except `rijin` and `p2shogi` searches as YaneuraOu 10.00beta (see `docs/yaneuraou-10.md`). `rijin` and `p2shogi` keep the search of Rijin 1.0 and p2shogi v9.
-          - The YaneuraOu 9.96-compatible builds are the archives of the v9.96.x releases.
+          - Every network except `txd768` and `opnkh1024` searches as YaneuraOu 10.00beta (see `docs/yaneuraou-10.md`). `txd768` and `opnkh1024` keep their own search profiles (see `docs/compatibility.md`).
 
           Limits:
 
           - The native engines are plain `--release` builds, not the `cargo xtask build-pgo` LLVM PGO build described in `docs/performance.md`.
           - x86-64 builds target x86-64-v3 (AVX2). There is no AVX-512 build.
-          - On arm64, `aonly1024`, `threat32` and `p2shogi` have NEON kernels (not necessarily for every layer); the other networks run the scalar path. The dense layers and output dot product of `threat32` are scalar on Linux and Windows arm64.
+          - On arm64, `aonly1024`, `threat32` and `opnkh1024` have NEON kernels (not necessarily for every layer); the other networks run the scalar path. The dense layers and output dot product of `threat32` are scalar on Linux and Windows arm64.
           - The WebAssembly packages target `wasm32-unknown-emscripten` with SIMD128 and threads. `aonly1024` uses standard SIMD128 for inference without relaxed SIMD.
           - See `docs/yaneuraou-10.md` for the 10.00beta verification results and `docs/compatibility.md` for the 9.96 ones.
-          - Verify a download with the matching `.sha256` file.
+          - The XCFrameworks have no macOS or x86_64 simulator slice.
+          - Verify a download with the matching `.sha256` file, or with `checksums.txt` for the XCFramework zips.
           EOF
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: "Attic ${{ steps.tag.outputs.tag }}"
+          draft: true
           body_path: notes.md
           files: |
             dist/*.tar.gz

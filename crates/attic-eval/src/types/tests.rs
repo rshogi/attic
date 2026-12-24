@@ -182,7 +182,7 @@ fn layer_stacks_matches_shape() {
     ))]
     assert_eq!(
         LAYER_STACKS,
-        if cfg!(all(feature = "yo10", feature = "sfnn_progress")) {
+        if cfg!(all(feature = "yo10", feature = "sfnn_progress")) && !ENTERING_KING_STACK {
             8
         } else {
             9
