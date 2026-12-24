@@ -32,6 +32,7 @@ fn backend_is_the_expected_one() {
     let known: &[&str] = cfg_select! {
         target_arch = "aarch64" => { &["neon-dotprod", "neon"] }
         target_arch = "x86_64" => { &["avx2", "scalar"] }
+        all(target_arch = "wasm32", target_feature = "simd128") => { &["wasm-simd128"] }
         _ => { &["scalar"] }
     };
     assert!(known.contains(&name), "{name}");
@@ -224,7 +225,7 @@ fn check_all<const IN: usize>(weights: &[i8], bias: &[i32; HIDDEN], input: &[u8;
 fn dense_matches_scalar() {
     let mut rng = Rng(3);
     // Even and odd list lengths, from none to all 256 groups.
-    for count in [0, 1, 2, 3, 7, 64, 127, 128, 175, 176, 177, 255, 256].repeat(8) {
+    for count in [0, 1, 2, 3, 7, 64, 127, 128, 129, 175, 176, 177, 255, 256].repeat(8) {
         let mut input = [0; WIDTH];
         let skip = rng.next() as usize % GROUPS;
         for k in 0..count {

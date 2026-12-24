@@ -357,7 +357,7 @@ jobs:
           - The native engines are plain `--release` builds, not the `cargo xtask build-pgo` LLVM PGO build described in `docs/performance.md`.
           - x86-64 builds target x86-64-v3 (AVX2). There is no AVX-512 build.
           - On arm64, `aonly1024`, `threat32` and `p2shogi` have NEON kernels (not necessarily for every layer); the other networks run the scalar path. The dense layers and output dot product of `threat32` are scalar on Linux and Windows arm64.
-          - The WebAssembly packages target `wasm32-unknown-emscripten` with SIMD128 and threads. `aonly1024` has no hand-written SIMD128 kernels and runs its scalar code.
+          - The WebAssembly packages target `wasm32-unknown-emscripten` with SIMD128 and threads. `aonly1024` uses standard SIMD128 for inference without relaxed SIMD.
           - See `docs/yaneuraou-10.md` for the 10.00beta verification results and `docs/compatibility.md` for the 9.96 ones.
           - Verify a download with the matching `.sha256` file.
           EOF

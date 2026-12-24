@@ -5,6 +5,7 @@
 //! * `aarch64`: [`neon`]. The dense layers and the dot product use `sdot` when the CPU has
 //!   `dotprod` and widening multiplies when it does not.
 //! * `x86_64`: [`avx2`] when the CPU has it, else [`scalar`].
+//! * `wasm32` built with `simd128`: [`wasm`].
 //! * anything else: [`scalar`].
 //!
 //! CPU features the build enables are assumed. The others are detected at run time, so a
@@ -36,6 +37,8 @@ mod neon;
 pub(crate) mod scalar;
 #[cfg(test)]
 mod tests;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm;
 
 /// Four-byte input groups of the first dense layer.
 pub(crate) const GROUPS: usize = WIDTH / 4;
@@ -73,7 +76,11 @@ impl Default for PooledInput {
 }
 
 /// For every 8-bit mask, the positions of its set bits in ascending order, then zeros.
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 static MASK_POSITIONS: [[u16; 8]; 256] = {
     let mut table = [[0; 8]; 256];
     let mut mask = 0;
@@ -131,6 +138,9 @@ macro_rules! dispatch {
                 } else {
                     scalar::$kernel $(::<$generic>)? ($($arg),*)
                 }
+            }
+            all(target_arch = "wasm32", target_feature = "simd128") => {
+                wasm::$kernel $(::<$generic>)? ($($arg),*)
             }
             _ => { scalar::$kernel $(::<$generic>)? ($($arg),*) }
         }
@@ -199,7 +209,8 @@ pub(crate) fn dot128(weights: &[i8; FC2_INPUTS], input: &[u8; FC2_INPUTS]) -> i3
     dispatch!(dot128(weights, input))
 }
 
-/// The backend this process runs: `neon-dotprod`, `neon`, `avx2` or `scalar`.
+/// The backend this process runs: `neon-dotprod`, `neon`, `avx2`, `wasm-simd128` or
+/// `scalar`.
 #[allow(dead_code)]
 pub(crate) fn backend_name() -> &'static str {
     dispatch!(backend_name())
