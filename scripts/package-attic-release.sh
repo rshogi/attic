@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Turn the built `Frameworks/*.xcframework` into release artifacts:
 #
-#   <output>/<name>.xcframework.zip   one per neural network shape (10)
+#   <output>/<name>.xcframework.zip   one per neural network shape (11)
 #   <output>/checksums.txt            SHA-256 of each zip
 #   <output>/Package.swift            URL-based SwiftPM manifest
 #
@@ -35,6 +35,7 @@ NAMES=(
   ka2_4096_8_64_progress8x
   halfkahm2_2304_15_64_progress8ek
   halfkahm_1024_15_32_opn_kh
+  halfkahm2_threat_1024_32_32_progress8
 )
 
 die() { echo "error: $*" >&2; exit 1; }

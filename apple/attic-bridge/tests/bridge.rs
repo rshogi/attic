@@ -32,6 +32,7 @@ fn arch_id_matches_the_selected_feature() {
         (cfg!(feature = "sfnn_ka2_4096_8_64_progress8x"), "sfnn_ka2_4096_8_64_progress8x"),
         (cfg!(feature = "sfnn_halfkahm2_2304_15_64_progress8ek"), "sfnn_halfkahm2_2304_15_64_progress8ek"),
         (cfg!(feature = "p2nnue_halfkahm_1024_15_32_opn_kh"), "p2nnue_halfkahm_1024_15_32_opn_kh"),
+        (cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"), "sfnn_halfkahm2_threat_1024_32_32_progress8"),
     ]
     .into_iter()
     .find_map(|(enabled, id)| enabled.then_some(id))

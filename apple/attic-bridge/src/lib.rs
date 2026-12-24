@@ -35,6 +35,7 @@ use channel_io::UserData;
     feature = "sfnn_ka2_4096_8_64_progress8x",
     feature = "sfnn_halfkahm2_2304_15_64_progress8ek",
     feature = "p2nnue_halfkahm_1024_15_32_opn_kh",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
 )))]
 compile_error!("select one network shape feature (see `[features]` in Cargo.toml)");
 
@@ -64,6 +65,8 @@ const ARCH_ID: &CStr = c"sfnn_ka2_4096_8_64_progress8x";
 const ARCH_ID: &CStr = c"sfnn_halfkahm2_2304_15_64_progress8ek";
 #[cfg(feature = "p2nnue_halfkahm_1024_15_32_opn_kh")]
 const ARCH_ID: &CStr = c"p2nnue_halfkahm_1024_15_32_opn_kh";
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+const ARCH_ID: &CStr = c"sfnn_halfkahm2_threat_1024_32_32_progress8";
 
 /// Opaque `ArtemisEngineHandle *` as seen from C.
 pub type ArtemisEngineHandle = EngineHandle;

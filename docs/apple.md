@@ -1,6 +1,6 @@
 # Apple プラットフォーム向けパッケージ（AtticEngines）
 
-ニューラルネットワークの構成ごとに 1 つ、計 10 個の動的 `.xcframework` を SwiftPM で配布します。
+ニューラルネットワークの構成ごとに 1 つ、計 11 個の動的 `.xcframework` を SwiftPM で配布します。
 HCE は手元でのビルドだけに対応し、リリースにも SwiftPM プロダクトにも含めません。
 C ABI は `apple/attic-bridge/include/artemis_attic.h` です。
 対象は iOS 18 以降の arm64 実機と arm64 シミュレータです。
@@ -20,24 +20,22 @@ C ABI は `apple/attic-bridge/include/artemis_attic.h` です。
 framework、モジュール、SwiftPM プロダクトは同じ名前で、すべて小文字です。
 ビルドスクリプトの `--variant` には左の短い名前を指定します。
 
-| `--variant` | 名前                                  |
-| ----------- | ------------------------------------- |
-| `HCE`       | `hce_mobility107_57`（配布対象外）    |
-| `HalfKP256` | `halfkp256x2_32_32`                   |
-| `SFNN1536`  | `halfkahm2_1536_15_32_k3k3`           |
-| `KP256`     | `kp256x2_32_32`                       |
-| `HalfKP768` | `halfkp768x2_16_64`                   |
-| `Sirius`    | `halfkahm2_threat_1024_15_64_8gp`     |
-| `Nagisa3`   | `halfkahm2_1024_15_64_progress8kpabs` |
-| `KA2048`    | `ka2_2048_8_64_progress8x`            |
-| `KA4096`    | `ka2_4096_8_64_progress8x`            |
-| `Nagisa4`   | `halfkahm2_2304_15_64_progress8ek`    |
-| `P2Shogi`   | `halfkahm_1024_15_32_opn_kh`          |
+| `--variant` | 名前                                    |
+| ----------- | --------------------------------------- |
+| `HCE`       | `hce_mobility107_57`（配布対象外）      |
+| `HalfKP256` | `halfkp256x2_32_32`                     |
+| `SFNN1536`  | `halfkahm2_1536_15_32_k3k3`             |
+| `KP256`     | `kp256x2_32_32`                         |
+| `HalfKP768` | `halfkp768x2_16_64`                     |
+| `Sirius`    | `halfkahm2_threat_1024_15_64_8gp`       |
+| `Nagisa3`   | `halfkahm2_1024_15_64_progress8kpabs`   |
+| `KA2048`    | `ka2_2048_8_64_progress8x`              |
+| `KA4096`    | `ka2_4096_8_64_progress8x`              |
+| `Nagisa4`   | `halfkahm2_2304_15_64_progress8ek`      |
+| `P2Shogi`   | `halfkahm_1024_15_32_opn_kh`            |
+| `Threat32`  | `halfkahm2_threat_1024_32_32_progress8` |
 
 `CFBundleIdentifier` は `org.rshogi.attic.` に名前を続け、`_` を `-` に置き換えたものです。
-`10.0.2-apple.1` の `ArtemisAttic*` という名前は `10.0.2-apple.2` で、
-`10.0.2-apple.2` の `halfKP` や `halfKAhm2` のように大文字を含む名前と HCE の配布は
-`10.0.2-apple.3` で廃止しました。
 C ABI のシンボル（`artemis_attic_*`）とヘッダー名は変わりません。
 
 ## ビルド
@@ -47,7 +45,7 @@ Xcode と rustup が必要です。ターゲットはリポジトリ内で追加
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-scripts/build-attic-xcframeworks.sh              # 11 構成 + HCE の macOS host dylib
+scripts/build-attic-xcframeworks.sh              # 12 構成 + HCE の macOS host dylib
 scripts/build-attic-xcframeworks.sh --variant HCE --skip-host
 scripts/build-attic-xcframeworks.sh --all-host   # 全構成の host dylib も作る
 ```
@@ -71,7 +69,7 @@ HCE は `Frameworks/hce_mobility107_57.xcframework` に出力されます。使�
 タグには `v` を付けません（`v*` はエンジン本体のリリースワークフローを起動します）。
 
 ```sh
-tag=10.0.2-apple.3
+tag=10.0.2-apple
 scripts/build-attic-xcframeworks.sh --skip-host
 scripts/package-attic-release.sh \
   --base-url "https://github.com/rshogi/attic/releases/download/$tag" \
@@ -88,11 +86,11 @@ gh release create "$tag" --verify-tag --latest=false \
 zip は再生成するとチェックサムが変わります。アップロードするのは、コミットした
 `Package.swift` を生成したときの `dist/apple/` のファイルそのものにしてください。
 
-利用側はバージョンを完全一致で指定します。`10.0.2-apple.3` はプレリリース扱いのため、
+利用側はバージョンを完全一致で指定します。`10.0.2-apple` はプレリリース扱いのため、
 `from: "10.0.2"` では選ばれません。
 
 ```swift
-.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.2-apple.3")
+.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.2-apple")
 // .product(name: "AtticEngines", package: "attic")
 ```
 

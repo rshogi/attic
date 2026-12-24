@@ -2,18 +2,19 @@
 # Build the embedded attic engine as one dynamic `.xcframework` per network
 # shape, plus a macOS host dylib for integration tests on this machine.
 #
-#   --variant  xcframework / module name            Cargo feature (network ID)
-#   HCE        hce_mobility107_57                   hce_mobility_107_57
-#   HalfKP256  halfkp256x2_32_32                    nnue_halfkp_256x2_32_32
-#   SFNN1536   halfkahm2_1536_15_32_k3k3            sfnn_halfkahm2_1536_15_32_k3k3
-#   KP256      kp256x2_32_32                        nnue_kp_256x2_32_32
-#   HalfKP768  halfkp768x2_16_64                    nnue_halfkp_768x2_16_64
-#   Sirius     halfkahm2_threat_1024_15_64_8gp      sfnn_halfkahm2_threat_1024_15_64_8gp
-#   Nagisa3    halfkahm2_1024_15_64_progress8kpabs  sfnn_halfkahm2_1024_15_64_progress8kpabs
-#   KA2048     ka2_2048_8_64_progress8x             sfnn_ka2_2048_8_64_progress8x
-#   KA4096     ka2_4096_8_64_progress8x             sfnn_ka2_4096_8_64_progress8x
-#   Nagisa4    halfkahm2_2304_15_64_progress8ek     sfnn_halfkahm2_2304_15_64_progress8ek
-#   P2Shogi    halfkahm_1024_15_32_opn_kh           p2nnue_halfkahm_1024_15_32_opn_kh
+#   --variant  xcframework / module name              Cargo feature (network ID)
+#   HCE        hce_mobility107_57                     hce_mobility_107_57
+#   HalfKP256  halfkp256x2_32_32                      nnue_halfkp_256x2_32_32
+#   SFNN1536   halfkahm2_1536_15_32_k3k3              sfnn_halfkahm2_1536_15_32_k3k3
+#   KP256      kp256x2_32_32                          nnue_kp_256x2_32_32
+#   HalfKP768  halfkp768x2_16_64                      nnue_halfkp_768x2_16_64
+#   Sirius     halfkahm2_threat_1024_15_64_8gp        sfnn_halfkahm2_threat_1024_15_64_8gp
+#   Nagisa3    halfkahm2_1024_15_64_progress8kpabs    sfnn_halfkahm2_1024_15_64_progress8kpabs
+#   KA2048     ka2_2048_8_64_progress8x               sfnn_ka2_2048_8_64_progress8x
+#   KA4096     ka2_4096_8_64_progress8x               sfnn_ka2_4096_8_64_progress8x
+#   Nagisa4    halfkahm2_2304_15_64_progress8ek       sfnn_halfkahm2_2304_15_64_progress8ek
+#   P2Shogi    halfkahm_1024_15_32_opn_kh             p2nnue_halfkahm_1024_15_32_opn_kh
+#   Threat32   halfkahm2_threat_1024_32_32_progress8  sfnn_halfkahm2_threat_1024_32_32_progress8
 #
 # HCE is a local-only build: `scripts/package-attic-release.sh` and the SwiftPM
 # manifests leave it out, so consumers copy its xcframework by hand.
@@ -38,7 +39,7 @@
 # ignored). Host dylibs never leave this machine and keep the inherited flags.
 #
 # Usage: scripts/build-attic-xcframeworks.sh [--variant <name>]... [--skip-host] [--all-host]
-#   <name>: HCE HalfKP256 SFNN1536 KP256 HalfKP768 Sirius Nagisa3 KA2048 KA4096 Nagisa4 P2Shogi
+#   <name>: HCE HalfKP256 SFNN1536 KP256 HalfKP768 Sirius Nagisa3 KA2048 KA4096 Nagisa4 P2Shogi Threat32
 set -euo pipefail
 
 # Homebrew's cargo is broken on some machines; always prefer rustup's.
@@ -61,7 +62,7 @@ _artemis_attic_create
 _artemis_attic_destroy
 _artemis_attic_send"
 
-ALL_VARIANTS=(HCE HalfKP256 SFNN1536 KP256 HalfKP768 Sirius Nagisa3 KA2048 KA4096 Nagisa4 P2Shogi)
+ALL_VARIANTS=(HCE HalfKP256 SFNN1536 KP256 HalfKP768 Sirius Nagisa3 KA2048 KA4096 Nagisa4 P2Shogi Threat32)
 feature_for() {
   case "$1" in
     HCE) echo hce_mobility_107_57 ;;
@@ -75,6 +76,7 @@ feature_for() {
     KA4096) echo sfnn_ka2_4096_8_64_progress8x ;;
     Nagisa4) echo sfnn_halfkahm2_2304_15_64_progress8ek ;;
     P2Shogi) echo p2nnue_halfkahm_1024_15_32_opn_kh ;;
+    Threat32) echo sfnn_halfkahm2_threat_1024_32_32_progress8 ;;
     *) echo "unknown variant: $1" >&2; return 1 ;;
   esac
 }
@@ -94,6 +96,7 @@ name_for() {
     KA4096) echo ka2_4096_8_64_progress8x ;;
     Nagisa4) echo halfkahm2_2304_15_64_progress8ek ;;
     P2Shogi) echo halfkahm_1024_15_32_opn_kh ;;
+    Threat32) echo halfkahm2_threat_1024_32_32_progress8 ;;
     *) echo "unknown variant: $1" >&2; return 1 ;;
   esac
 }
