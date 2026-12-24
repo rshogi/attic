@@ -1,0 +1,58 @@
+[package]
+name = "artemis-attic-bridge"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "C ABI bridge embedding the attic USI engine in Apple apps"
+publish = false
+
+# A standalone workspace: attic's own members and profile do not apply here. Its
+# `.cargo/config.toml` (`-C target-cpu=native`) would, because Cargo reads every config from
+# the working directory up, so `.cargo/config.toml` beside this file replaces those flags for
+# the Apple targets. Run Cargo from this directory.
+[workspace]
+
+[lib]
+name = "artemis_attic"
+# `cdylib` is the shipped `.framework` binary; `rlib` lets `cargo test` link the
+# C ABI directly.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+attic-protocol = { path = "../../crates/attic-protocol", features = ["embedded"] }
+# `.db` → `.ybb` book conversion: `sfen_pack` / `parse_usi_move`.
+attic-state = { path = "../../crates/attic-state", default-features = false }
+# Streaming readers for the published book archives: ZIP (deflate) and 7z (LZMA).
+sevenz-rust2 = { version = "0.29", default-features = false }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+# Probes converted books exactly as the engine does.
+attic-storage = { path = "../../crates/attic-storage" }
+# Fixture archives: ZIP (deflate) and 7z (LZMA1) writers.
+sevenz-rust2 = { version = "0.29", default-features = false, features = ["compress"] }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# Exactly one network shape per build (one `.xcframework` per shape).
+[features]
+hce_mobility_107_57 = ["attic-protocol/hce_mobility_107_57"]
+nnue_halfkp_256x2_32_32 = ["attic-protocol/nnue_halfkp_256x2_32_32"]
+sfnn_halfkahm2_1536_15_32_k3k3 = ["attic-protocol/sfnn_halfkahm2_1536_15_32_k3k3"]
+nnue_kp_256x2_32_32 = ["attic-protocol/nnue_kp_256x2_32_32"]
+nnue_halfkp_768x2_16_64 = ["attic-protocol/nnue_halfkp_768x2_16_64"]
+sfnn_halfkahm2_threat_1024_15_64_8gp = ["attic-protocol/sfnn_halfkahm2_threat_1024_15_64_8gp"]
+sfnn_halfkahm2_1024_15_64_progress8kpabs = ["attic-protocol/sfnn_halfkahm2_1024_15_64_progress8kpabs"]
+sfnn_ka2_2048_8_64_progress8x = ["attic-protocol/sfnn_ka2_2048_8_64_progress8x"]
+sfnn_ka2_4096_8_64_progress8x = ["attic-protocol/sfnn_ka2_4096_8_64_progress8x"]
+sfnn_halfkahm2_2304_15_64_progress8ek = ["attic-protocol/sfnn_halfkahm2_2304_15_64_progress8ek"]
+p2nnue_halfkahm_1024_15_32_opn_kh = ["attic-protocol/p2nnue_halfkahm_1024_15_32_opn_kh"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# Matches upstream attic: a helper-thread panic under `unwind` would park
+# `HelperSlot::collect` / `ThreadPool::drop` forever. Cargo ignores this for
+# test targets, so `cargo test --release` still unwinds.
+panic = "abort"
+strip = "symbols"

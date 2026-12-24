@@ -7,8 +7,6 @@
 //! FT layer is never called "L1". In the identifiers below, L1 = `fc_0`,
 //! L2 = `fc_1`, L3 = `fc_2`.
 
-use std::fmt;
-
 // Only the quantised shapes lay their weights out in an arena.
 #[cfg(not(any(
     feature = "sym",
@@ -17,6 +15,9 @@ use std::fmt;
     feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
 )))]
 use attic_storage::{ArenaLayout, ArenaSlice, LargePageArena, Section};
+
+mod error;
+pub use error::NnueError;
 
 // Exactly one shape is selected at build time. `cfg` cannot count, so the
 // exclusion is spelled as a chain: each guard names one shape against every
@@ -387,11 +388,22 @@ pub const NUM_FEATURES: usize = 73_305;
     feature = "sfnn",
     not(any(feature = "sfnn_threat", feature = "sfnn_ka2"))
 ))]
-pub const LAYER_STACKS: usize = if cfg!(all(feature = "yo10", feature = "sfnn_progress")) {
-    8
-} else {
-    9
-};
+pub const LAYER_STACKS: usize =
+    if cfg!(all(feature = "yo10", feature = "sfnn_progress")) && !ENTERING_KING_STACK {
+        8
+    } else {
+        9
+    };
+/// Whether mutual entering kings have a ninth stack of their own in this build. 10.00beta gives
+/// `progress8ek` eight stacks; an embedded host reads the nine NAGISA V4 is published with.
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+)))]
+pub(crate) const ENTERING_KING_STACK: bool =
+    cfg!(feature = "sfnn_progress_ek") && (cfg!(feature = "embedded") || !cfg!(feature = "yo10"));
 /// Sirius's file carries eight stacks, picked by an integer game-phase sum.
 #[cfg(any(feature = "sfnn_threat", feature = "sfnn_ka2"))]
 pub const LAYER_STACKS: usize = 8;
@@ -594,7 +606,11 @@ impl NetDims {
     pub const HALFKA2304: NetDims = NetDims {
         hidden_size: 2_304,
         num_features: 73_305,
-        layer_stacks: if cfg!(feature = "yo10") { 8 } else { 9 },
+        layer_stacks: if cfg!(feature = "yo10") && !ENTERING_KING_STACK {
+            8
+        } else {
+            9
+        },
         fc_0_output: 16,
         fc_0_padded_input: 2_304,
         fc_1_output: 64,
@@ -620,7 +636,11 @@ impl NetDims {
     pub const HALFKA1024: NetDims = NetDims {
         hidden_size: 1_024,
         num_features: 73_305,
-        layer_stacks: if cfg!(feature = "yo10") { 8 } else { 9 },
+        layer_stacks: if cfg!(feature = "yo10") && !ENTERING_KING_STACK {
+            8
+        } else {
+            9
+        },
         fc_0_output: 16,
         fc_0_padded_input: 1_024,
         fc_1_output: 64,
@@ -1339,57 +1359,16 @@ impl NnueNetworkBuilder {
         self.layout.stacks.len()
     }
 
+    /// Drop the last stack, for a file that ends without the entering-king one. Its zeroed
+    /// arena section stays reserved and is never viewed.
+    #[cfg(all(feature = "embedded", feature = "sfnn_progress_ek"))]
+    pub(crate) fn drop_last_stack(&mut self) {
+        self.layout.stacks.pop();
+    }
+
     /// Consume the filled arena and produce the network, copying nothing.
     pub fn build(self) -> NnueNetwork {
         NnueNetwork::from_arena(self.header, self.arena, self.layout, self.sha256)
-    }
-}
-
-/// Errors returned by the network-file loader, which never panics on malformed
-/// input.
-#[derive(Debug)]
-pub enum NnueError {
-    Io {
-        path: String,
-        source: std::io::Error,
-    },
-    SizeMismatch {
-        expected: usize,
-        got: usize,
-    },
-    InvalidFormat {
-        reason: String,
-    },
-    NotLoaded,
-}
-
-impl fmt::Display for NnueError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            NnueError::Io { path, source } => {
-                write!(f, "failed to open NNUE file {path}: {source}")
-            }
-            NnueError::SizeMismatch { expected, got } => write!(
-                f,
-                "NNUE file has unexpected size: expected {expected} bytes, got {got}"
-            ),
-            NnueError::InvalidFormat { reason } => {
-                write!(f, "NNUE file is malformed: {reason}")
-            }
-            NnueError::NotLoaded => write!(
-                f,
-                "no NNUE network loaded; point the EvalDir USI option at a directory containing nn.bin"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for NnueError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            NnueError::Io { source, .. } => Some(source),
-            _ => None,
-        }
     }
 }
 

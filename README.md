@@ -5,6 +5,7 @@ Rust 製の [YaneuraOu](https://github.com/yaneurao/YaneuraOu) 互換探索エ�
 - [パフォーマンス](https://github.com/rshogi/attic/blob/master/docs/performance.md)
 - [YaneuraOu 10.00beta との互換性](docs/yaneuraou-10.md)
 - [YaneuraOu 9.96 との互換性](docs/compatibility.md)
+- [Apple プラットフォーム向け SwiftPM パッケージ](docs/apple.md)
 
 ## 探索の回帰テスト
 

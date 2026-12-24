@@ -10,10 +10,13 @@
 //! snapshot and an injectable [`Prng`], so that selection is deterministic under
 //! test.
 
-use attic_state::{
-    Color, Move, PackedSfen, Piece, PieceKind, Position, Square, flip_move16, sfen_pack,
-};
+use attic_state::{Color, Move, PieceKind, Position, flip_move16, sfen_pack};
 use attic_storage::{Book, BookMove};
+
+#[cfg(feature = "embedded")]
+mod apery;
+mod flip;
+use flip::flipped_packed;
 
 /// Piece kinds in Apery hand order (Pawn..=Rook), used when swapping hands to
 /// build the color-flipped position.
@@ -472,6 +475,10 @@ fn find_in_book(
     pos: &Position,
     flipped: bool,
 ) -> Option<Vec<BookMove>> {
+    #[cfg(feature = "embedded")]
+    if book.is_apery() {
+        return apery::find(book, pos, flipped);
+    }
     let packed = sfen_pack(pos);
     if let Ok(Some(mut moves)) = book.probe(&packed, pos.ply(), ignore_book_ply) {
         sort_book_moves(&mut moves);
@@ -504,41 +511,10 @@ fn widen(legal: &[Move], m16: u16) -> Option<Move> {
     legal.iter().copied().find(|m| m.move16() == m16)
 }
 
-/// Pack the 180°-rotated, color-swapped image of `pos` — the Rust equivalent of
-/// `PackedSfen::flipped()`. Board squares map by `Flip(sq) = 80 - sq` with the
-/// piece's color inverted, the two hands swap, and the side to move flips.
-fn flipped_packed(pos: &Position) -> PackedSfen {
-    let mut f = Position::empty();
-    for idx in 0..Square::COUNT as u8 {
-        let sq = Square::from_index(idx).expect("idx < COUNT");
-        if let Some(p) = pos.board().get(sq) {
-            let fsq = Square::from_index(80 - idx).expect("80 - idx < COUNT");
-            f.board_mut().set(
-                fsq,
-                Some(Piece {
-                    kind: p.kind,
-                    color: p.color.flip(),
-                    promoted: p.promoted,
-                }),
-            );
-        }
-    }
-    for kind in HAND_KINDS {
-        for _ in 0..pos.hand(Color::Black).count(kind) {
-            f.hand_mut(Color::White).increment(kind);
-        }
-        for _ in 0..pos.hand(Color::White).count(kind) {
-            f.hand_mut(Color::Black).increment(kind);
-        }
-    }
-    f.set_side_to_move(pos.side_to_move().flip());
-    sfen_pack(&f)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use attic_state::{parse_sfen, parse_usi_move};
+    use attic_state::{PackedSfen, parse_sfen, parse_usi_move};
 
     // Two independently constructed entropy-seeded streams differ (the time /
     // address / counter mix), mirroring the reference's per-process `PRNG()` seed.
@@ -568,8 +544,10 @@ mod tests {
         assert_ne!(seq(1), seq(2), "different seeds => different sequences");
     }
 
-    const STARTPOS_B: &str = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
-    const STARTPOS_W: &str = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL w - 1";
+    pub(super) const STARTPOS_B: &str =
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
+    pub(super) const STARTPOS_W: &str =
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL w - 1";
 
     /// One raw move: `(move16, value, depth)`. `.ybb` stores no per-move count.
     type RawMove = (u16, i16, u16);
@@ -608,17 +586,17 @@ mod tests {
         out
     }
 
-    fn pos(sfen: &str) -> Position {
+    pub(super) fn pos(sfen: &str) -> Position {
         parse_sfen(sfen).expect("valid sfen")
     }
 
-    fn m16(sfen: &str, usi: &str) -> u16 {
+    pub(super) fn m16(sfen: &str, usi: &str) -> u16 {
         let p = pos(sfen);
         parse_usi_move(usi, &p).expect("valid move").move16()
     }
 
     /// A permissive V1 config: no filtering, book always consulted.
-    fn cfg() -> BookConfig {
+    pub(super) fn cfg() -> BookConfig {
         BookConfig {
             book_options_v2: false,
             narrow_book: false,
@@ -676,13 +654,13 @@ mod tests {
         Book::from_memory(build_ybb(&recs)).expect("valid ybb")
     }
 
-    fn usi(m: Move) -> String {
+    pub(super) fn usi(m: Move) -> String {
         attic_state::format_usi_move(m)
     }
 
     /// A one-element priority list, for the tests that exercise a single
     /// loaded book.
-    fn one(book: &Book) -> &[Book] {
+    pub(super) fn one(book: &Book) -> &[Book] {
         std::slice::from_ref(book)
     }
 

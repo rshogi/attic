@@ -65,6 +65,10 @@ p2nnue = []
 # Internal: Rijin 1.0's option defaults (`ResignValue 3000`, `FV_SCALE 24`, `BookFile no_book`,
 # the thread count, QuietDecay and the opening time scale). Turned on by its shape alone.
 rijin = []
+# Embedded host (the Apple bridge in `apple/attic-bridge`): a critical USI error ends `run()`
+# with `Err` instead of exiting the host process, a dropped driver joins its search, and the
+# layers below read the published NAGISA files and wrapped Apery books.
+embedded = ["attic-search/embedded", "attic-storage/embedded"]
 ref_check_time = ["attic-search/ref_check_time"]
 # A measuring build: count how often each layer of a SYNN head is on its floor or ceiling,
 # and answer the `clipstats` command with it. Pass-through to `attic-eval`.

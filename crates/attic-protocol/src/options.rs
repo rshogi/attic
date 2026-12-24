@@ -4,6 +4,9 @@ use attic_search::FV_SCALE_DEFAULT;
 
 use crate::option_profile::BookOptionsVersion;
 
+mod threads;
+use threads::threads_default;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OptionDecl {
     Spin {
@@ -147,7 +150,7 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
         OptionDecl::Spin {
             name: "USI_Hash",
             // wasm32's address space also holds the network, book and worker stacks.
-            default: if cfg!(target_os = "emscripten") {
+            default: if cfg!(any(target_os = "emscripten", target_os = "ios")) {
                 64
             } else {
                 1024
@@ -367,18 +370,6 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
     }
 
     decls
-}
-
-/// `Threads`' default: YaneuraOu's 4, or under Rijin's release build every logical core.
-fn threads_default() -> i64 {
-    if cfg!(feature = "rijin") {
-        std::thread::available_parallelism()
-            .map(|n| n.get() as i64)
-            .unwrap_or(1)
-            .clamp(1, max_threads())
-    } else {
-        4
-    }
 }
 
 /// The opening-book option group, in the reference registration order. `v2`

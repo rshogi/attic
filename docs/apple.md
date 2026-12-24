@@ -1,0 +1,83 @@
+# Apple プラットフォーム向けパッケージ（AtticEngines）
+
+評価関数の構成ごとに 1 つ、計 11 個の動的 `.xcframework`（`ArtemisAttic*`）を SwiftPM で配布します。
+C ABI は `apple/attic-bridge/include/artemis_attic.h` です。
+対象は iOS 18 以降の arm64 実機と arm64 シミュレータです。
+
+| ファイル                             | 役割                                               |
+| ------------------------------------ | -------------------------------------------------- |
+| `scripts/build-attic-xcframeworks.sh` | `Frameworks/` にビルド                             |
+| `apple/AtticEngines/Package.swift`   | 開発用。常に手元の `Frameworks/` を参照            |
+| `Package.swift`                      | 配布用。リリース時に URL 参照の生成版へ置き換える  |
+| `scripts/package-attic-release.sh`   | zip、チェックサム、配布用マニフェストを生成        |
+
+最初のリリースを作るまでは、ルートの `Package.swift` も手元の `Frameworks/` を参照します。
+生成版に置き換えたあとも、開発用マニフェストで再ビルドした結果を利用できます。
+
+## ビルド
+
+Xcode と rustup が必要です。ターゲットはリポジトリ内で追加してください
+（`rust-toolchain.toml` で固定したツールチェーンに入ります）。
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+scripts/build-attic-xcframeworks.sh              # 11 構成 + HCE の macOS host dylib
+scripts/build-attic-xcframeworks.sh --variant HCE --skip-host
+scripts/build-attic-xcframeworks.sh --all-host   # 全構成の host dylib も作る
+```
+
+iOS 向けスライスは rustflags を空にしてビルドします。`RUSTFLAGS` と `.cargo/config.toml` の
+`target-cpu=native` はどちらも適用されません。`Frameworks/macos-host/` の dylib は
+ビルドしたマシンでのテスト専用で、リポジトリの設定（`target-cpu=native`）を引き継ぎます。
+
+手元のビルドを使う場合は次のように追加します。
+
+```swift
+.package(path: "../attic/apple/AtticEngines")
+// .product(name: "AtticEngines", package: "atticengines")
+```
+
+## リリース
+
+タグには `v` を付けません（`v*` はエンジン本体のリリースワークフローを起動します）。
+
+```sh
+tag=10.0.2-apple.1
+scripts/build-attic-xcframeworks.sh --skip-host
+scripts/package-attic-release.sh \
+  --base-url "https://github.com/rshogi/attic/releases/download/$tag" \
+  --write-root-manifest
+git add Package.swift
+git commit -m "build: publish AtticEngines $tag manifest"
+git tag "$tag"
+git push origin HEAD "$tag"
+gh release create "$tag" --verify-tag --latest=false dist/apple/*.zip dist/apple/checksums.txt
+```
+
+zip は再生成するとチェックサムが変わります。アップロードするのは、コミットした
+`Package.swift` を生成したときの `dist/apple/` のファイルそのものにしてください。
+
+利用側はバージョンを完全一致で指定します。`10.0.2-apple.1` はプレリリース扱いのため、
+`from: "10.0.2"` では選ばれません。
+
+```swift
+.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.2-apple.1")
+// .product(name: "AtticEngines", package: "attic")
+```
+
+構成を絞る場合は `AtticEngines` の代わりに `ArtemisAtticHCE` などの個別プロダクトを指定します。
+
+## アプリへの組み込み
+
+- **dlopen で使う**: 11 個すべてが同じ `artemis_attic_*` シンボルを公開します。複数の構成を
+  直接呼び出すと 1 つの framework に解決されるため、実行時に
+  `Frameworks/ArtemisAttic<Variant>.framework/ArtemisAttic<Variant>` を `dlopen` し、`dlsym` してください。
+- **起動時ロードを避ける**: SwiftPM はプロダクト内の framework をリンクします。アプリの
+  Other Linker Flags に `-Wl,-dead_strip_dylibs` を追加し、シンボルを直接参照しなければ、
+  ロードコマンドは残りません。
+- **シミュレータは arm64 のみ**: x86_64 もビルドする設定では、直接リンクするターゲットが
+  リンクエラーになります。`EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64` を指定してください。
+- **macOS のスライスはありません**: macOS もビルドするパッケージから依存する場合は
+  `condition: .when(platforms: [.iOS])` を付けてください。
+- **手動の参照は削除する**: プロジェクトに `.xcframework` を直接追加していた場合は、
+  SwiftPM 版と二重に埋め込まないように外してください。

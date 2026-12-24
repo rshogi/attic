@@ -226,7 +226,7 @@ impl ProgressParameters {
     /// `cfg!` rather than `#[cfg]`: both arms stay compiled, and so type-checked
     /// and tested, in every build, and the dead one costs nothing.
     pub fn bucket_index(&self, pos: &Position) -> usize {
-        if cfg!(feature = "sfnn_progress_ek") && !cfg!(feature = "yo10") {
+        if crate::types::ENTERING_KING_STACK {
             // The entering-king test comes first and the progress sum is only
             // taken when it fails: the sum is the expensive half.
             if is_mutual_entering_king(pos) {
@@ -384,6 +384,12 @@ pub fn parameters() -> Option<&'static ProgressParameters> {
 /// and [`parameters`] tells it apart from a real bucket 0.
 pub fn bucket_index(pos: &Position) -> usize {
     parameters().map_or(0, |p| p.bucket_index(pos))
+}
+
+/// [`bucket_index`] for a file without the entering-king stack: progress alone decides.
+#[cfg(all(feature = "embedded", feature = "sfnn_progress_ek"))]
+pub(crate) fn bucket_index_without_ninth(pos: &Position) -> usize {
+    parameters().map_or(0, |p| p.progress_bucket8(pos))
 }
 
 #[cfg(test)]
