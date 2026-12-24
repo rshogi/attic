@@ -1,8 +1,8 @@
-# パフォーマンス（Attic 10.0.3 / KIOU 評価関数）
+# パフォーマンス（Attic 10.0.3 / A-only・HalfKP）
 
-KIOU の 2 世代の評価関数を、Attic 10.0.3で Intel Core Ultra 7 265KF（論理 CPU 7・1 スレッド固定）を使って実測した結果です。
+Intel Core Ultra 7 265KF（論理 CPU 7・1 スレッド固定）で Attic 10.0.3 を実行し、KIOU の新旧 2 種類の評価関数で探索速度を測定しました。
 
-| KIOU アセット | feature | FV_SCALE | AVX2 NPS | AVX2 平均秒 | WASM NPS | WASM 平均秒 | WASM / AVX2 |
+| アセット | feature | FV_SCALE | AVX2 NPS | AVX2 平均秒 | WASM NPS | WASM 平均秒 | WASM / AVX2 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `asset-10.0` / `11.0` | `aonly_1024_i8_progress8` | 16 | 1,659,668 | 0.6034s | 827,007 | 1.2102s | 0.50× |
 | `asset-3.0`〜`9.0` | `nnue_halfkp_128x2_32_32` | 16 | 2,227,156 | 0.4496s | 1,424,246 | 0.7031s | 0.64× |
@@ -15,6 +15,7 @@ KIOU の 2 世代の評価関数を、Attic 10.0.3で Intel Core Ultra 7 265KF�
 - A-only の WASM 版は SIMD128 専用カーネルの導入により、同条件の `9f03cd1`（293,601 NPS、平均 3.4075 秒）から約 2.82 倍に高速化しました。
 - 新形式は C++ 版との比較を行っていません。
 - 生データ: [kiou-10.0.3.csv](benchmark/kiou-10.0.3.csv)
+- グラフ: [実測 NPS](benchmark/attic-vs-yaneuraou-nps.svg)・[探索速度比](benchmark/attic-vs-yaneuraou-ratio.svg)
 
 ## A-only 推論単体の速度（AVX2）
 
@@ -45,7 +46,7 @@ Intel Core Ultra 7 265KF（論理 CPU 7・P コア 1 スレッド固定）にお
 
 ## 特徴量・ネットワーク構成別パフォーマンス一覧（全 14 実測構成・Attic 10.0.1）
 
-各行の構成名は `crates/attic-eval/Cargo.toml` の Cargo feature 名（ネイティブ成果物および `@rshogi/attic-wasm-<feature>` と共通の特徴量＋ネットワーク構成名）です。C++ 参照 AVX2 比は平均探索時間の逆数比（`参照平均秒 / Attic平均秒`）です。
+各行の構成名は `crates/attic-eval/Cargo.toml` の Cargo feature 名（配布用の短縮名は [配布設定](../.github/matrix.json) を参照）です。C++ 参照 AVX2 比は平均探索時間の逆数比（`参照平均秒 / Attic平均秒`）です。
 
 | feature（特徴量・ネットワーク構成） | FV_SCALE | Attic 10.0.1 AVX2 NPS | AVX2 平均秒 | Attic 10.0.1 WASM NPS | WASM 平均秒 | WASM / AVX2 | C++ 参照 AVX2 NPS | Attic AVX2 / 参照 | Attic WASM / 参照 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -91,11 +92,19 @@ Intel Core Ultra 7 265KF（論理 CPU 7・P コア 1 スレッド固定）にお
 
 ## 探索速度比（YaneuraOu AVX2 を 1.00 倍とした場合）
 
+既存の Attic 10.0.1 の測定結果に、Attic 10.0.3 で測定した KIOU の A-only と HalfKP を追加しました。この 2 件は同じ評価関数での YaneuraOu の測定値がないため、実測 NPS のみを示しています。
+
 ![YaneuraOu AVX2 を基準にした探索速度比](benchmark/attic-vs-yaneuraou-ratio.svg)
 
 ## 実測 NPS
 
 ![ネットワーク別の YaneuraOu AVX2、Attic AVX2、Attic WASM の NPS](benchmark/attic-vs-yaneuraou-nps.svg)
+
+グラフは、リポジトリルートで次のコマンドを実行すると再生成できます。
+
+```sh
+python3 scripts/render_benchmark_svg.py --extra-input docs/benchmark/kiou-10.0.3.csv --cpu-label 'Core Ultra 7 265KF · 1 thread'
+```
 
 ## LLVM PGO ビルド
 

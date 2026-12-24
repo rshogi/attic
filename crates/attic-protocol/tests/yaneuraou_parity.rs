@@ -30,7 +30,7 @@
 //!
 //! # Inputs
 //!
-//! The synthetic test always runs in this configuration and needs no external files.
+//! The synthetic test also needs `yo10` (`cargo parity` adds it) and no external files.
 //! The following inputs apply only to the additional real-network test.
 //!
 //! * The network: `ATTIC_KP256_NN`, else `eval/nn.bin` at the workspace root. It
@@ -47,6 +47,7 @@
 #![cfg(all(feature = "ref_check_time", not(feature = "quick-draw")))]
 
 mod common;
+#[cfg(feature = "yo10")]
 #[path = "common/synthetic.rs"]
 mod synthetic;
 
@@ -214,6 +215,8 @@ fn search_matches_yaneuraou_kp256() {
     );
 }
 
+// The synthetic fixtures were captured from 10.00beta.
+#[cfg(feature = "yo10")]
 macro_rules! parity_shapes {
     ($($name:literal => $feature:literal,)+) => {
         #[cfg(any($(feature = $feature),+))]
@@ -242,6 +245,7 @@ macro_rules! parity_shapes {
         }
     };
 }
+#[cfg(feature = "yo10")]
 include!("../../../tests/parity_shapes.rs");
 
 fn compare(nn: &Path, manifest: Manifest, records: Vec<Record>) {

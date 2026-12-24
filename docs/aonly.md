@@ -1,7 +1,7 @@
 # A-only 評価関数 (`aonly_1024_i8_progress8`)
 
 [rsshogi-nnue-mini](https://github.com/nyoki-mtl/rsshogi-nnue-mini) の `aonly1024_i8_progress8_v1`
-評価関数を、Attic の YaneuraOu 10.00beta 互換探索で使うビルドです。
+評価関数を、Attic の標準の探索（YaneuraOu 9.96 互換）で使うビルドです。
 
 - 入力は玉の位置に依らない 2,344 次元です。玉が動いても全計算し直しません。
 - 1 視点 1,024 次元、第 1 層の重みは `i8` です。進行度 8 バケットと PSQT を持ちます。

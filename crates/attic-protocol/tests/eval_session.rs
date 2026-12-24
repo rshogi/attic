@@ -11,6 +11,9 @@
 // see the note on the constants in `common/mod.rs`.
 #![cfg(feature = "sfnn_halfkahm2_1536_15_32_k3k3")]
 
+#[path = "eval_session/info_lines.rs"]
+mod info_lines;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -18,6 +21,7 @@ use attic_protocol::UsiDriver;
 use attic_search::{QSearch, RootKind, RootOutcome, Search};
 use attic_state::{Move, Position, format_usi_move, parse_sfen, parse_usi_move};
 use attic_storage::TranspositionTable;
+use info_lines::{assert_declaration_info, assert_mated_root_info};
 
 /// Engine default `USI_Hash` in MiB, reproduced here so the direct `run_root`
 /// call searches under the same table conditions the driver creates.
@@ -351,6 +355,7 @@ fn synthetic_network_reuse_reset_and_mate_resign() {
         "usinewgame must reset the position to startpos"
     );
     assert_eq!(bestmoves[2], "resign", "mate position must resign");
+    assert_mated_root_info(&out);
 }
 
 /// A CSA-27-point-declarable position for the side to move: the Black king
@@ -537,17 +542,4 @@ fn threads4_stop_then_quit_joins_all_workers_and_exits_cleanly() {
         legal_moves(&startpos).contains(&parsed),
         "{best} is not a legal startpos move"
     );
-}
-
-fn assert_declaration_info(out: &str) {
-    let mut info = out.lines().filter(|l| l.starts_with("info depth "));
-    if cfg!(feature = "yo10") {
-        assert!(
-            info.next()
-                .unwrap()
-                .starts_with("info depth 0 multipv 1 score mate 1 nodes 0 "),
-            "{out}"
-        );
-    }
-    assert_eq!(info.next(), None, "{out}");
 }

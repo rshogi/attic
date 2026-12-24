@@ -1,23 +1,28 @@
 # attic-shogi
 
-Rust 製の [YaneuraOu](https://github.com/yaneurao/YaneuraOu) 互換探索エンジンです。ベースは [10.00beta](https://github.com/yaneurao/YaneuraOu/commit/78b7d6e75052648aae72de78826a313a47092ce2) で、`usi` の `id name` は `Attic 10.00beta` です。
+Rust 製の [YaneuraOu](https://github.com/yaneurao/YaneuraOu) 互換探索エンジンです。v9.96.1 の標準の探索は [YaneuraOu V9.96](https://github.com/yaneurao/YaneuraOu/commit/b707119bbeeeb1972806c3371545d6056b30e061) 互換で、`usi` の `id name` は `Attic 9.96.1` です。
+
+- `halfkahm2_threat_1024_32_32_progress8` は常に `yo10` が有効で、[10.00beta](https://github.com/yaneurao/YaneuraOu/commit/78b7d6e75052648aae72de78826a313a47092ce2) の探索を使います（`Attic 10.00beta`）。
+- `halfkahm2txd_768_15_32_k3k3` と `halfkahm_1024_15_32_opn_kh` は、それぞれ独立した探索プロファイルを使います。
+- ほかの構成は、Cargo feature の `yo10` を追加すると 10.00beta の探索になります。
 
 - [パフォーマンス](https://github.com/rshogi/attic/blob/master/docs/performance.md)
 - [YaneuraOu 10.00beta との互換性](docs/yaneuraou-10.md)
 - [YaneuraOu 9.96 との互換性](docs/compatibility.md)
 - [A-only 評価関数 (`aonly_1024_i8_progress8`) の使い方](docs/aonly.md)
+- [Apple プラットフォーム向けパッケージ（AtticEngines）](docs/apple.md)
 
 ## 探索の回帰テスト
 
 Attic のルートで `cargo test` を実行すると、評価構成に依存しないクレートのテストに加え、
-KP256 のテスト用重みを生成して YaneuraOu 10.00beta の記録と照合します。
+KP256 のテスト用重みを生成し、`yo10` を有効にして YaneuraOu 10.00beta の記録と照合します。
 外部の評価ファイルは不要です。128 局面を各 `go nodes 10000` で探索し、
 各深さの評価値・ノード数・PV と、ponder を含む最善手を比較します。
 時間・NPS・置換表使用率は比較しません。
 [比較用局面集](tests/fixtures/yaneuraou-parity/)から探索対象外の局面を除き、
 通常局面96件、特殊局面12件、利き一覧が上限に達する局面8件、指し手を進めた局面12件を使用します。
 
-他の評価構成も同じ128局面で確認できます。各構成のテスト用重みと進行度ファイルは
+他の評価構成も同じ128局面で確認できます（`cargo parity` は `yo10` を付けてビルドします）。各構成のテスト用重みと進行度ファイルは
 実行時に一時ディレクトリで生成します。学習済みモデルは不要です。
 
 ```sh
@@ -59,7 +64,7 @@ COEP `require-corp` を付けた環境で JS と WASM を配信してくださ�
 rustup component add rust-src
 rustup target add wasm32-unknown-emscripten
 # Emscripten 7.0.1 を PATH に追加してから実行
-scripts/build-wasm.sh sirius
+scripts/build-wasm.sh threat15
 scripts/build-wasm.sh hce
 node tests/wasm/smoke.mjs "$PWD/dist/wasm/hce/engine.mjs"
 ```
@@ -72,6 +77,21 @@ node tests/wasm/smoke.mjs "$PWD/dist/wasm/hce/engine.mjs"
 `wasmBinary` として渡せます。Vite では使用する
 `@rshogi/attic-wasm-<variant>/engine` を `optimizeDeps.exclude` に追加し、
 開発時も pthread の JS をパッケージから解決できるようにしてください。
+
+## Apple プラットフォーム向け SwiftPM パッケージ
+
+再発行した `v9.96.1` の [GitHub Release](https://github.com/rshogi/attic/releases/tag/v9.96.1) には、
+ネイティブ版・WebAssembly 版とあわせて 15 個の `.xcframework.zip` と `checksums.txt` を公開します。
+対象は iOS 18 以降の arm64 実機と arm64 シミュレータです。
+KIOU の評価関数は、旧来の HalfKP128（`halfkp128x2_32_32`）と A-only（`aonly_1024_i8_progress8`）の
+両方を含みます。評価ファイルは別途必要です。
+
+```swift
+.package(url: "https://github.com/rshogi/attic.git", exact: "9.96.1")
+// .product(name: "AtticEngines", package: "attic")
+```
+
+プロダクト名、組み込み方、リリース手順は [docs/apple.md](docs/apple.md) を参照してください。
 
 ## 対応している評価関数
 

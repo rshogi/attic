@@ -45,10 +45,10 @@ env:
 # The rows for both jobs come from `.github/matrix.json`: `.github/matrix.jq` turns it
 # into the two matrices, which the `plan` job hands to them.
 #
-# Every shape builds the YaneuraOu 10.00beta search without naming `yo10`: the
-# shape implies it, so these rows cover 10.00beta. Rijin and p2shogi are the
-# exceptions and keep their own engines' search (`yo10` cannot be combined with
-# either).
+# The `clippy` and `test` rows build the standard YaneuraOu 9.96 search. `threat32`
+# forces `yo10` (10.00beta), and `sfnn-txd768` / `p2nnue-1024-opn-kh` keep their own
+# search profiles (`yo10` cannot be combined with either). The `yo10` job repeats the
+# other rows, the parity row included, with `--features yo10`.
 #
 # The `synn` (Manaka) shapes are paused: no job here compiles, lints or tests them,
 # nor the `clip_stats` measuring build that only they have, so a green run says
@@ -157,6 +157,7 @@ jobs:
     outputs:
       clippy: ${{ steps.plan.outputs.clippy }}
       test: ${{ steps.plan.outputs.test }}
+      yo10: ${{ steps.plan.outputs.yo10 }}
     steps:
       - uses: actions/checkout@v7
       - id: plan
@@ -164,7 +165,10 @@ jobs:
           matrices="$(jq -c -f .github/matrix.jq .github/matrix.json)"
           clippy="$(jq -ce .clippy <<<"$matrices")"
           test="$(jq -ce .test <<<"$matrices")"
-          printf '%s\n' "clippy=$clippy" "test=$test" >> "$GITHUB_OUTPUT"
+          # Rows that already have `yo10`, or cannot take it, are left out.
+          yo10="$(jq -ce '{include: [.test.include[]
+            | select(.name | IN("threat32", "sfnn-txd768", "p2nnue-1024-opn-kh") | not)]}' <<<"$matrices")"
+          printf '%s\n' "clippy=$clippy" "test=$test" "yo10=$yo10" >> "$GITHUB_OUTPUT"
 
   fmt:
     runs-on: ubuntu-latest
@@ -233,6 +237,30 @@ jobs:
         with:
           key: ${{ matrix.name }}
       - run: cargo test --workspace ${{ matrix.args }}
+
+  # The 10.00beta search (`yo10`): lint as in `clippy`, then test as in `test`.
+  yo10:
+    name: yo10 (${{ matrix.name }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.yo10) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: yo10-${{ matrix.name }}
+      - run: cargo clippy --workspace --all-targets ${{ matrix.args }} --features yo10 -- -D warnings
+      - name: clippy against an AVX-512 target
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3 -C target-feature=+avx512f,+avx512bw,+avx512vnni,+avx512vl,+avx512dq
+        run: |
+          cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu \
+            ${{ matrix.args }} --features yo10 -- -D warnings
+      - run: cargo test --workspace ${{ matrix.args }} --features yo10
 
   # Browser / Node.js WebAssembly (`wasm32-unknown-emscripten`). `scripts/build-wasm.sh`
   # sets its own `RUSTFLAGS` (atomics, bulk memory, SIMD128); the job also clears the

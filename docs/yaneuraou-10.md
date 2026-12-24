@@ -3,7 +3,9 @@
 比較対象は [YaneuraOu 10.00beta](https://github.com/yaneurao/YaneuraOu/commit/78b7d6e75052648aae72de78826a313a47092ce2)（`78b7d6e7`）です。
 探索定数、枝刈り、手の順序、履歴、局面キー、進行度による評価層の選択を 10.00beta に合わせており、USI の `id name` は `Attic 10.00beta` です。
 
-Rijin 1.0（`sfnn_halfkahm2txd_768_15_32_k3k3`）と p2shogi v9（`p2nnue_halfkahm_1024_15_32_opn_kh`）は、それぞれ専用の探索設定を持つ独立したプロファイルです。
+再発行版の v9.96.1 では、10.00beta の探索は標準ではありません。Cargo feature の `yo10` を追加してビルドしてください（`sfnn_halfkahm2_threat_1024_32_32_progress8` は常に有効です）。このページの照合結果は 10.0.x で測定したものです。
+
+`sfnn_halfkahm2txd_768_15_32_k3k3` と `p2nnue_halfkahm_1024_15_32_opn_kh` は、それぞれ専用の探索設定を持つ独立したプロファイルで、`yo10` とは組み合わせられません。
 YaneuraOu 9.96 との照合結果は [compatibility.md](compatibility.md) に残しています。
 
 ## KP256 での再現手順
@@ -17,7 +19,7 @@ make normal YANEURAOU_EDITION=YANEURAOU_ENGINE_NNUE_KP256 COMPILER=g++ TARGET_CP
 Attic のルートで、`YO` に上流の実行ファイル、`EVAL` に同じ `nn.bin` を置いたディレクトリを指定します。
 
 ```sh
-features=nnue_kp_256x2_32_32,ref_check_time
+features=nnue_kp_256x2_32_32,ref_check_time,yo10
 cargo build --release -p attic --no-default-features --features "$features"
 cargo build --release -p attic-search --example parity_eval --no-default-features --features "$features"
 python3 scripts/yaneuraou_parity.py --reference "$YO" --attic target/release/attic \
