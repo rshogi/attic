@@ -509,11 +509,12 @@ pub struct QSearch<'a> {
     /// ancestors for either side); the opponent's perspective stays lazy.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-        feature = "p2nnue"
+        feature = "p2nnue",
+        feature = "aonly"
     )))]
     acc_nearest_valid: [[u16; Color::COUNT]; ACC_LEN],
     /// Pending per-ply incremental deltas for lazy accumulator evaluation. Under
-    /// p2nnue, `acc_deltas[d]` is the move from slot `d - 1` to slot `d` (see
+    /// p2nnue and aonly, `acc_deltas[d]` is the move from slot `d - 1` to slot `d` (see
     /// [`Accumulator::materialize`]), whether or not slot `d` is materialized.
     /// The shapes that never queue one have none.
     #[cfg(not(any(
@@ -535,6 +536,7 @@ pub struct QSearch<'a> {
     /// of entries on large pages) and never touched off the accumulator derive
     /// path; never shared between Lazy-SMP workers, so it needs no
     /// synchronisation.
+    #[cfg_attr(feature = "aonly", allow(dead_code))]
     finny: FinnyCache,
     /// Test-only: when set, [`Self::static_eval`] asserts the differential
     /// accumulator equals a from-scratch [`attic_eval::evaluate`] at every
@@ -542,6 +544,9 @@ pub struct QSearch<'a> {
     /// production searches never invoke the refresh entry point; enabled via
     /// [`Self::set_verify_accumulator`] by the equivalence test.
     verify_accumulator: bool,
+    /// Test-only: rebuild the accumulator at every evaluation instead of deriving it.
+    #[cfg(all(test, feature = "aonly"))]
+    force_refresh: bool,
 
     /// The single set of live worker history tables read **everywhere** in the
     /// search tree — by the interior [`Self::search`] for move ordering (which
@@ -793,7 +798,8 @@ impl<'a> QSearch<'a> {
             acc_depth: 0,
             #[cfg(not(any(
                 feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-                feature = "p2nnue"
+                feature = "p2nnue",
+                feature = "aonly"
             )))]
             acc_nearest_valid: [[0; Color::COUNT]; ACC_LEN],
             #[cfg(not(any(
@@ -807,6 +813,8 @@ impl<'a> QSearch<'a> {
             acc_visits: [0; ACC_LEN],
             finny: FinnyCache::new(),
             verify_accumulator: false,
+            #[cfg(all(test, feature = "aonly"))]
+            force_refresh: false,
             histories,
             reductions: {
                 let mut r = vec![0i32; 600];
@@ -1274,15 +1282,7 @@ impl<'a> QSearch<'a> {
     /// It generates and matches, which reconstructs the full move and proves
     /// legality in one step. Both forms are repetition-blind, so the two agree
     /// even on a move that continues a perpetual check.
-    #[cfg(all(
-        test,
-        not(any(
-            feature = "sym",
-            feature = "hce",
-            feature = "p2nnue",
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
-        ))
-    ))]
+    #[cfg(all(test, not(feature = "no_synthetic_net")))]
     fn widen_tt_move(pos: &Position, move16: u16) -> Option<Move> {
         if move16 == 0 {
             return None;
@@ -1296,15 +1296,7 @@ impl<'a> QSearch<'a> {
     /// `Move16` equals `move16`. A total comparison: no bit of the fragment is
     /// decoded into a `Move`. Split out from [`widen_tt_move`] so that the
     /// torn-entry test can drive all 65536 fragments against one generated list.
-    #[cfg(all(
-        test,
-        not(any(
-            feature = "sym",
-            feature = "hce",
-            feature = "p2nnue",
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
-        ))
-    ))]
+    #[cfg(all(test, not(feature = "no_synthetic_net")))]
     fn select_tt_move(legal: &[Move], move16: u16) -> Option<Move> {
         legal.iter().copied().find(|&m| move16_of(m) == move16)
     }
@@ -4356,15 +4348,7 @@ impl QSearch<'_> {
 // as trained `nn.bin` files, so there is nothing for these tests to evaluate with.
 // The hand-crafted shapes have no network to build at all, and the evaluation
 // they would give these tests is not zero.
-#[cfg(all(
-    test,
-    not(any(
-        feature = "sym",
-        feature = "hce",
-        feature = "p2nnue",
-        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
-    ))
-))]
+#[cfg(all(test, not(feature = "no_synthetic_net")))]
 mod tests {
     use super::*;
     use attic_eval::{NetHeader, NnueNetwork, NnueNetworkBuilder};

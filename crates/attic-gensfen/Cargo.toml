@@ -38,7 +38,9 @@ sfnn_halfkahm2_threat_1024_32_32_progress8 = [
     "attic-state/sfnn_halfkahm2_threat_1024_32_32_progress8",
     "attic-storage/sfnn_halfkahm2_threat_1024_32_32_progress8",
     "quick-draw",
+    "no_synthetic_net",
 ]
+aonly_1024_i8_progress8 = ["attic-eval/aonly_1024_i8_progress8", "attic-search/aonly_1024_i8_progress8", "no_synthetic_net"]
 nnue_kp_256x2_32_32 = ["attic-eval/nnue_kp_256x2_32_32", "attic-search/nnue_kp_256x2_32_32"]
 nnue_kp_128x2_32_32 = ["attic-eval/nnue_kp_128x2_32_32", "attic-search/nnue_kp_128x2_32_32"]
 nnue_halfkp_256x2_32_32 = ["attic-eval/nnue_halfkp_256x2_32_32", "attic-search/nnue_halfkp_256x2_32_32"]
@@ -60,9 +62,12 @@ hce_fit_qsearched = ["attic-eval/hce_fit_qsearched", "attic-search/hce_fit_qsear
 # Internal: every hand-crafted shape turns it on. A `cfg` cannot see another
 # crate's features, so the tests that need a synthetic network, which an HCE
 # shape does not have, are gated on this crate's own copy.
-hce = []
+hce = ["no_synthetic_net"]
 # Internal: every Manaka shape turns it on, for the same tests and the same
 # reason: a `synn_*` network exists only as a trained file.
-sym = []
+sym = ["no_synthetic_net"]
 # Internal: the p2shogi shape, for the same tests and the same reason.
-p2nnue = []
+p2nnue = ["no_synthetic_net"]
+# Internal: every shape `NnueNetworkBuilder` cannot build a synthetic network for turns
+# it on, and the tests that need one are gated on it.
+no_synthetic_net = []

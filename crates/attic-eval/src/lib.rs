@@ -4,7 +4,7 @@
 //!
 //! It also carries two evaluators that are not NNUE, selected by shape like the
 //! rest: `manaka` for the `synn_*` shapes and `hce` for the hand-crafted ones.
-//! Neither loads an `nn.bin`. `p2nnue` (p2shogi v9) and `threat32` are
+//! Neither loads an `nn.bin`. `p2nnue` (p2shogi v9), `threat32` and `aonly` are
 //! ports of those engines' own evaluators, each with its own file format.
 //!
 //! It may import State and Storage, never Protocol or Search.
@@ -19,7 +19,8 @@ mod aligned;
     feature = "hce",
     feature = "sym_token",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 mod features;
 mod scale;
@@ -42,14 +43,16 @@ pub mod threat_txd;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 mod finny;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 mod loader;
 // The load-time lane renumbering that makes fc_0's sparse input sparser (every SFNN shape but
@@ -60,28 +63,32 @@ mod lane_order;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 mod network;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 pub mod progress;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 mod simd;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 mod transformer;
 
@@ -96,6 +103,9 @@ pub mod p2nnue;
 
 #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 pub mod threat32;
+
+#[cfg(feature = "aonly")]
+pub mod aonly;
 
 // Under a Manaka shape these are what the search binds to. The names are
 // NNUE's because the search is written against them and the two evaluators
@@ -125,6 +135,14 @@ pub use threat32::{
     evaluate_with, load_network, load_network_with_warnings,
 };
 
+// The A-only evaluation, behind the same names again. Its deltas are the atoms a move
+// changes, replayed only when a node evaluates.
+#[cfg(feature = "aonly")]
+pub use aonly::{
+    AOnlyNetwork as NnueNetwork, Accumulator, FinnyCache, MoveDelta, PerspectiveDelta, evaluate,
+    evaluate_with, layer_stack_index, load_network, load_network_with_warnings,
+};
+
 // p2shogi v9's evaluation, behind the same names again.
 #[cfg(feature = "p2nnue")]
 pub use p2nnue::{
@@ -142,7 +160,8 @@ pub use aligned::Aligned64;
     feature = "hce",
     feature = "sym_token",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 pub use features::{
     FeatureIndex, MAX_ACTIVE_FEATURES, active_features, active_features_both, requires_full_refresh,
@@ -167,21 +186,24 @@ pub use features::FEATURE_DIMENSION;
     feature = "hce",
     feature = "sym_token",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 pub use features::{MoveDelta, PerspectiveDelta};
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 pub use finny::FinnyCache;
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 pub use loader::{load_network, load_network_with_dims, load_network_with_warnings};
 #[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
@@ -192,14 +214,16 @@ pub use network::evaluate_with_txd_rows;
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 pub use network::{evaluate, evaluate_with, layer_stack_index};
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 pub use simd::{Backend, active_backend};
 #[cfg(feature = "sym_token")]
@@ -208,14 +232,16 @@ pub use tokens::{MoveDelta, PerspectiveDelta};
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 pub use transformer::{Accumulator, FT_OUTPUT_DIMS};
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
 )))]
 pub use types::{
     FC_0_INPUT_DIMS, FC_0_OUTPUT_DIMS, FC_0_PADDED_INPUT_DIMS, FC_1_INPUT_DIMS, FC_1_OUTPUT_DIMS,
