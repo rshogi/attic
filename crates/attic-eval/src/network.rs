@@ -19,11 +19,7 @@
 //! The result is divided by the live [`fv_scale`] to produce the score.
 
 use attic_state::Position;
-#[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
-use attic_state::{Color, Square};
 
-#[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
-use crate::features::king_square;
 use crate::scale::fv_scale;
 #[cfg(any(
     all(target_arch = "x86_64", target_feature = "avx2"),
@@ -31,8 +27,6 @@ use crate::scale::fv_scale;
 ))]
 use crate::transformer::SparseInput;
 use crate::transformer::{Accumulator, FT_OUTPUT_DIMS};
-#[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
-use crate::types::LAYER_STACKS;
 use crate::types::{FC_0_INPUT_DIMS, NetworkStack, NnueNetwork};
 
 mod flow;
@@ -245,6 +239,8 @@ mod tests {
         all(target_arch = "wasm32", target_feature = "simd128")
     ))]
     use super::flow::*;
+    #[cfg(any(feature = "sfnn_halfkahm2_1536_15_32_k3k3", feature = "sfnn_txd"))]
+    use super::stack_index::{E_RANK_TO_INDEX, F_RANK_TO_INDEX};
     use super::*;
     use crate::types::*;
     use attic_state::parse_sfen;
