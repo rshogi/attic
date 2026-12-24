@@ -120,6 +120,15 @@ pub struct PairTable {
     /// cache lines.
     quad: Aligned64<u16>,
     quad_at: usize,
+    /// `hm` only, and only if `ATTIC_SYNN_HALFPP` asked for it: the blocks of [`super::halfpp`], which stand in
+    /// for `quad` and leave out the pairs of the other side's pieces.
+    #[cfg(all(
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    ))]
+    half: Option<super::halfpp::HalfPairs>,
 }
 
 impl PairTable {
@@ -130,6 +139,13 @@ impl PairTable {
             mixed: Cells::Halves(Aligned64::zeroed(0)),
             quad: Aligned64::zeroed(0),
             quad_at: 0,
+            #[cfg(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            ))]
+            half: None,
         }
     }
 
@@ -138,6 +154,9 @@ impl PairTable {
     ///
     /// Each pair `(lo, hi)` of the black frame, in the file's row order, takes
     /// its own row and then the row of `(other_frame(lo), other_frame(hi))`.
+    ///
+    /// An hm table's blocks are not made here but by [`pack_blocks`](Self::pack_blocks), once the loader
+    /// knows whether the table is rounded or read through `halfpp`, which read no blocks.
     #[cfg(feature = "sym_token")]
     pub(super) fn from_le_bytes(file: &[u8]) -> PairTable {
         use super::TOKENS;
@@ -163,17 +182,19 @@ impl PairTable {
             }
         }
         // The second table is built only if the table is rounded to bytes (`use_precision`); held as halves, an
-        // hm table is read through the blocks.
-        let (quad, quad_at) = if HM {
-            quad_halves(&halves)
-        } else {
-            (Aligned64::zeroed(0), 0)
-        };
+        // hm table is read through the blocks, which `pack_blocks` makes.
         PairTable {
             cells: Cells::Halves(halves),
             mixed: Cells::Halves(Aligned64::zeroed(0)),
-            quad,
-            quad_at,
+            quad: Aligned64::zeroed(0),
+            quad_at: 0,
+            #[cfg(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            ))]
+            half: None,
         }
     }
 
@@ -203,14 +224,87 @@ impl PairTable {
         &self.mixed
     }
 
-    /// `hm`'s blocks, `[PAIR_ROWS][2][ROW]` halves, or `None` when the table has none (not `hm`, or rounded to
-    /// bytes, which reads [`cells`](Self::cells) and [`mixed_cells`](Self::mixed_cells)).
+    /// Whether this is an hm table still held as the file's halves: the one the blocks, the second table and
+    /// `halfpp`'s tables are made from.
+    #[cfg(feature = "sym_token")]
+    fn hm_halves(&self) -> bool {
+        HM && matches!(&self.cells, Cells::Halves(halves) if !halves.is_empty())
+    }
+
+    /// Make an hm table's blocks, if it is read through them: held as halves and not read through `halfpp`.
+    /// Anything else, or a table that has them, is left as it is.
+    ///
+    /// The loader calls this last, after the rounding and `halfpp` have been chosen, so that a table read
+    /// another way never makes its 351 MB of blocks to drop them again.
+    #[cfg(feature = "sym_token")]
+    pub(super) fn pack_blocks(&mut self) {
+        #[cfg(all(
+            feature = "sym_hm",
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ))]
+        if self.half.is_some() {
+            return;
+        }
+        if !self.hm_halves() || !self.quad.is_empty() {
+            return;
+        }
+        if let Cells::Halves(halves) = &self.cells {
+            (self.quad, self.quad_at) = quad_halves(halves);
+        }
+    }
+
+    /// Outside the token space there is no pair table and nothing to make.
+    #[cfg(not(feature = "sym_token"))]
+    pub(super) fn pack_blocks(&mut self) {}
+
+    /// `hm`'s blocks, `[PAIR_ROWS][2][ROW]` halves, or `None` when the table has none (not `hm`, rounded to
+    /// bytes, which reads [`cells`](Self::cells) and [`mixed_cells`](Self::mixed_cells), read through `halfpp`,
+    /// or not yet packed by [`pack_blocks`](Self::pack_blocks)).
     #[cfg(feature = "sym_token")]
     pub(super) fn quad(&self) -> Option<&[u16]> {
         if self.quad.is_empty() {
             return None;
         }
         Some(&self.quad[self.quad_at..self.quad_at + PAIR_ROWS * 2 * ROW])
+    }
+
+    /// Read the table as [`super::halfpp`] reads it: no pair of two of the other side's pieces, and the pairs of
+    /// the frame's own side in 64 bytes. Needs the table as halves with its blocks (an hm table that has not
+    /// been rounded), and drops `quad`, which it stands in for, before the new tables are made, so that the
+    /// two are never held at once.
+    ///
+    /// Returns whether the table is now read so: `false`, and the table left as it was, if it is not an hm
+    /// table held as halves.
+    #[cfg(all(
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    ))]
+    pub fn use_halfpp(&mut self, mode: super::halfpp::HalfMode) -> bool {
+        if !self.hm_halves() {
+            return false;
+        }
+        self.quad = Aligned64::zeroed(0);
+        self.quad_at = 0;
+        let Cells::Halves(halves) = &self.cells else {
+            unreachable!("an hm table of halves")
+        };
+        self.half = Some(super::halfpp::HalfPairs::build(halves, mode));
+        true
+    }
+
+    /// The tables of [`use_halfpp`](Self::use_halfpp), if it was asked for.
+    #[cfg(all(
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    ))]
+    pub(super) fn half(&self) -> Option<&super::halfpp::HalfPairs> {
+        self.half.as_ref()
     }
 
     /// Every half, `[rows][2][PAIR]`. Only a table that has not been rounded to
@@ -248,10 +342,21 @@ impl PairTable {
         if PAIR == 0 {
             return;
         }
+        // A table read through `halfpp` is read from its halves, which have no byte rounding there: it is left
+        // as it is, as a table already rounded is, so that `precision` goes on saying what is read.
+        #[cfg(all(
+            feature = "sym_hm",
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ))]
+        if self.half.is_some() {
+            return;
+        }
         // The blocks are halves; a table held as bytes is read through the two tables, so the second one is
         // made from the halves while there are halves to make it from.
         #[cfg(feature = "sym_token")]
-        if precision != PairPrecision::F16 && !self.quad.is_empty() {
+        if precision != PairPrecision::F16 && self.hm_halves() {
             if let Cells::Halves(halves) = &self.cells {
                 self.mixed = Cells::Halves(mixed_halves(halves));
             }
@@ -317,6 +422,13 @@ impl PairTable {
             mixed: copy(&self.mixed),
             quad,
             quad_at,
+            #[cfg(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            ))]
+            half: self.half.as_ref().map(|half| half.replicate()),
         };
         if quad_at != self.quad_at && !copied.quad.is_empty() {
             let rows = PAIR_ROWS * 2 * ROW;

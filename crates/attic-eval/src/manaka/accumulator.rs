@@ -1,4 +1,6 @@
 //! The accumulator the search threads through the tree, and what a derive needs.
+//!
+//! The derive of a net read with `hm` is in `hm.rs`, and the power sums' arithmetic in `power.rs`.
 
 use attic_state::{Color, Position};
 
@@ -11,8 +13,6 @@ use crate::tokens::{
 
 use super::cache::FinnyCache;
 #[cfg(feature = "sym_token")]
-use super::cache::{FoldEntry, TokenList};
-#[cfg(feature = "sym_token")]
 use super::field::touch_field;
 #[cfg(feature = "sym_token")]
 use super::moment::touch_moment;
@@ -22,7 +22,13 @@ use super::pair::{touch_pairs, touch_pairs_hm};
 use super::shape::{HAS_FIELD, HAS_MOMENT, HAS_PAIR};
 #[cfg(feature = "sym_token")]
 use super::shape::{HM, HM_NOPAIRFOLD};
-use super::{DIM, FIELD_LEN, MOMENT_LEN, ORDER, PAIR, POWER_LEN, SymNetwork};
+use super::{FIELD_LEN, MOMENT_LEN, PAIR, POWER_LEN, SymNetwork};
+
+#[cfg(feature = "sym_token")]
+mod hm;
+mod power;
+
+use power::{ZERO_SUMS, accumulate};
 
 /// What the pair sums are accumulated in. `f64`, which is not what the table is
 /// stored in (halves) or the forward pass computes in (`f32`): see the note on
@@ -109,7 +115,8 @@ pub struct Accumulator {
     /// The tokens present in each half, which a table over pairs of tokens is
     /// read against. The KP and HalfKP shapes have no such table and keep no
     /// list: the delta names what changes, and a half that is rebuilt is
-    /// rebuilt from the position.
+    /// rebuilt from the position. Empty in a split accumulator, whose lists by
+    /// owner hold the same tokens (`split`).
     #[cfg(feature = "sym_token")]
     active: [Vec<FeatureIndex>; Color::COUNT],
     /// Whether each frame is read mirrored (`hm`): its own king is on the sixth to ninth file. The sums above
@@ -124,6 +131,16 @@ pub struct Accumulator {
     /// a sum kept across many crossings is summed from nothing again once it passes [`LINEAGE_LIMIT`].
     #[cfg(feature = "sym_token")]
     lineage: [u32; Color::COUNT],
+    /// `ATTIC_SYNN_HALFPP=3` only: the black frame's tokens in two lists by owner, as the offsets the split
+    /// kernel reads at (`halfpp::Split`), kept in place of `active`: a derive moves one list where it would
+    /// move three, and a crossing reads the board from them. `None` when the net is not read so.
+    #[cfg(all(
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    ))]
+    split: Option<super::halfpp::Split>,
 }
 
 /// The most touches a pair sum taken from [`FinnyCache`] may carry: past it, the frame is summed from nothing.
@@ -166,6 +183,13 @@ impl Accumulator {
             folded: [false; Color::COUNT],
             #[cfg(feature = "sym_token")]
             lineage: [0; Color::COUNT],
+            #[cfg(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            ))]
+            split: None,
         }
     }
 
@@ -201,6 +225,29 @@ impl Accumulator {
         {
             let black = std::mem::take(&mut self.active[Color::Black.index()]);
             let folded = pair_folds(self.folded);
+            #[cfg(all(
+                feature = "sym_hm",
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                target_feature = "f16c"
+            ))]
+            {
+                self.split = None;
+                if let Some(table) = net.pair.half().and_then(|half| half.as_split()) {
+                    let mut split = super::halfpp::Split::new();
+                    for &token in &black {
+                        table.touch(&mut self.pair, token, &split, 1.0, folded, [true, true]);
+                        split.push(token);
+                    }
+                    self.split = Some(split);
+                    // The lists hold the tokens, and a split accumulator keeps no `active` beside them.
+                    let mut black = black;
+                    black.clear();
+                    self.active[Color::Black.index()] = black;
+                    self.active[Color::White.index()].clear();
+                    return;
+                }
+            }
             for (at, &token) in black.iter().enumerate() {
                 let others = &black[..at];
                 if HM {
@@ -274,10 +321,22 @@ impl Accumulator {
         self.folded
     }
 
-    /// The tokens present in one perspective, in no particular order.
+    /// The tokens present in one perspective, in no particular order; none for a split accumulator.
     #[cfg(all(test, feature = "sym_token"))]
     pub(super) fn tokens(&self, color: Color) -> &[FeatureIndex] {
         &self.active[color.index()]
+    }
+
+    /// The lists by owner of a split accumulator (`ATTIC_SYNN_HALFPP=3`).
+    #[cfg(all(
+        test,
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    ))]
+    pub(super) fn split_for_test(&self) -> super::halfpp::Split {
+        self.split.expect("a split accumulator")
     }
 }
 
@@ -449,280 +508,6 @@ impl Accumulator {
         dst.touch_tokens(net, black, white);
     }
 
-    /// [`Self::derive_into_cached`] for a net read with `hm`.
-    ///
-    /// Each frame is read in its own fold, mirrored when its own king is on the sixth to ninth file, and a
-    /// move can change that for one frame and not the other. A frame whose fold holds still is derived as
-    /// ever, except that the rows it takes out and puts in are the reflected ones if it is folded. A frame
-    /// whose own king crossed the line between the fifth file and the sixth is read the other way now, which
-    /// changes every board token of it, so it is built again from the tokens on the board after the move:
-    /// forty rows of the embedding, the same of the moment and the field, and its pair sum. That is about one
-    /// derive in twenty-five in a search, and every other derive is the incremental update it was.
-    ///
-    /// The pair sum is the costly part, a row for each of the 780 pairs, and it is not built from nothing
-    /// unless it has to be. `cache` holds the state each frame was last in under each fold; the frame's pair
-    /// sum is that state's, moved by the tokens the boards differ in, which is a dozen or so where a sum from
-    /// nothing is forty. The state the frame leaves is kept for its return, and the state it enters is kept
-    /// too, so that a sibling move crossing the same way starts from it. A frame is summed from nothing when
-    /// there is no state for the fold, when the boards differ in so many tokens that the moves would read more
-    /// rows than the sum does, or when the state has been moved by more than [`LINEAGE_LIMIT`] tokens.
-    ///
-    /// Under [`HM_NOPAIRFOLD`] the pair table is read at the tokens as they stand, so a frame's pair sum does
-    /// not depend on its fold: both frames' are moved by the move's tokens as a net without `hm` moves them,
-    /// a crossing rebuilds the embedding, the moment and the field and nothing of the table, and `cache` is
-    /// not read.
-    ///
-    /// The set of tokens `active` is the board as each frame numbers it, never reflected; the reflection is
-    /// applied where the rows are read.
-    fn derive_hm(
-        src: &Accumulator,
-        dst: &mut Accumulator,
-        net: &SymNetwork,
-        halves: &[&PerspectiveDelta; Color::COUNT],
-        cache: &mut FinnyCache,
-    ) {
-        use crate::tokens::{folds_for_king, is_own_king, mirror_row};
-
-        // The fold of each frame after the move: an own king among the tokens it gains says where it
-        // stands now, and a frame that gains none keeps the fold it had.
-        let mut rebuild = [false; Color::COUNT];
-        for (i, half) in halves.iter().enumerate() {
-            dst.folded[i] = src.folded[i];
-            if let Some(&king) = half.added().iter().find(|&&token| is_own_king(token)) {
-                dst.folded[i] = folds_for_king(king);
-            }
-            rebuild[i] = dst.folded[i] != src.folded[i];
-        }
-
-        // The power sums, the moment and the field of the frames that hold their fold, from the parent in one
-        // pass with the rows reflected if the frame is folded. A frame that rebuilds is written below.
-        for (i, half) in halves.iter().enumerate() {
-            dst.copy_sums_from(src, i);
-            if rebuild[i] {
-                continue;
-            }
-            dst.lineage[i] =
-                src.lineage[i].saturating_add((half.removed().len() + half.added().len()) as u32);
-            if !src.folded[i] {
-                accumulate(
-                    &src.sums[i],
-                    &mut dst.sums[i],
-                    &net.embed,
-                    half.removed(),
-                    half.added(),
-                );
-                continue;
-            }
-            let (mut removed, mut added) = ([0 as FeatureIndex; 2], [0 as FeatureIndex; 2]);
-            for (slot, &token) in removed.iter_mut().zip(half.removed()) {
-                *slot = mirror_row(token);
-            }
-            for (slot, &token) in added.iter_mut().zip(half.added()) {
-                *slot = mirror_row(token);
-            }
-            accumulate(
-                &src.sums[i],
-                &mut dst.sums[i],
-                &net.embed,
-                &removed[..half.removed().len()],
-                &added[..half.added().len()],
-            );
-        }
-
-        // The tokens, the pair sums and the moment and field of the frames that hold their fold, token by
-        // token as in the unfolded derive: each removal leaves `active` before its pairs are taken out, and
-        // each addition enters it after its pairs are put in. A pair table read unfolded does not care what
-        // fold a frame is in, so under `HM_NOPAIRFOLD` both frames' pair sums are moved here, crossed or not.
-        let keep = [!rebuild[0], !rebuild[1]];
-        let (pair_fold, pair_keep) = match HM_NOPAIRFOLD {
-            true => ([false; Color::COUNT], [true; Color::COUNT]),
-            false => (src.folded, keep),
-        };
-        let (black, white) = (halves[0], halves[1]);
-        let (b, w) = (Color::Black.index(), Color::White.index());
-        for (&token, &other) in black.removed().iter().zip(white.removed()) {
-            for (i, token) in [(b, token), (w, other)] {
-                let at = position_of(&dst.active[i], token)
-                    .expect("a removed token was not in the accumulator it is removed from");
-                dst.active[i].swap_remove(at);
-            }
-            touch_pairs_hm(
-                &mut dst.pair,
-                net,
-                token,
-                &dst.active[b],
-                -1.0,
-                pair_fold,
-                pair_keep,
-            );
-            for (i, token) in [(b, token), (w, other)] {
-                if keep[i] {
-                    let row = if src.folded[i] {
-                        mirror_row(token)
-                    } else {
-                        token
-                    };
-                    touch_moment(&mut dst.moment[i], net, row, -1.0);
-                    touch_field(&mut dst.field[i], net, row, -1.0);
-                }
-            }
-        }
-        for (&token, &other) in black.added().iter().zip(white.added()) {
-            touch_pairs_hm(
-                &mut dst.pair,
-                net,
-                token,
-                &dst.active[b],
-                1.0,
-                pair_fold,
-                pair_keep,
-            );
-            for (i, token) in [(b, token), (w, other)] {
-                if keep[i] {
-                    let row = if src.folded[i] {
-                        mirror_row(token)
-                    } else {
-                        token
-                    };
-                    touch_moment(&mut dst.moment[i], net, row, 1.0);
-                    touch_field(&mut dst.field[i], net, row, 1.0);
-                }
-                dst.active[i].push(token);
-            }
-        }
-
-        // A frame whose fold changed is built again from the board it now reads.
-        if rebuild.contains(&true) && !HM_NOPAIRFOLD {
-            cache.for_net(net);
-        }
-        for (i, _) in rebuild.iter().enumerate().filter(|(_, crossed)| **crossed) {
-            dst.moment[i].fill(0.0);
-            dst.field[i].fill(0.0);
-            let tokens = std::mem::take(&mut dst.active[i]);
-            dst.sum_frame(net, i, &tokens);
-            dst.active[i] = tokens;
-            // Its pair sum was moved by the move above, as the unfolded table it is read in is.
-            if HM_NOPAIRFOLD {
-                continue;
-            }
-
-            // The state the frame leaves, in the fold it leaves, for when its king comes back.
-            cache.folds[i][usize::from(src.folded[i])] = Some(FoldEntry {
-                tokens: TokenList::black(&src.active[i], i),
-                pair: src.pair[i]
-                    .as_slice()
-                    .try_into()
-                    .expect("a pair sum is PAIR long"),
-                lineage: src.lineage[i],
-            });
-            // The pair sum it enters, read in the black frame's numbering (`touch_pairs_hm` reads the table in
-            // it), and the state it now has kept for a sibling that crosses the same way.
-            let now = TokenList::black(&dst.active[i], i);
-            let entering = cache.folds[i][usize::from(dst.folded[i])];
-            let built = Self::pair_from(net, i, dst.folded, entering.as_ref(), &now, cache);
-            dst.pair[i].copy_from_slice(&built.pair);
-            dst.lineage[i] = built.lineage;
-            cache.folds[i][usize::from(dst.folded[i])] = Some(built);
-        }
-    }
-
-    /// Frame `i`'s pair sum over `now` (the black frame's numbering) in the folds `folded`: from `entry`, the
-    /// state the frame last had in the fold it is in, moved by the tokens the two differ in, or from nothing.
-    ///
-    /// Each token that `entry` has and `now` does not leaves the list before its rows are taken out, and each
-    /// one `now` has and `entry` does not has its rows put in before it joins, as a derive does, so the list
-    /// at every touch is the other tokens present. From nothing is the same thing from an empty list, a token
-    /// at a time against the ones before it, which is the order [`Accumulator::refresh`] gives: the bits are a
-    /// refresh's.
-    fn pair_from(
-        net: &SymNetwork,
-        i: usize,
-        folded: [bool; Color::COUNT],
-        entry: Option<&FoldEntry>,
-        now: &TokenList,
-        #[cfg_attr(not(test), allow(unused_variables))] cache: &mut FinnyCache,
-    ) -> FoldEntry {
-        use super::TOKENS;
-
-        const WORDS: usize = TOKENS.div_ceil(64);
-        let mut update = [false; Color::COUNT];
-        update[i] = true;
-        let mut sums = [vec![0.0; PAIR], vec![0.0; PAIR]];
-
-        // What the boards differ in, through a set of `entry`'s tokens: what is left of it after `now`'s are
-        // taken out is what left, and what of `now` was not in it is what came.
-        let mut changes = None;
-        if let Some(entry) = entry.filter(|e| e.lineage < LINEAGE_LIMIT) {
-            let mut had = [0u64; WORDS];
-            for &t in entry.tokens.as_slice() {
-                had[t as usize / 64] |= 1 << (t % 64);
-            }
-            let mut came = TokenList::new();
-            for &t in now.as_slice() {
-                let (word, bit) = (t as usize / 64, 1u64 << (t % 64));
-                if had[word] & bit != 0 {
-                    had[word] &= !bit;
-                } else {
-                    came.push(t);
-                }
-            }
-            let mut went = TokenList::new();
-            for &t in entry.tokens.as_slice() {
-                if had[t as usize / 64] & (1 << (t % 64)) != 0 {
-                    went.push(t);
-                }
-            }
-            // A touch reads a row for each other token present, so the moves read about `(went + came) · n`
-            // rows and a sum from nothing `n (n − 1) / 2`.
-            let n = now.len();
-            let moves = went.len() + came.len();
-            let lineage = entry.lineage.saturating_add(moves as u32);
-            if 2 * moves < n.saturating_sub(1) && lineage <= LINEAGE_LIMIT {
-                changes = Some((entry, went, came, lineage));
-            }
-        }
-
-        let (list, lineage) = match changes {
-            Some((entry, went, came, lineage)) => {
-                sums[i].copy_from_slice(&entry.pair);
-                let mut list = entry.tokens;
-                for &t in went.as_slice() {
-                    list.remove(t);
-                    touch_pairs_hm(&mut sums, net, t, list.as_slice(), -1.0, folded, update);
-                }
-                for &t in came.as_slice() {
-                    touch_pairs_hm(&mut sums, net, t, list.as_slice(), 1.0, folded, update);
-                    list.push(t);
-                }
-                #[cfg(test)]
-                {
-                    cache.from_entry += 1;
-                }
-                (list, lineage)
-            }
-            None => {
-                let mut list = TokenList::new();
-                for &t in now.as_slice() {
-                    touch_pairs_hm(&mut sums, net, t, list.as_slice(), 1.0, folded, update);
-                    list.push(t);
-                }
-                #[cfg(test)]
-                {
-                    cache.from_nothing += 1;
-                }
-                (list, 0)
-            }
-        };
-        FoldEntry {
-            tokens: list,
-            pair: sums[i]
-                .as_slice()
-                .try_into()
-                .expect("a pair sum is PAIR long"),
-            lineage,
-        }
-    }
-
     /// Frame `i`'s pair, moment and field sums and its tokens, copied from `src`'s.
     ///
     /// The sums are copied at the lengths the shape fixes, and a table the shape does not have is not
@@ -745,6 +530,17 @@ impl Accumulator {
         }
         self.active[i].clone_from(&src.active[i]);
         self.lineage[i] = src.lineage[i];
+        #[cfg(all(
+            feature = "sym_hm",
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            target_feature = "f16c"
+        ))]
+        // The lists are copied only where there are lists: a full table's accumulator has none, and copying
+        // the 162 bytes of an empty one on every derive cost it about 1% of its nodes per second.
+        if i == Color::Black.index() && (src.split.is_some() || self.split.is_some()) {
+            self.split = src.split;
+        }
     }
 
     /// The pair, moment and field sums and the sets of tokens of both halves,
@@ -829,204 +625,10 @@ unsafe fn position_of_avx2(list: &[FeatureIndex], token: FeatureIndex) -> Option
         .map(|place| at + place)
 }
 
-/// What a half's power sums start from when they are built rather than derived.
-static ZERO_SUMS: [f32; POWER_LEN] = [0.0; POWER_LEN];
-
-/// Write into `dst` the power sums `src` holds with the powers of the `removed`
-/// features' rows taken out and the `added` ones put in, in that order.
-///
-/// `src` and `dst` are separate, so a derive reads its parent's sums and writes
-/// its own in the same pass and never copies the parent's first; a rebuild
-/// passes [`ZERO_SUMS`] as `src`.
-///
-/// The subtraction is not exact: `add` then `sub` of the same row restores the
-/// sum only up to f32 rounding. Every shape composes these deltas from the
-/// parent's accumulator at every node (a HalfKP half whose king moved starts
-/// again from zero), and the search seeds the root with a fresh
-/// [`Accumulator::refresh`] at the start of every search, which is what bounds
-/// the drift to a search's depth.
-///
-/// Eight channels at a time, each group's sums read once from `src`, taken
-/// through every feature in turn and written once to `dst`, where doing a
-/// feature at a time reads and writes all of the sums for each. A channel sees
-/// what it always saw — for each feature in order, `sums_k += sign · v^k` and
-/// then the power raised by one more multiplication by `v`, `k` from one to
-/// `ORDER` — so the sums are the same bits as copying `src` and updating it in
-/// place.
-fn accumulate(
-    src: &[f32],
-    dst: &mut [f32],
-    embed: &[f32],
-    removed: &[FeatureIndex],
-    added: &[FeatureIndex],
-) {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    {
-        // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
-        unsafe { accumulate_avx2(src, dst, embed, removed, added) }
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
-    {
-        accumulate_groups(src, dst, embed, removed, added);
-    }
-}
-
-/// How many groups of eight channels [`accumulate_avx2`] carries through the
-/// features at once: as many as keep their `ORDER` sums, and the row being added, in
-/// the sixteen registers, and a whole number of them to a row. Eight for the first
-/// order, whose sums are one register a group, and fewer for the higher ones.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-const TILE: usize = {
-    let groups = DIM / 8;
-    let mut tile = if 8 / ORDER > 0 { 8 / ORDER } else { 1 };
-    while !groups.is_multiple_of(tile) {
-        tile -= 1;
-    }
-    tile
-};
-
-/// [`accumulate_groups`] with a tile of groups taken through the features together,
-/// so that a feature's row is found once for the tile where the group at a time
-/// finds it again for every group, and the vector instructions are the whole of the
-/// loop's body.
-///
-/// A channel sees what it always saw — for each feature in order, `sums_k += sign ·
-/// v^k` and then the power raised by one more multiplication by `v`, `k` from one to
-/// `ORDER` — and channels do not read each other, so the sums are the same bits.
-///
-/// # Safety
-/// The running CPU must support AVX2. The `cfg` that compiles this in names it,
-/// and the build is for the host CPU, so it does.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-#[target_feature(enable = "avx2")]
-unsafe fn accumulate_avx2(
-    src: &[f32],
-    dst: &mut [f32],
-    embed: &[f32],
-    removed: &[FeatureIndex],
-    added: &[FeatureIndex],
-) {
-    use std::arch::x86_64::*;
-
-    const LANES: usize = 8;
-    assert_eq!(src.len(), ORDER * DIM);
-    assert_eq!(dst.len(), ORDER * DIM);
-    // Every row read is `feature · DIM` in, `DIM` long; the check is once per
-    // feature and not once per group.
-    for &feature in removed.iter().chain(added) {
-        assert!(
-            (feature as usize + 1) * DIM <= embed.len(),
-            "a feature is a row of the embedding"
-        );
-    }
-    for tile in (0..DIM / LANES).step_by(TILE) {
-        let at = tile * LANES;
-        // `sums[t][k]`: group `t` of the tile, order `k + 1`.
-        let mut sums = [[_mm256_setzero_ps(); ORDER]; TILE];
-        for (t, group) in sums.iter_mut().enumerate() {
-            for (k, slot) in group.iter_mut().enumerate() {
-                // SAFETY: `k · DIM + at + t · 8 + 8 <= ORDER · DIM`, which is what
-                // `src` holds (asserted above); the load is unaligned.
-                *slot = unsafe { _mm256_loadu_ps(src.as_ptr().add(k * DIM + at + t * LANES)) };
-            }
-        }
-        for (features, subtract) in [(removed, true), (added, false)] {
-            for &feature in features {
-                // SAFETY: the row is `DIM` floats from `feature · DIM`, inside
-                // `embed` (asserted above); `at + TILE · 8 <= DIM`.
-                let row = unsafe { embed.as_ptr().add(feature as usize * DIM + at) };
-                for (t, group) in sums.iter_mut().enumerate() {
-                    // SAFETY: as above; the load is unaligned.
-                    let value = unsafe { _mm256_loadu_ps(row.add(t * LANES)) };
-                    let mut power = value;
-                    for (k, slot) in group.iter_mut().enumerate() {
-                        *slot = if subtract {
-                            _mm256_sub_ps(*slot, power)
-                        } else {
-                            _mm256_add_ps(*slot, power)
-                        };
-                        if k + 1 < ORDER {
-                            power = _mm256_mul_ps(power, value);
-                        }
-                    }
-                }
-            }
-        }
-        for (t, group) in sums.iter().enumerate() {
-            for (k, &slot) in group.iter().enumerate() {
-                // SAFETY: as for the loads from `src`, on `dst`.
-                unsafe { _mm256_storeu_ps(dst.as_mut_ptr().add(k * DIM + at + t * LANES), slot) };
-            }
-        }
-    }
-}
-
-/// [`accumulate`], a group of eight channels at a time; see there. What the AVX2
-/// form is held to.
-#[allow(dead_code)]
-fn accumulate_groups(
-    src: &[f32],
-    dst: &mut [f32],
-    embed: &[f32],
-    removed: &[FeatureIndex],
-    added: &[FeatureIndex],
-) {
-    const LANES: usize = 8;
-    const _: () = assert!(
-        DIM.is_multiple_of(LANES),
-        "channels come in whole groups of eight"
-    );
-    assert_eq!(src.len(), ORDER * DIM);
-    assert_eq!(dst.len(), ORDER * DIM);
-    let row = |feature: FeatureIndex, at: usize| -> [f32; LANES] {
-        let base = feature as usize * DIM + at;
-        embed[base..base + LANES]
-            .try_into()
-            .expect("a group of eight")
-    };
-    for at in (0..DIM).step_by(LANES) {
-        let mut group = [[0.0f32; LANES]; ORDER];
-        for (k, sum) in group.iter_mut().enumerate() {
-            sum.copy_from_slice(&src[k * DIM + at..k * DIM + at + LANES]);
-        }
-        for (features, sign) in [(removed, -1.0f32), (added, 1.0f32)] {
-            for &feature in features {
-                let value = row(feature, at);
-                let mut power = value;
-                for sum in &mut group {
-                    for lane in 0..LANES {
-                        sum[lane] += sign * power[lane];
-                    }
-                    for lane in 0..LANES {
-                        power[lane] *= value[lane];
-                    }
-                }
-            }
-        }
-        for (k, sum) in group.iter().enumerate() {
-            dst[k * DIM + at..k * DIM + at + LANES].copy_from_slice(sum);
-        }
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, feature = "sym_token"))]
 mod tests {
     use super::*;
 
-    /// One feature at a time over the whole row, with the order as the inner loop:
-    /// the form the grouped pass replaced, kept to hold it to the same bits.
-    fn one_at_a_time(sums: &mut [f32], embed: &[f32], feature: FeatureIndex, sign: f32) {
-        let row = &embed[feature as usize * DIM..(feature as usize + 1) * DIM];
-        for (channel, &value) in row.iter().enumerate() {
-            let mut power = value;
-            for k in 0..ORDER {
-                sums[k * DIM + channel] += sign * power;
-                power *= value;
-            }
-        }
-    }
-
-    #[cfg(feature = "sym_token")]
     #[test]
     fn the_position_of_a_token_is_where_iter_position_finds_it() {
         let mut state = 3u64;
@@ -1052,53 +654,6 @@ mod tests {
                         "len {len} token {token}"
                     );
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn a_batch_of_features_is_the_features_one_at_a_time_to_the_last_bit() {
-        // A table of values of the size the embeddings have, spread either side of
-        // zero; a feature is a row of it.
-        let tokens = 64;
-        let mut state = 11u64;
-        let embed: Vec<f32> = (0..tokens * DIM)
-            .map(|_| {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                ((state >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 1.2
-            })
-            .collect();
-        let mut pick = || {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            ((state >> 33) as usize % tokens) as FeatureIndex
-        };
-        for round in 0..200 {
-            let removed: Vec<FeatureIndex> = (0..round % 3).map(|_| pick()).collect();
-            let added: Vec<FeatureIndex> = (0..round % 5).map(|_| pick()).collect();
-            let start = vec![0.25f32; ORDER * DIM];
-            let mut want = start.clone();
-            // Whatever the destination held is overwritten, not added to.
-            let mut got = vec![f32::NAN; ORDER * DIM];
-            for &feature in &removed {
-                one_at_a_time(&mut want, &embed, feature, -1.0);
-            }
-            for &feature in &added {
-                one_at_a_time(&mut want, &embed, feature, 1.0);
-            }
-            accumulate(&start, &mut got, &embed, &removed, &added);
-            let mut grouped = vec![f32::NAN; ORDER * DIM];
-            accumulate_groups(&start, &mut grouped, &embed, &removed, &added);
-            for (at, (g, w)) in got.iter().zip(&want).enumerate() {
-                assert_eq!(g.to_bits(), w.to_bits(), "round {round} entry {at}");
-                assert_eq!(
-                    grouped[at].to_bits(),
-                    w.to_bits(),
-                    "grouped, round {round} entry {at}"
-                );
             }
         }
     }

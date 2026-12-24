@@ -150,7 +150,7 @@ pub fn load_network(path: &Path) -> Result<SymNetwork, NnueError> {
         path: path.display().to_string(),
         source,
     })?;
-    let mut net = parse_network(&bytes)?;
+    let mut net = parse_tables(&bytes)?;
     // The first layer runs on `i16` weights (see `SymNetwork::use_first_layer`),
     // which is about 1.2 times the nodes per second for under a centipawn.
     // `ATTIC_SYNN_W1=f32` puts it back on the `f32` layer that defines it, to
@@ -166,12 +166,87 @@ pub fn load_network(path: &Path) -> Result<SymNetwork, NnueError> {
     // the `f16` table does not have.
     let name = std::env::var("ATTIC_SYNN_PAIR").ok();
     net.use_pair_precision(PairPrecision::from_name(name.as_deref()));
+    // `ATTIC_SYNN_HALFPP` reads an hm net's pair table without the pairs of two of the other side's pieces
+    // (`halfpp.rs`). A measuring switch for now: a net not trained so evaluates differently.
+    let name = std::env::var("ATTIC_SYNN_HALFPP").ok();
+    use_halfpp(&mut net, name.as_deref())?;
+    // An hm table read as it is gets its blocks now, and one rounded or read through `halfpp` none.
+    net.pair.pack_blocks();
     Ok(net)
 }
 
+/// Read the pair table as `ATTIC_SYNN_HALFPP` asks: `1` tells the pairs apart in one loop, `2` in two lists at
+/// every touch, `3` keeps the lists by owner in the accumulator (see `halfpp::HalfMode`); anything else, or
+/// nothing, is the full table.
+///
+/// A request this build or this table cannot carry out is an error, not the full table: the two evaluate
+/// differently, and a measurement of one must not be taken for the other. That is a build without the
+/// kernel (no `sym_hm`, AVX2 or F16C), a table rounded to bytes by `ATTIC_SYNN_PAIR`, and a table with no
+/// hm blocks.
+pub(super) fn use_halfpp(net: &mut SymNetwork, name: Option<&str>) -> Result<(), NnueError> {
+    let Some(name @ ("1" | "2" | "3")) = name else {
+        return Ok(());
+    };
+    #[cfg(all(
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    ))]
+    {
+        use super::halfpp::HalfMode;
+        let mode = match name {
+            "1" => HalfMode::Blend,
+            "2" => HalfMode::Lists,
+            _ => HalfMode::Split,
+        };
+        if net.pair.precision() != PairPrecision::F16 {
+            return Err(NnueError::InvalidFormat {
+                reason: format!(
+                    "ATTIC_SYNN_HALFPP={name} reads the pair table's halves, and ATTIC_SYNN_PAIR rounded it to {:?}",
+                    net.pair.precision()
+                ),
+            });
+        }
+        if !net.pair.use_halfpp(mode) {
+            return Err(NnueError::InvalidFormat {
+                reason: format!(
+                    "ATTIC_SYNN_HALFPP={name} needs an hm pair table, and this net has none"
+                ),
+            });
+        }
+        Ok(())
+    }
+    #[cfg(not(all(
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    )))]
+    {
+        let _ = net;
+        Err(NnueError::InvalidFormat {
+            reason: format!(
+                "ATTIC_SYNN_HALFPP={name} needs a build with sym_hm, AVX2 and F16C, and this one has no halfpp kernel"
+            ),
+        })
+    }
+}
+
 /// [`load_network`] from the bytes of the file, so that a test can read a
-/// network it just wrote without a file for it to live in.
+/// network it just wrote without a file for it to live in: the file's tables, an
+/// hm pair table with its blocks.
+#[cfg(test)]
 pub(super) fn parse_network(bytes: &[u8]) -> Result<SymNetwork, NnueError> {
+    let mut net = parse_tables(bytes)?;
+    net.pair.pack_blocks();
+    Ok(net)
+}
+
+/// The file's tables as they are, an hm pair table without the blocks it is read
+/// through as halves (`PairTable::pack_blocks`): [`load_network`] makes those
+/// once it knows the table is read so.
+fn parse_tables(bytes: &[u8]) -> Result<SymNetwork, NnueError> {
     let mut r = Reader { bytes, pos: 0 };
 
     let version = r.u32_le()?;

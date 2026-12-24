@@ -22,7 +22,10 @@ fn pair_table(values: &[f32]) -> PairTable {
             .iter()
             .flat_map(|&v| to_half(v).to_le_bytes())
             .collect();
-        PairTable::from_le_bytes(&bytes)
+        // With the blocks an hm table is read through, as `parse_network` makes them.
+        let mut table = PairTable::from_le_bytes(&bytes);
+        table.pack_blocks();
+        table
     }
     #[cfg(not(feature = "sym_token"))]
     {

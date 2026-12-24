@@ -13,6 +13,13 @@ mod exported;
 mod fixtures;
 mod format;
 mod forward;
+#[cfg(all(
+    feature = "sym_hm",
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    target_feature = "f16c"
+))]
+mod halfpp;
 #[cfg(feature = "sym_hm")]
 mod hm;
 #[cfg(feature = "sym_token")]

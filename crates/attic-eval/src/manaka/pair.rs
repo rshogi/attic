@@ -317,7 +317,7 @@ pub(super) fn touch_pairs(
 
 /// `totals`' channels for `frame` (`0` black, `1` white) into that frame's pair sum.
 #[inline]
-fn add_frame(sum: &mut [PairSum], totals: &[f32; ROW], frame: usize, sign: PairSum) {
+pub(super) fn add_frame(sum: &mut [PairSum], totals: &[f32; ROW], frame: usize, sign: PairSum) {
     let sum: &mut [PairSum; PAIR] = sum.try_into().expect("a pair sum is PAIR long");
     for (s, total) in sum
         .iter_mut()
@@ -362,9 +362,25 @@ pub(super) fn touch_pairs_hm(
         return;
     }
     // Held as halves, the table is read a block a pair, at the tokens as they are: each frame's channels from
-    // the block's first row if the frame is not folded and its second if it is.
+    // the block's first row if the frame is not folded and its second if it is. Tried first, as the table the
+    // search reads unless `ATTIC_SYNN_HALFPP` asks otherwise; a table read through `halfpp` has no blocks.
     if let Some(quad) = net.pair.quad() {
         let totals = quad_totals(quad, token, others, folded);
+        for (frame, sum) in sums.iter_mut().enumerate() {
+            if update[frame] {
+                add_frame(sum, &totals, frame, sign);
+            }
+        }
+        return;
+    }
+    #[cfg(all(
+        feature = "sym_hm",
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "f16c"
+    ))]
+    if let Some(half) = net.pair.half() {
+        let totals = half.totals(token, others, folded);
         for (frame, sum) in sums.iter_mut().enumerate() {
             if update[frame] {
                 add_frame(sum, &totals, frame, sign);
