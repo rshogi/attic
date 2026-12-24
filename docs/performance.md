@@ -1,6 +1,6 @@
 # パフォーマンス（Attic 10.0.3 / KIOU 評価関数）
 
-KIOU の 2 世代の評価関数を、Attic 10.0.3で Intel Core Ultra 7 265KF（論理 CPU 7・1 スレッド固定）を使って実測した結果です。
+Intel Core Ultra 7 265KF（論理 CPU 7・1 スレッド固定）で Attic 10.0.3 を実行し、KIOU の新旧 2 種類の評価関数で探索速度を測定しました。
 
 | KIOU アセット | feature | FV_SCALE | AVX2 NPS | AVX2 平均秒 | WASM NPS | WASM 平均秒 | WASM / AVX2 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -15,6 +15,22 @@ KIOU の 2 世代の評価関数を、Attic 10.0.3で Intel Core Ultra 7 265KF�
 - A-only の WASM 版は SIMD128 専用カーネルの導入により、同条件の `9f03cd1`（293,601 NPS、平均 3.4075 秒）から約 2.82 倍に高速化しました。
 - 新形式は C++ 版との比較を行っていません。
 - 生データ: [kiou-10.0.3.csv](benchmark/kiou-10.0.3.csv)
+
+## ネットワーク別の実測 NPS（AVX2 / WASM）
+
+![KIOU の A-only と HalfKP の平均 NPS。A-only は AVX2 が 1,659,668、WASM が 827,007、HalfKP は AVX2 が 2,227,156、WASM が 1,424,246](benchmark/kiou-10.0.3-nps.svg)
+
+## AVX2 に対する WASM の速度比
+
+同じネットワークの WASM 平均 NPS を AVX2 平均 NPS で割った値です。下の YaneuraOu との過去の比較とは基準が異なります。
+
+![同じネットワークの AVX2 を 1.00 倍とした WASM の速度比。A-only は 0.50 倍、HalfKP は 0.64 倍](benchmark/kiou-10.0.3-wasm-ratio.svg)
+
+グラフは、リポジトリルートで次のコマンドを実行すると再生成できます。
+
+```sh
+python3 scripts/render_kiou_benchmark.py
+```
 
 ## A-only 推論単体の速度（AVX2）
 
