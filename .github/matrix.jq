@@ -10,10 +10,7 @@
     clippy: {include: ($rows + [{name: $parity.name, args: $parity_args}])},
     # Parity tests search millions of nodes, so they need the optimized profile.
     test: {include: ($rows + [{name: $parity.name, args: "--profile \($parity.test_profile) \($parity_args)"}])},
-    native: {
-      net: [$networks[] | select(.release) | {name: .release, feature}],
-      platform: [.platforms[].platform],
-      include: .platforms
-    },
+    native: {include: .platforms},
+    native_nets: [$networks[] | select(.release) | {name: .release, feature}],
     wasm: {variant: [$networks[].wasm | values]}
   }
