@@ -49,6 +49,7 @@ sfnn_halfkahm2_threat_1024_32_32_progress8 = [
     "attic-storage/sfnn_halfkahm2_threat_1024_32_32_progress8",
     "quick-draw",
 ]
+aonly_1024_i8_progress8 = ["attic-eval/aonly_1024_i8_progress8", "attic-search/aonly_1024_i8_progress8"]
 nnue_kp_256x2_32_32 = ["attic-eval/nnue_kp_256x2_32_32", "attic-search/nnue_kp_256x2_32_32"]
 nnue_kp_128x2_32_32 = ["attic-eval/nnue_kp_128x2_32_32", "attic-search/nnue_kp_128x2_32_32"]
 nnue_halfkp_256x2_32_32 = ["attic-eval/nnue_halfkp_256x2_32_32", "attic-search/nnue_halfkp_256x2_32_32"]

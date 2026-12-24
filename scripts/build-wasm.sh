@@ -21,6 +21,7 @@ case "$variant" in
   rijin) feature=sfnn_halfkahm2txd_768_15_32_k3k3 ;;
   p2shogi) feature=p2nnue_halfkahm_1024_15_32_opn_kh ;;
   threat32) feature=sfnn_halfkahm2_threat_1024_32_32_progress8 ;;
+  aonly1024) feature=aonly_1024_i8_progress8 ;;
   hce) feature=hce_material_17 ;;
   hce-mobility) feature=hce_mobility_107_57 ;;
   nnue_kp_128x2_32_32 | \
@@ -38,6 +39,7 @@ case "$variant" in
   sfnn_halfkahm2txd_768_15_32_k3k3 | \
   p2nnue_halfkahm_1024_15_32_opn_kh | \
   sfnn_halfkahm2_threat_1024_32_32_progress8 | \
+  aonly_1024_i8_progress8 | \
   synn_token_128x2_32_32 | \
   synn_token_256x2_32_32 | \
   synn_kp_128x2_32_32 | \
