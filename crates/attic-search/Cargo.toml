@@ -15,6 +15,8 @@ attic-storage = { path = "../attic-storage" }
 # Pass-through only; see `attic-state/Cargo.toml`. The search's own repetition
 # handling is the `RepetitionState`-to-score mapping, identical either way.
 [features]
+# Embedded host (the Apple bridge); see `attic-eval` and `attic-storage`.
+embedded = ["attic-eval/embedded", "attic-storage/embedded"]
 yo10 = ["attic-state/yo10", "attic-eval/yo10"]
 default = ["quick-draw"]
 quick-draw = ["attic-state/quick-draw", "attic-eval/quick-draw"]

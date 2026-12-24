@@ -46,9 +46,9 @@ env:
 # into the two matrices, which the `plan` job hands to them.
 #
 # Every shape builds the YaneuraOu 10.00beta search without naming `yo10`: the
-# shape implies it, so these rows cover 10.00beta. Rijin and p2shogi are the
-# exceptions and keep their own engines' search (`yo10` cannot be combined with
-# either).
+# shape implies it, so these rows cover 10.00beta. `sfnn-txd768` and
+# `p2nnue-1024-opn-kh` are the exceptions and keep their own search profiles
+# (`yo10` cannot be combined with either).
 #
 # The `synn` (Manaka) shapes are paused: no job here compiles, lints or tests them,
 # nor the `clip_stats` measuring build that only they have, so a green run says

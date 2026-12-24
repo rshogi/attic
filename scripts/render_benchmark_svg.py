@@ -265,14 +265,14 @@ def group_by_network(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def load_extra_groups(path: Path, args: argparse.Namespace) -> list[dict[str, Any]]:
-    """Group a KIOU CSV on its own, so a network shared with --input keeps both measurements."""
+    """Group an extra CSV on its own, so a network shared with --input keeps both measurements."""
     groups = group_by_network(load_csv_or_text(path, args.version, args.logical_cpu))
     for g in groups:
         version = (g["avx2"] or g["wasm"] or g["ref"])["engine"].removeprefix("Attic ")
         net = g["network"]
         kind = "A-only" if net.startswith("aonly") else "HalfKP" if "halfkp_" in net else net
         g["extra_version"] = version
-        g["label"] = f"KIOU {version} · {kind}"
+        g["label"] = f"{kind} · {version}"
     return groups
 
 
@@ -282,7 +282,7 @@ def version_labels(groups: list[dict[str, Any]], version: str) -> tuple[str, str
     if not extra:
         return f"Attic {version}", f"Attic {version}", ""
     versions = " / ".join(extra)
-    return f"Attic {version} / {versions}", "Attic", f"Attic {version}; KIOU rows: Attic {versions}"
+    return f"Attic {version} / {versions}", "Attic", f"Attic {version}; labeled rows: Attic {versions}"
 
 
 def svg_header(
@@ -355,7 +355,7 @@ def render_ratio_svg(groups: list[dict[str, Any]], version: str) -> str:
         if g["ref"] is None:
             lines.append(
                 f'<text x="{BAR_X}" y="{y + 50}" font-size="14" font-style="italic">'
-                "Ratio unavailable (YaneuraOu not measured with this KIOU model)</text>"
+                "Ratio unavailable (no reference measurement for this network)</text>"
             )
             continue
         bars = [
@@ -431,7 +431,7 @@ def main() -> int:
         "--extra-input",
         type=Path,
         default=None,
-        help="Optional KIOU benchmark CSV appended to both figures as separately labeled rows (not to results.csv)",
+        help="Optional extra benchmark CSV appended to both figures as separately labeled rows (not to results.csv)",
     )
     ap.add_argument(
         "--ref-json",

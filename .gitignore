@@ -37,3 +37,10 @@ __pycache__/
 *.py[cod]
 
 /dist/
+
+# Apple engine frameworks (scripts/build-attic-xcframeworks.sh) and SwiftPM state.
+/Frameworks/
+.build/
+.swiftpm/
+/apple/AtticEngines/.build/
+/apple/AtticEngines/.swiftpm/

@@ -217,7 +217,10 @@ fn ek_does_not_compute_progress_for_a_mutual_entering_king() {
 #[test]
 fn bucket_index_follows_the_mode_of_the_build() {
     let pos = parse_sfen(MUTUAL_ENTERING_KING).unwrap();
-    let ek = cfg!(all(feature = "sfnn_progress_ek", not(feature = "yo10")));
+    let ek = cfg!(all(
+        feature = "sfnn_progress_ek",
+        any(feature = "embedded", not(feature = "yo10"))
+    ));
 
     // Progress 128: bucket 4 by progress, 8 when the kings have entered.
     let mid = flat_table(0).bucket_index(&pos);

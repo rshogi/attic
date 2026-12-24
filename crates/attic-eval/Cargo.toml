@@ -18,6 +18,10 @@ serde_json = { version = "~1.0", optional = true }
 # re-export the switch, or `--no-default-features` on one member would be
 # silently overridden by another.
 [features]
+# Embedded host (the Apple bridge): NAGISA V3 and V4 files load as published, with nine layer
+# stacks. V4 (`progress8ek`) sends mutual entering kings to the ninth, V3 steps over it. Without
+# it both want the ninth cut off, as 10.00beta does. See `src/loader/embedded.rs`.
+embedded = []
 # Also turns on `attic-state/yo10`: the position key and the layer-stack count must agree.
 yo10 = ["attic-state/yo10"]
 default = ["quick-draw"]
