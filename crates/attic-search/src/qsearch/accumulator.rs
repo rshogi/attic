@@ -17,7 +17,8 @@ impl QSearch<'_> {
     /// evaluation therefore scans no attacks.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-        feature = "p2nnue"
+        feature = "p2nnue",
+        feature = "aonly"
     )))]
     #[inline]
     pub(super) fn ensure_accumulator(&mut self, pos: &Position) {
@@ -111,6 +112,27 @@ impl QSearch<'_> {
         );
     }
 
+    /// Materialize the current node's accumulator. Each slot knows which of its
+    /// parts it holds, so this replays the queued moves from the nearest slot
+    /// that has them, or rescans `pos`, the live position (or it with the turn
+    /// passed).
+    #[cfg(feature = "aonly")]
+    #[inline]
+    pub(super) fn ensure_accumulator(&mut self, pos: &Position) {
+        let d = self.acc_depth;
+        #[cfg(test)]
+        if self.force_refresh {
+            self.acc_stack[d].refresh(self.net, pos);
+            return;
+        }
+        Accumulator::materialize(
+            &mut self.acc_stack[..=d],
+            &self.acc_deltas[..=d],
+            self.net,
+            pos,
+        );
+    }
+
     /// Full-refresh the root accumulator into slot `0` and reset the do/undo
     /// depth. Every deeper node derives incrementally from here.
     #[inline]
@@ -126,7 +148,8 @@ impl QSearch<'_> {
         self.acc_depth = 0;
         #[cfg(not(any(
             feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "p2nnue"
+            feature = "p2nnue",
+            feature = "aonly"
         )))]
         {
             self.acc_nearest_valid[0] = [0; Color::COUNT];
@@ -193,9 +216,20 @@ impl QSearch<'_> {
             self.acc_depth = d + 1;
         }
 
+        // aonly records the child's king squares and queues the move; the slot
+        // is filled when the node evaluates (`ensure_accumulator`).
+        #[cfg(feature = "aonly")]
+        {
+            let next = self.acc_depth + 1;
+            Accumulator::push_lazy(&mut self.acc_stack[next], post_pos);
+            self.acc_deltas[next] = *delta;
+            self.acc_depth = next;
+        }
+
         #[cfg(not(any(
             feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "p2nnue"
+            feature = "p2nnue",
+            feature = "aonly"
         )))]
         {
             #[cfg(not(any(feature = "hce", feature = "sym")))]
@@ -317,3 +351,7 @@ impl QSearch<'_> {
 #[cfg(all(test, feature = "sfnn_threat"))]
 #[path = "accumulator_threat_tests.rs"]
 mod threat_tests;
+
+#[cfg(all(test, feature = "aonly"))]
+#[path = "../aonly_incremental_tests.rs"]
+mod aonly_tests;

@@ -1,3 +1,5 @@
+//! The error type of the network-file loaders.
+
 use std::fmt;
 
 /// Errors returned by the network-file loader, which never panics on malformed

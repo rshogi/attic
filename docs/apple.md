@@ -1,6 +1,6 @@
 # Apple プラットフォーム向けパッケージ（AtticEngines）
 
-ニューラルネットワークの構成ごとに 1 つ、計 11 個の動的 `.xcframework` を SwiftPM で配布します。
+ニューラルネットワークの構成ごとに 1 つ、計 12 個の動的 `.xcframework` を SwiftPM で配布します。
 HCE は手元でのビルドだけに対応し、リリースにも SwiftPM プロダクトにも含めません。
 C ABI は `apple/attic-bridge/include/artemis_attic.h` です。
 対象は iOS 18 以降の arm64 実機と arm64 シミュレータです。
@@ -34,8 +34,10 @@ framework、モジュール、SwiftPM プロダクトは同じ名前で、すべ
 | `Nagisa4`   | `halfkahm2_2304_15_64_progress8ek`      |
 | `P2Shogi`   | `halfkahm_1024_15_32_opn_kh`            |
 | `Threat32`  | `halfkahm2_threat_1024_32_32_progress8` |
+| `AOnly1024` | `aonly_1024_i8_progress8`               |
 
 `CFBundleIdentifier` は `org.rshogi.attic.` に名前を続け、`_` を `-` に置き換えたものです。
+`aonly_1024_i8_progress8` は `10.0.3-apple` で追加しました。
 C ABI のシンボル（`artemis_attic_*`）とヘッダー名は変わりません。
 
 ## ビルド
@@ -45,7 +47,7 @@ Xcode と rustup が必要です。ターゲットはリポジトリ内で追加
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-scripts/build-attic-xcframeworks.sh              # 12 構成 + HCE の macOS host dylib
+scripts/build-attic-xcframeworks.sh              # 13 構成 + HCE の macOS host dylib
 scripts/build-attic-xcframeworks.sh --variant HCE --skip-host
 scripts/build-attic-xcframeworks.sh --all-host   # 全構成の host dylib も作る
 ```
@@ -69,7 +71,7 @@ HCE は `Frameworks/hce_mobility107_57.xcframework` に出力されます。使�
 タグには `v` を付けません（`v*` はエンジン本体のリリースワークフローを起動します）。
 
 ```sh
-tag=10.0.2-apple
+tag=10.0.3-apple
 scripts/build-attic-xcframeworks.sh --skip-host
 scripts/package-attic-release.sh \
   --base-url "https://github.com/rshogi/attic/releases/download/$tag" \
@@ -86,11 +88,11 @@ gh release create "$tag" --verify-tag --latest=false \
 zip は再生成するとチェックサムが変わります。アップロードするのは、コミットした
 `Package.swift` を生成したときの `dist/apple/` のファイルそのものにしてください。
 
-利用側はバージョンを完全一致で指定します。`10.0.2-apple` はプレリリース扱いのため、
-`from: "10.0.2"` では選ばれません。
+利用側はバージョンを完全一致で指定します。`10.0.3-apple` はプレリリース扱いのため、
+`from: "10.0.3"` では選ばれません。
 
 ```swift
-.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.2-apple")
+.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.3-apple")
 // .product(name: "AtticEngines", package: "attic")
 ```
 
@@ -98,6 +100,11 @@ zip は再生成するとチェックサムが変わります。アップロー�
 
 ## アプリへの組み込み
 
+- **評価ファイルは別に用意する**: `.xcframework` に評価ファイルは含まれません。HCE 以外は、
+  `isready` の前に `setoption name EvalDir value <ディレクトリの絶対パス>` を送ってください。
+  エンジンは `<EvalDir>/nn.bin` を読み込みます。`aonly_1024_i8_progress8` の `nn.bin` は
+  `RSNNPKG` v1 パッケージです（`.rsnn` という名前なら `nn.bin` に変更します）。進行度の表も
+  この 1 ファイルに含まれます。詳細と参照実装のライセンス表示は [aonly.md](aonly.md) にあります。
 - **dlopen で使う**: すべての framework が同じ `artemis_attic_*` シンボルを公開します。複数の構成を
   直接呼び出すと 1 つの framework に解決されるため、実行時に
   `Frameworks/<名前>.framework/<名前>` を `dlopen` し、`dlsym` してください。

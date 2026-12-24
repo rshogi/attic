@@ -15,6 +15,7 @@
 #   Nagisa4    halfkahm2_2304_15_64_progress8ek       sfnn_halfkahm2_2304_15_64_progress8ek
 #   P2Shogi    halfkahm_1024_15_32_opn_kh             p2nnue_halfkahm_1024_15_32_opn_kh
 #   Threat32   halfkahm2_threat_1024_32_32_progress8  sfnn_halfkahm2_threat_1024_32_32_progress8
+#   AOnly1024  aonly_1024_i8_progress8                aonly_1024_i8_progress8
 #
 # HCE is a local-only build: `scripts/package-attic-release.sh` and the SwiftPM
 # manifests leave it out, so consumers copy its xcframework by hand.
@@ -39,7 +40,7 @@
 # ignored). Host dylibs never leave this machine and keep the inherited flags.
 #
 # Usage: scripts/build-attic-xcframeworks.sh [--variant <name>]... [--skip-host] [--all-host]
-#   <name>: HCE HalfKP256 SFNN1536 KP256 HalfKP768 Sirius Nagisa3 KA2048 KA4096 Nagisa4 P2Shogi Threat32
+#   <name>: HCE HalfKP256 SFNN1536 KP256 HalfKP768 Sirius Nagisa3 KA2048 KA4096 Nagisa4 P2Shogi Threat32 AOnly1024
 set -euo pipefail
 
 # Homebrew's cargo is broken on some machines; always prefer rustup's.
@@ -62,7 +63,7 @@ _artemis_attic_create
 _artemis_attic_destroy
 _artemis_attic_send"
 
-ALL_VARIANTS=(HCE HalfKP256 SFNN1536 KP256 HalfKP768 Sirius Nagisa3 KA2048 KA4096 Nagisa4 P2Shogi Threat32)
+ALL_VARIANTS=(HCE HalfKP256 SFNN1536 KP256 HalfKP768 Sirius Nagisa3 KA2048 KA4096 Nagisa4 P2Shogi Threat32 AOnly1024)
 feature_for() {
   case "$1" in
     HCE) echo hce_mobility_107_57 ;;
@@ -77,6 +78,7 @@ feature_for() {
     Nagisa4) echo sfnn_halfkahm2_2304_15_64_progress8ek ;;
     P2Shogi) echo p2nnue_halfkahm_1024_15_32_opn_kh ;;
     Threat32) echo sfnn_halfkahm2_threat_1024_32_32_progress8 ;;
+    AOnly1024) echo aonly_1024_i8_progress8 ;;
     *) echo "unknown variant: $1" >&2; return 1 ;;
   esac
 }
@@ -97,6 +99,7 @@ name_for() {
     Nagisa4) echo halfkahm2_2304_15_64_progress8ek ;;
     P2Shogi) echo halfkahm_1024_15_32_opn_kh ;;
     Threat32) echo halfkahm2_threat_1024_32_32_progress8 ;;
+    AOnly1024) echo aonly_1024_i8_progress8 ;;
     *) echo "unknown variant: $1" >&2; return 1 ;;
   esac
 }

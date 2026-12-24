@@ -19,6 +19,7 @@ let engines = [
     "halfkahm2_2304_15_64_progress8ek",
     "halfkahm_1024_15_32_opn_kh",
     "halfkahm2_threat_1024_32_32_progress8",
+    "aonly_1024_i8_progress8",
 ]
 
 let package = Package(

@@ -45,6 +45,7 @@ sfnn_halfkahm2_threat_1024_32_32_progress8 = [
     "quick-draw",
     "ref_check_time",
 ]
+aonly_1024_i8_progress8 = ["attic-protocol/aonly_1024_i8_progress8", "yo10"]
 nnue_kp_256x2_32_32 = ["attic-protocol/nnue_kp_256x2_32_32", "yo10"]
 nnue_kp_128x2_32_32 = ["attic-protocol/nnue_kp_128x2_32_32", "yo10"]
 nnue_halfkp_256x2_32_32 = ["attic-protocol/nnue_halfkp_256x2_32_32", "yo10"]

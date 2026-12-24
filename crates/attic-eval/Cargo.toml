@@ -8,8 +8,8 @@ publish = false
 [dependencies]
 attic-state = { path = "../attic-state", default-features = false }
 attic-storage = { path = "../attic-storage" }
-# Optional: only the `sfnn_halfkahm2_threat_1024_32_32_progress8` shape's loader uses
-# them, so no other build compiles them.
+# Optional: only the loaders of the `sfnn_halfkahm2_threat_1024_32_32_progress8` and
+# `aonly_1024_i8_progress8` shapes use them, so no other build compiles them.
 sha2 = { version = "~0.10", optional = true }
 serde_json = { version = "~1.0", optional = true }
 
@@ -86,6 +86,13 @@ sfnn_halfkahm2_threat_1024_32_32_progress8 = [
     "attic-state/sfnn_halfkahm2_threat_1024_32_32_progress8",
     "attic-storage/sfnn_halfkahm2_threat_1024_32_32_progress8",
 ]
+# The A-only network (`aonly1024_i8_progress8_v1`, the format of rsshogi-nnue-mini):
+# 2,344 piece-square rows that no king position enters, 1024 lanes of `i8` weights a
+# perspective, a PSQT, and eight stacks of 1024 -> 32 -> 32 -> 1 picked by an integer
+# king-piece progress sum. Everything, the progress table included, is in the one
+# `EvalDir/nn.bin`, an `RSNNPKG` container whose digests and numeric ranges are all checked.
+# Its evaluator divides by a fixed 16. See `src/aonly/`.
+aonly_1024_i8_progress8 = ["aonly", "dep:sha2", "dep:serde_json", "yo10"]
 nnue_kp_256x2_32_32 = ["nnue_standard", "nnue_kp", "yo10"]
 nnue_kp_128x2_32_32 = ["nnue_standard", "nnue_kp", "yo10"]
 nnue_halfkp_256x2_32_32 = ["nnue_standard", "nnue_halfkp", "yo10"]
@@ -143,6 +150,9 @@ sfnn_threat = ["sfnn"]
 # forward pass, behind the names the search binds to (like `sym` and `hce`).
 p2nnue = ["attic-state/p2-repetition"]
 sfnn_txd = ["sfnn"]
+# Internal: the A-only shape. Not an SFNN shape: its own reader, accumulator and forward
+# pass, behind the names the search binds to (like `p2nnue`).
+aonly = []
 nnue_standard = []
 nnue_kp = []
 nnue_halfkp = []

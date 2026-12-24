@@ -98,9 +98,10 @@ jobs:
     needs: plan
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    # One job per platform builds every shipped network in sequence. Keeping the
-    # 14 networks inside one job cuts macOS runner acquisitions from 28 to 2 and
-    # reuses compiled dependencies across networks in the same `target/`.
+    # One job per platform builds every shipped network in sequence. Keeping all
+    # the networks inside one job acquires one runner per platform, not one per
+    # platform and network, and reuses compiled dependencies across networks in
+    # the same `target/`.
     #
     # `.cargo/config.toml` compiles for the host CPU, which is wrong for a
     # binary that runs elsewhere. `RUSTFLAGS` overrides it, so each
@@ -113,8 +114,11 @@ jobs:
     # `generic` rather than an empty value, so `.cargo/config.toml`'s
     # `native` cannot apply to a target the build host is not.
     #
-    # The arm64 builds have no NEON kernels. Everything outside x86-64
-    # takes the scalar path, so they work and are slow.
+    # On arm64, `aonly1024`, `threat32` and `p2shogi` have NEON kernels (not
+    # necessarily for every layer). The other networks take the scalar path, so
+    # they work and are slow. `aonly1024` detects `dotprod` at run time;
+    # `threat32` needs it at build time, which `apple-m1` enables and `generic`
+    # does not.
     #
     # Linux builds on 22.04 so the binary asks for glibc 2.35, not 2.39.
     strategy:
@@ -265,23 +269,52 @@ jobs:
         env:
           NATIVE_JSON: ${{ needs.plan.outputs.native }}
           NETS_JSON: ${{ needs.plan.outputs.native_nets }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
+          set -euo pipefail
           platforms="$(jq -r '.include | length' <<<"$NATIVE_JSON")"
           nets="$(jq -r 'length' <<<"$NETS_JSON")"
           expected="$((platforms * nets))"
           targz="$(find dist -maxdepth 1 -name '*.tar.gz' | wc -l)"
           sums="$(find dist -maxdepth 1 -name '*.tar.gz.sha256' | wc -l)"
           echo "Native archives: $targz (expected $expected), checksums: $sums"
+          names="$(jq -r --arg version "${TAG#v}" --argjson nets "$NETS_JSON" \
+            '.include[].platform as $platform | $nets[].name | "attic-\($version)-\($platform)-\(.).tar.gz"' \
+            <<<"$NATIVE_JSON")"
+          missing=0
+          while read -r name; do
+            for file in "dist/$name" "dist/$name.sha256"; do
+              if [ ! -s "$file" ]; then echo "::error::Missing $file"; missing=1; fi
+            done
+          done <<<"$names"
+          test "$missing" -eq 0
+          test "$expected" -gt 0
           test "$targz" -eq "$expected"
           test "$sums" -eq "$expected"
-      # One npm tarball per shipped network, each with its checksum.
+      # One npm tarball per shipped network, each with its checksum. `hce` is
+      # tested, not packaged.
       - name: Check the WebAssembly packages
+        env:
+          WASM_JSON: ${{ needs.plan.outputs.wasm }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
+          set -euo pipefail
+          variants="$(jq -r '.variant[] | select(. != "hce")' <<<"$WASM_JSON")"
+          expected="$(jq -r '[.variant[] | select(. != "hce")] | length' <<<"$WASM_JSON")"
           tgz="$(find dist -maxdepth 1 -name '*.tgz' | wc -l)"
           sums="$(find dist -maxdepth 1 -name '*.tgz.sha256' | wc -l)"
-          echo "WebAssembly packages: $tgz, checksums: $sums"
-          test "$tgz" -eq 14
-          test "$sums" -eq 14
+          echo "WebAssembly packages: $tgz (expected $expected), checksums: $sums"
+          missing=0
+          while read -r variant; do
+            name="rshogi-attic-wasm-$variant-${TAG#v}.tgz"
+            for file in "dist/$name" "dist/$name.sha256"; do
+              if [ ! -s "$file" ]; then echo "::error::Missing $file"; missing=1; fi
+            done
+          done <<<"$variants"
+          test "$missing" -eq 0
+          test "$expected" -gt 0
+          test "$tgz" -eq "$expected"
+          test "$sums" -eq "$expected"
       - name: Write the release notes
         run: |
           cat > notes.md <<'EOF'
@@ -310,6 +343,7 @@ jobs:
           | `rijin` | `rijin` | `nn.bin` for `sfnn_halfkahm2txd_768_15_32_k3k3` (Rijin 1.0) |
           | `p2shogi` | `p2shogi` | `nn.bin`, `opn.bin`, `kh.bin`, `progress.bin` for `p2nnue_halfkahm_1024_15_32_opn_kh` (p2shogi v9) |
           | `threat32` | `threat32` | Single-file `nn.bin` for `sfnn_halfkahm2_threat_1024_32_32_progress8` (the older five-file layout is also supported) |
+          | `aonly1024` | `aonly1024` | `nn.bin`: an external `RSNNPKG` v1 package for `aonly1024_i8_progress8_v1`, the `aonly_1024_i8_progress8` Cargo feature (copy a `.rsnn` file to `nn.bin`; see `docs/aonly.md`) |
 
           Evaluation files are not included. For the native engine, put the file in `eval/` next to where the engine starts, or point `EvalDir` at it.
 
@@ -322,8 +356,8 @@ jobs:
 
           - The native engines are plain `--release` builds, not the `cargo xtask build-pgo` LLVM PGO build described in `docs/performance.md`.
           - x86-64 builds target x86-64-v3 (AVX2). There is no AVX-512 build.
-          - The arm64 builds have no NEON kernels and run the scalar path.
-          - The WebAssembly packages target `wasm32-unknown-emscripten` with SIMD128 and threads.
+          - On arm64, `aonly1024`, `threat32` and `p2shogi` have NEON kernels (not necessarily for every layer); the other networks run the scalar path. The dense layers and output dot product of `threat32` are scalar on Linux and Windows arm64.
+          - The WebAssembly packages target `wasm32-unknown-emscripten` with SIMD128 and threads. `aonly1024` has no hand-written SIMD128 kernels and runs its scalar code.
           - See `docs/yaneuraou-10.md` for the 10.00beta verification results and `docs/compatibility.md` for the 9.96 ones.
           - Verify a download with the matching `.sha256` file.
           EOF

@@ -1,0 +1,5 @@
+network,engine,platform,logical_cpu,runs,mean_seconds,nps,yaneuraou_avx2_ratio,nodes,score,bestmove
+aonly_1024_i8_progress8,Attic 10.0.3,AVX2,7,10,0.603370,1659667.8,,1000236,cp 90,1c1d
+aonly_1024_i8_progress8,Attic 10.0.3,WASM,7,10,3.407548,293601.4,,1000236,cp 90,1c1d
+nnue_halfkp_128x2_32_32,Attic 10.0.3,AVX2,7,10,0.449613,2227155.9,,1000188,cp -2,7b6b
+nnue_halfkp_128x2_32_32,Attic 10.0.3,WASM,7,10,0.703067,1424245.6,,1000188,cp -2,7b6b

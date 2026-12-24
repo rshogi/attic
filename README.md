@@ -6,6 +6,7 @@ Rust 製の [YaneuraOu](https://github.com/yaneurao/YaneuraOu) 互換探索エ�
 - [YaneuraOu 10.00beta との互換性](docs/yaneuraou-10.md)
 - [YaneuraOu 9.96 との互換性](docs/compatibility.md)
 - [Apple プラットフォーム向け SwiftPM パッケージ](docs/apple.md)
+- [A-only 評価関数 (`aonly_1024_i8_progress8`) の使い方](docs/aonly.md)
 
 ## 探索の回帰テスト
 
@@ -105,3 +106,4 @@ Cargo feature は、表の種類を小文字にして名前の前に付けます
 | SYNN | `token_128x2_32_32_pair16_m8_f2`      |
 | HCE  | `material_17`                         |
 | HCE  | `mobility_107_57`                     |
+| AONLY | `1024_i8_progress8`                  |

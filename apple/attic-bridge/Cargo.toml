@@ -47,6 +47,7 @@ sfnn_ka2_4096_8_64_progress8x = ["attic-protocol/sfnn_ka2_4096_8_64_progress8x"]
 sfnn_halfkahm2_2304_15_64_progress8ek = ["attic-protocol/sfnn_halfkahm2_2304_15_64_progress8ek"]
 p2nnue_halfkahm_1024_15_32_opn_kh = ["attic-protocol/p2nnue_halfkahm_1024_15_32_opn_kh"]
 sfnn_halfkahm2_threat_1024_32_32_progress8 = ["attic-protocol/sfnn_halfkahm2_threat_1024_32_32_progress8"]
+aonly_1024_i8_progress8 = ["attic-protocol/aonly_1024_i8_progress8"]
 
 [profile.release]
 opt-level = 3

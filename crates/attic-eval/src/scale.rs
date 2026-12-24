@@ -16,6 +16,9 @@ use std::sync::atomic::{AtomicI32, Ordering};
 ///
 /// The SFNN shape NAGISA ships was trained at 28, so a caller loading that
 /// network must pass `FV_SCALE 28` rather than rely on this.
+///
+/// The A-only shape divides by a fixed 16 (`crate::aonly::OUTPUT_SCALE`) and never reads
+/// this; the option is still accepted.
 #[cfg(not(any(
     feature = "sfnn_threat",
     feature = "sfnn_txd",
