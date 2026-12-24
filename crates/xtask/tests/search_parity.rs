@@ -17,7 +17,7 @@ fn yaneuraou_10_search_parity() {
             "yaneuraou_parity",
             "--no-default-features",
             "--features",
-            "nnue_kp_256x2_32_32,ref_check_time",
+            "nnue_kp_256x2_32_32,yo10,ref_check_time",
         ])
         .status()
         .expect("run KP256 search tests");

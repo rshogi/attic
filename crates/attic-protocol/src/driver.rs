@@ -23,6 +23,11 @@ use crate::option_profile::{ENGINE_OPTION_PROFILE_FILE, read_engine_option_profi
 use crate::options::{OptionError, OptionStore, OptionValue};
 use crate::parser::{Command, GoLimits, MATE_UNLIMITED_MS, PositionSfen, parse_line};
 
+mod book_names;
+#[cfg(feature = "embedded")]
+mod embedded;
+use book_names::*;
+
 /// The `id name` value. Major.minor (`9.96`) tracks upstream YaneuraOu
 /// compatibility; the patch digit versions Attic's own releases.
 #[cfg(feature = "yo10")]
@@ -304,6 +309,15 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
         profile_path: &Path,
     ) -> Self {
         let options = OptionStore::with_book_options(read_engine_option_profile(profile_path));
+        Self::with_options(reader, writer, book_seed, options)
+    }
+
+    fn with_options(
+        reader: R,
+        writer: Arc<Mutex<W>>,
+        book_seed: u64,
+        options: OptionStore,
+    ) -> Self {
         let threads = options.threads();
         // The engine default policy.
         let numa_config = numa_config_from_policy("auto", &real_sysfs_options())
@@ -519,9 +533,15 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
         // Every pool rebuild resets the shared tables, matching the reference.
         // The coordinator's own game-scoped per-worker tables persist, so only
         // its shared handle is swapped.
-        self.worker_shared = build_worker_shared(&self.numa_config, &self.numa_bound, requested);
-        if let Some(h) = self.histories.as_mut() {
-            h.set_shared(Arc::clone(&self.worker_shared[0]));
+        #[cfg(feature = "embedded")]
+        self.replace_shared_tables(requested);
+        #[cfg(not(feature = "embedded"))]
+        {
+            self.worker_shared =
+                build_worker_shared(&self.numa_config, &self.numa_bound, requested);
+            if let Some(h) = self.histories.as_mut() {
+                h.set_shared(Arc::clone(&self.worker_shared[0]));
+            }
         }
         let plan = bind_plan(&self.numa_config, &self.numa_bound);
         self.pool.set_with_binding(requested, plan);
@@ -712,8 +732,12 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
             match opened {
                 Ok(book) => {
                     let count = book.record_count();
+                    #[cfg(feature = "embedded")]
+                    let unit = embedded::record_unit(&book);
+                    #[cfg(not(feature = "embedded"))]
+                    let unit = "positions";
                     books.push(book);
-                    self.info_string(&format!("book loaded : {count} positions"))?;
+                    self.info_string(&format!("book loaded : {count} {unit}"))?;
                 }
                 Err(e) => {
                     self.info_string(&format!("book load failed : {e}"))?;
@@ -1634,6 +1658,9 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
             "CRITICAL ERROR: Command `{command}` failed. Reason: {reason}\n"
         ))?;
         let _ = self.lock_writer().flush();
+        #[cfg(feature = "embedded")]
+        return self.end_on_critical_error(reason);
+        #[cfg(not(feature = "embedded"))]
         std::process::exit(1);
     }
 }
@@ -1643,7 +1670,7 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
 /// line, as the reference does — it only ever holds zero on a search that never
 /// ran a node, whose line reads better without the field. threat32 prints it for
 /// a depth-0 `resign` too (`info.depth == 0 && info.pv == "resign"`); that line
-/// is the terminal one `run_root` writes itself, never a [`PvInfo`], so nothing
+/// is the terminal one [`emit_mated_root`] writes, never a [`PvInfo`], so nothing
 /// here changes for it.
 ///
 /// `nps` and `time` are wall-clock derived, so two searches over the identical
@@ -1702,110 +1729,6 @@ fn remap_max_moves_to_draw(option_value: i64) -> i32 {
     }
 }
 
-/// The two book extensions the reference's name resolution knows about.
-const BOOK_EXT_YBB: &str = "ybb";
-const BOOK_EXT_DB: &str = "db";
-
-/// True when `path` carries extension `ext`.
-///
-/// The reference compares the raw suffix and is therefore case-sensitive; this
-/// test is case-insensitive, one convention for every book path in the module.
-fn has_book_ext(path: &Path, ext: &str) -> bool {
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-}
-
-/// Strip a trailing `.db` / `.ybb` from a book name, returning the stem
-/// (`book_name_without_extension`).
-///
-/// Any other name — notably the `no_book` sentinel — yields `None`, the
-/// reference's empty stem: this name has no numbered priority series.
-fn book_name_without_extension(name: &Path) -> Option<PathBuf> {
-    if has_book_ext(name, BOOK_EXT_DB) || has_book_ext(name, BOOK_EXT_YBB) {
-        Some(name.with_extension(""))
-    } else {
-        None
-    }
-}
-
-/// `<stem>-<index zero-padded to 3><extension>`. An index past 999 grows past
-/// three digits, as the reference's padding loop does.
-fn priority_book_filename(stem: &Path, index: usize, extension: &str) -> PathBuf {
-    let mut name = stem.as_os_str().to_os_string();
-    name.push(format!("-{index:03}.{extension}"));
-    PathBuf::from(name)
-}
-
-/// Resolve priority book `index` for `base` (`resolve_priority_book_filename`).
-///
-/// The primary extension is the base name's own; the secondary is the other one,
-/// and the primary wins when both files exist, producing the reference's
-/// `priority book file exists twice` notice as the second tuple element.
-///
-/// `None` means neither extension exists at this index, which ends the series.
-fn resolve_priority_book_filename(base: &Path, index: usize) -> Option<(PathBuf, Option<String>)> {
-    let stem = book_name_without_extension(base)?;
-
-    let (primary_ext, secondary_ext) = if has_book_ext(base, BOOK_EXT_YBB) {
-        (BOOK_EXT_YBB, BOOK_EXT_DB)
-    } else {
-        (BOOK_EXT_DB, BOOK_EXT_YBB)
-    };
-    let primary = priority_book_filename(&stem, index, primary_ext);
-    let secondary = priority_book_filename(&stem, index, secondary_ext);
-
-    if primary.exists() {
-        let notice = secondary.exists().then(|| {
-            format!(
-                "priority book file exists twice. use : {}",
-                primary.display()
-            )
-        });
-        return Some((primary, notice));
-    }
-    if secondary.exists() {
-        return Some((secondary, None));
-    }
-    None
-}
-
-/// The Multiple Book priority list for `base`: `<stem>-000`, `<stem>-001`, …
-/// stopping at the first index where neither extension exists — a gap ends the
-/// series, so a `-003` after a missing `-002` is never reached — then the plain
-/// `base` last.
-///
-/// The second tuple element carries the notices the enumeration produced, in
-/// list order, for the caller to emit.
-fn book_names(base: &Path) -> (Vec<PathBuf>, Vec<String>) {
-    let mut names = Vec::new();
-    let mut notices = Vec::new();
-    for index in 0.. {
-        let Some((name, notice)) = resolve_priority_book_filename(base, index) else {
-            break;
-        };
-        names.push(name);
-        notices.extend(notice);
-    }
-    names.push(base.to_path_buf());
-    (names, notices)
-}
-
-/// Resolve `<name>.db` whose file is absent to its `<name>.ybb` sibling
-/// (`resolve_book_filename_with_ybb_fallback`). Returns the original path when
-/// it exists, or when no `.ybb` sibling is present.
-fn resolve_book_filename_with_ybb_fallback(requested: &Path) -> PathBuf {
-    if requested.exists() {
-        return requested.to_path_buf();
-    }
-    if has_book_ext(requested, BOOK_EXT_DB) {
-        let sibling = requested.with_extension(BOOK_EXT_YBB);
-        if sibling.exists() {
-            return sibling;
-        }
-    }
-    requested.to_path_buf()
-}
-
 /// Rebuild a [`Position`] from a parsed `position` command, returning `None` on
 /// any parse or legality failure — the Stochastic_Ponder rewind / re-issue paths
 /// need the reconstruction without the diagnostic side effects of
@@ -1828,7 +1751,8 @@ fn build_position_from(sfen: &PositionSfen, moves: &[String]) -> Option<Position
     Some(pos)
 }
 
-/// Emit a bare `bestmove <mv>`. A broken pipe must not panic the
+/// Emit a `bestmove <mv>` line: the declaration-win short-circuit and the
+/// post-search reply. Best-effort: a broken pipe must not panic the
 /// coordinator.
 fn emit_bestmove<W: Write>(writer: &Arc<Mutex<W>>, mv: &str) {
     let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -1998,6 +1922,31 @@ fn emit_book_hit<W: Write>(
         format_score(Value::from(hit.value)),
     ));
     let _ = f.bestmove(&bm);
+}
+
+/// Emit the reply to a searched root with no legal move, the way the reference
+/// does on `search_skipped`: the lone root move `Move::resign()` scored
+/// `mated_in(1)`, printed as one depth-0 `info` line ending `pv resign`, then
+/// `bestmove resign`. threat32 (`on_update_full`) also prints `seldepth 0` on
+/// that line; every other build leaves a zero `seldepth` off.
+///
+/// Only the coordinator's empty-root-moves short-circuit uses this; the `go`
+/// replies that resign without searching (no position, no network, an invalid
+/// position) stay a bare `bestmove resign`.
+fn emit_mated_root<W: Write>(writer: &Arc<Mutex<W>>, stamp: SkipStamp) {
+    let SkipStamp { hashfull, time_ms } = stamp;
+    let seldepth = if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") {
+        " seldepth 0"
+    } else {
+        ""
+    };
+    let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = Formatter::new(&mut *guard);
+    let _ = f.info(&format!(
+        "depth 0{seldepth} multipv 1 score {} nodes 0 nps 0 hashfull {hashfull} time {time_ms} pv resign",
+        format_score(-VALUE_MATE + 1),
+    ));
+    let _ = f.bestmove("resign");
 }
 
 /// Everything one helper needs to run its own iterative deepening for a single
@@ -2649,29 +2598,27 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
     // helper is dispatched, as `start_searching` exits before
     // `threads.start_searching()`.
     let root_moves = generate_root_moves(&pos, generate_all_legal_moves);
-    // 10.00beta reports a zero-node PV even when the outcome is known
-    // before the first iteration. No searched root move exists in this case.
-    let emit_terminal = |mv: &str, mate: i32| {
+    // 10.00beta also reports a zero-node PV for a declaration win, known before
+    // the first iteration; 9.96 prints the bare `bestmove`.
+    let emit_declared = |mv: &str| {
         if cfg!(feature = "yo10") {
             let time = pv_config.start_time.elapsed().as_millis().max(1);
             let hashfull = tt.hashfull(0);
             let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
-            // threat32 (`on_update_full`) also prints `seldepth` on this zero-depth `resign`
-            // line, with a value of 0; every other build leaves a zero `seldepth` off.
-            let seldepth =
-                if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") && mv == "resign" {
-                    " seldepth 0"
-                } else {
-                    ""
-                };
             let _ = Formatter::new(&mut *guard).info(&format!(
-                "depth 0{seldepth} multipv 1 score mate {mate} nodes 0 nps 0 hashfull {hashfull} time {time} pv {mv}"
+                "depth 0 multipv 1 score mate 1 nodes 0 nps 0 hashfull {hashfull} time {time} pv {mv}"
             ));
         }
         emit_bestmove(&writer, mv);
     };
     if root_moves.is_empty() {
-        emit_terminal("resign", -1);
+        emit_mated_root(
+            &writer,
+            SkipStamp {
+                hashfull: tt.hashfull(0),
+                time_ms: (pv_config.start_time.elapsed().as_millis() as u64).max(1),
+            },
+        );
         return CoordinatedOutcome {
             histories,
             nodes: 0,
@@ -2684,9 +2631,9 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
     // must be emitted verbatim so the host plays it.
     if let Some(mv) = declaration_win(&pos, &entering_king) {
         if mv == Move::win() {
-            emit_terminal("win", 1);
+            emit_declared("win");
         } else {
-            emit_terminal(&format_usi_move(mv), 1);
+            emit_declared(&format_usi_move(mv));
         }
         return CoordinatedOutcome {
             histories,
@@ -2953,6 +2900,34 @@ mod tests {
                  bestmove resign\n",
             );
         }
+    }
+
+    /// A searched root with no legal move prints the depth-0
+    /// `score mate -1 ... pv resign` line before `bestmove resign`, in every
+    /// build; only threat32 adds `seldepth 0`.
+    #[test]
+    fn mated_root_emits_depth0_mate_line_then_resign() {
+        let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+        emit_mated_root(
+            &output,
+            SkipStamp {
+                hashfull: 0,
+                time_ms: 1,
+            },
+        );
+        let seldepth = if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") {
+            " seldepth 0"
+        } else {
+            ""
+        };
+        let bytes = output.lock().expect("output lock").clone();
+        assert_eq!(
+            String::from_utf8(bytes).expect("utf-8"),
+            format!(
+                "info depth 0{seldepth} multipv 1 score mate -1 nodes 0 nps 0 hashfull 0 time 1 pv resign\n\
+                 bestmove resign\n"
+            ),
+        );
     }
 
     /// A fixed `PvInfo`, so the emitted line is byte-comparable.

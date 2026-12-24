@@ -33,7 +33,7 @@ pub fn run(shape: &str) -> ExitCode {
                 "yaneuraou_parity",
                 "--no-default-features",
                 "--features",
-                &format!("{feature},ref_check_time"),
+                &format!("{feature},yo10,ref_check_time"),
                 "--",
                 "--exact",
                 "search_matches_yaneuraou_10_synthetic",
