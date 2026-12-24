@@ -8,17 +8,17 @@ import PackageDescription
 
 /// One dynamic framework per evaluation network shape.
 let engines = [
-    "ArtemisAtticHCE",
-    "ArtemisAtticHalfKP256",
-    "ArtemisAtticSFNN1536",
-    "ArtemisAtticKP256",
-    "ArtemisAtticHalfKP768",
-    "ArtemisAtticSirius",
-    "ArtemisAtticNagisa3",
-    "ArtemisAtticKA2048",
-    "ArtemisAtticKA4096",
-    "ArtemisAtticNagisa4",
-    "ArtemisAtticP2Shogi",
+    "hceMobility107_57",
+    "halfKP256x2_32_32",
+    "halfKAhm2_1536_15_32_k3k3",
+    "kp256x2_32_32",
+    "halfKP768x2_16_64",
+    "halfKAhm2_threat_1024_15_64_8gp",
+    "halfKAhm2_1024_15_64_progress8kpabs",
+    "ka2_2048_8_64_progress8x",
+    "ka2_4096_8_64_progress8x",
+    "halfKAhm2_2304_15_64_progress8ek",
+    "halfKAhm_1024_15_32_opn_kh",
 ]
 
 let package = Package(

@@ -1,7 +1,7 @@
 //! C ABI embedding the `rshogi/attic` USI engine (see `include/artemis_attic.h`).
 //!
 //! One build of this crate selects exactly one network shape; each shape ships
-//! as its own `ArtemisAttic<Variant>.framework`. Only the six
+//! as its own `<name>.framework`. Only the six
 //! `artemis_attic_*` symbols are exported (`artemis_attic.exp`): the engine
 //! lifecycle plus [`artemis_attic_convert_book_archive`], the `.db` → `.ybb`
 //! opening-book converter ([`book`]).

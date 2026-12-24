@@ -2,17 +2,20 @@
 # Build the embedded attic engine as one dynamic `.xcframework` per network
 # shape, plus a macOS host dylib for integration tests on this machine.
 #
-#   Frameworks/ArtemisAtticHCE.xcframework        hce_mobility_107_57
-#   Frameworks/ArtemisAtticHalfKP256.xcframework  nnue_halfkp_256x2_32_32
-#   Frameworks/ArtemisAtticSFNN1536.xcframework   sfnn_halfkahm2_1536_15_32_k3k3
-#   Frameworks/ArtemisAtticKP256.xcframework      nnue_kp_256x2_32_32
-#   Frameworks/ArtemisAtticHalfKP768.xcframework  nnue_halfkp_768x2_16_64
-#   Frameworks/ArtemisAtticSirius.xcframework     sfnn_halfkahm2_threat_1024_15_64_8gp
-#   Frameworks/ArtemisAtticNagisa3.xcframework    sfnn_halfkahm2_1024_15_64_progress8kpabs
-#   Frameworks/ArtemisAtticKA2048.xcframework     sfnn_ka2_2048_8_64_progress8x
-#   Frameworks/ArtemisAtticKA4096.xcframework     sfnn_ka2_4096_8_64_progress8x
-#   Frameworks/ArtemisAtticNagisa4.xcframework    sfnn_halfkahm2_2304_15_64_progress8ek
-#   Frameworks/ArtemisAtticP2Shogi.xcframework    p2nnue_halfkahm_1024_15_32_opn_kh
+#   --variant  xcframework / module name            Cargo feature (network ID)
+#   HCE        hceMobility107_57                    hce_mobility_107_57
+#   HalfKP256  halfKP256x2_32_32                    nnue_halfkp_256x2_32_32
+#   SFNN1536   halfKAhm2_1536_15_32_k3k3            sfnn_halfkahm2_1536_15_32_k3k3
+#   KP256      kp256x2_32_32                        nnue_kp_256x2_32_32
+#   HalfKP768  halfKP768x2_16_64                    nnue_halfkp_768x2_16_64
+#   Sirius     halfKAhm2_threat_1024_15_64_8gp      sfnn_halfkahm2_threat_1024_15_64_8gp
+#   Nagisa3    halfKAhm2_1024_15_64_progress8kpabs  sfnn_halfkahm2_1024_15_64_progress8kpabs
+#   KA2048     ka2_2048_8_64_progress8x             sfnn_ka2_2048_8_64_progress8x
+#   KA4096     ka2_4096_8_64_progress8x             sfnn_ka2_4096_8_64_progress8x
+#   Nagisa4    halfKAhm2_2304_15_64_progress8ek     sfnn_halfkahm2_2304_15_64_progress8ek
+#   P2Shogi    halfKAhm_1024_15_32_opn_kh           p2nnue_halfkahm_1024_15_32_opn_kh
+#
+# Outputs: Frameworks/<name>.xcframework and
 #   Frameworks/macos-host/libartemis_attic_hce.dylib
 #
 # `--all-host` additionally builds one macOS host dylib per selected variant,
@@ -41,7 +44,7 @@ OUT="$ROOT/Frameworks"
 EXP="$BRIDGE/artemis_attic.exp"
 HEADER="$BRIDGE/include/artemis_attic.h"
 TARGET_DIR="$BRIDGE/target"
-BUNDLE_PREFIX="${ARTEMIS_ATTIC_BUNDLE_PREFIX:-com.qtmleap.artemis.attic}"
+BUNDLE_PREFIX="${ARTEMIS_ATTIC_BUNDLE_PREFIX:-org.rshogi.attic}"
 IOS_MIN="18.0"
 MACOS_MIN="15.0"
 IOS_TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim)
@@ -66,6 +69,25 @@ feature_for() {
     KA4096) echo sfnn_ka2_4096_8_64_progress8x ;;
     Nagisa4) echo sfnn_halfkahm2_2304_15_64_progress8ek ;;
     P2Shogi) echo p2nnue_halfkahm_1024_15_32_opn_kh ;;
+    *) echo "unknown variant: $1" >&2; return 1 ;;
+  esac
+}
+
+# name_for <variant>
+# Framework, module and SwiftPM product name; must be a valid Swift/C identifier.
+name_for() {
+  case "$1" in
+    HCE) echo hceMobility107_57 ;;
+    HalfKP256) echo halfKP256x2_32_32 ;;
+    SFNN1536) echo halfKAhm2_1536_15_32_k3k3 ;;
+    KP256) echo kp256x2_32_32 ;;
+    HalfKP768) echo halfKP768x2_16_64 ;;
+    Sirius) echo halfKAhm2_threat_1024_15_64_8gp ;;
+    Nagisa3) echo halfKAhm2_1024_15_64_progress8kpabs ;;
+    KA2048) echo ka2_2048_8_64_progress8x ;;
+    KA4096) echo ka2_4096_8_64_progress8x ;;
+    Nagisa4) echo halfKAhm2_2304_15_64_progress8ek ;;
+    P2Shogi) echo halfKAhm_1024_15_32_opn_kh ;;
     *) echo "unknown variant: $1" >&2; return 1 ;;
   esac
 }
@@ -149,10 +171,11 @@ verify_install_name() {
   echo "   install name OK: $id"
 }
 
-# write_info_plist <plist> <name> <variant> <platform>
+# write_info_plist <plist> <name> <platform>
 write_info_plist() {
-  local plist="$1" name="$2" variant="$3" platform="$4"
-  local lower; lower="$(tr '[:upper:]' '[:lower:]' <<<"$variant")"
+  local plist="$1" name="$2" platform="$3"
+  # Bundle identifiers allow only alphanumerics, hyphens and periods.
+  local bundle_id="$BUNDLE_PREFIX.${name//_/-}"
   cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -163,7 +186,7 @@ write_info_plist() {
 	<key>CFBundleExecutable</key>
 	<string>$name</string>
 	<key>CFBundleIdentifier</key>
-	<string>$BUNDLE_PREFIX.$lower</string>
+	<string>$bundle_id</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -209,7 +232,7 @@ mkdir -p "$OUT"
 
 for variant in "${variants[@]}"; do
   feature="$(feature_for "$variant")"
-  name="ArtemisAttic$variant"
+  name="$(name_for "$variant")"
   install_name="@rpath/$name.framework/$name"
   xcargs=()
   for target in "${IOS_TARGETS[@]}"; do
@@ -226,7 +249,7 @@ for variant in "${variants[@]}"; do
     cp "$dylib" "$fw/$name"
     cp "$HEADER" "$fw/Headers/"
     write_modulemap "$fw" "$name"
-    write_info_plist "$fw/Info.plist" "$name" "$variant" "$platform"
+    write_info_plist "$fw/Info.plist" "$name" "$platform"
     verify_exports "$fw/$name"
     verify_install_name "$fw/$name" "$install_name"
     echo "   $(lipo -archs "$fw/$name") $(du -h "$fw/$name" | cut -f1)"

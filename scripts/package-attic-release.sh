@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Turn the built `Frameworks/*.xcframework` into release artifacts:
 #
-#   <output>/ArtemisAttic<Variant>.xcframework.zip   one per variant (all 11)
-#   <output>/checksums.txt                           SHA-256 of each zip
-#   <output>/Package.swift                           URL-based SwiftPM manifest
+#   <output>/<name>.xcframework.zip   one per network shape (all 11)
+#   <output>/checksums.txt            SHA-256 of each zip
+#   <output>/Package.swift            URL-based SwiftPM manifest
 #
 # This only writes local files; uploading them is up to the caller. Build first
 # with `scripts/build-attic-xcframeworks.sh --skip-host`. Zips are not
@@ -21,7 +21,20 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FRAMEWORKS="$ROOT/Frameworks"
 OUT="$ROOT/dist/apple"
-VARIANTS=(HCE HalfKP256 SFNN1536 KP256 HalfKP768 Sirius Nagisa3 KA2048 KA4096 Nagisa4 P2Shogi)
+# Same names as `name_for` in scripts/build-attic-xcframeworks.sh.
+NAMES=(
+  hceMobility107_57
+  halfKP256x2_32_32
+  halfKAhm2_1536_15_32_k3k3
+  kp256x2_32_32
+  halfKP768x2_16_64
+  halfKAhm2_threat_1024_15_64_8gp
+  halfKAhm2_1024_15_64_progress8kpabs
+  ka2_2048_8_64_progress8x
+  ka2_4096_8_64_progress8x
+  halfKAhm2_2304_15_64_progress8ek
+  halfKAhm_1024_15_32_opn_kh
+)
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -49,14 +62,13 @@ for tool in swift ditto; do
 done
 
 # Check every input before writing anything.
-for variant in "${VARIANTS[@]}"; do
-  name="ArtemisAttic$variant"
+for name in "${NAMES[@]}"; do
   xcframework="$FRAMEWORKS/$name.xcframework"
   [[ -f "$xcframework/Info.plist" ]] || die "missing $xcframework (run scripts/build-attic-xcframeworks.sh)"
   for slice in ios-arm64 ios-arm64-simulator; do
     fw="$xcframework/$slice/$name.framework"
     for file in "$name" Info.plist Headers/artemis_attic.h Modules/module.modulemap; do
-      [[ -f "$fw/$file" ]] || die "missing $fw/$file (rebuild $variant)"
+      [[ -f "$fw/$file" ]] || die "missing $fw/$file (rebuild $name)"
     done
   done
 done
@@ -68,8 +80,7 @@ OUT="$(cd "$OUT" && pwd)"
 rm -f "$OUT/Package.swift" "$OUT/checksums.txt"
 
 entries=""
-for variant in "${VARIANTS[@]}"; do
-  name="ArtemisAttic$variant"
+for name in "${NAMES[@]}"; do
   zip="$name.xcframework.zip"
   rm -f "$OUT/$zip"
   ditto -c -k --norsrc --noextattr --keepParent "$FRAMEWORKS/$name.xcframework" "$OUT/$zip"
