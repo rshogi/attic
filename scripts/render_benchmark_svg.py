@@ -7,6 +7,7 @@ import argparse
 import csv
 import html
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -24,6 +25,10 @@ CSV_FIELDS = [
     "nps",
     "yaneuraou_avx2_ratio",
 ]
+
+# SVG layout and series colors shared by both figures
+WIDTH, BAR_X, MAX_BAR_W, ROW_GAP, TOP_Y = 1060, 415, 510.0, 6, 82
+REF_COLOR, AVX2_COLOR, WASM_COLOR = "#40688d", "#087b70", "#4caf9d"
 
 # Non-10.00beta reference C++ baselines (same CPU 7, 1 thread, 10 runs x 1M nodes)
 CANONICAL_ORDER = [
@@ -89,6 +94,11 @@ def parse_int(val: Any, default: int = 10) -> int:
     return int(float(s))
 
 
+def make_row(*values: Any) -> dict[str, Any]:
+    """Build a benchmark row from values given in CSV_FIELDS order."""
+    return dict(zip(CSV_FIELDS, values, strict=True))
+
+
 def load_csv_or_text(path: Path, version: str, logical_cpu: int) -> list[dict[str, Any]]:
     raw = path.read_text(encoding="utf-8")
     lines = [ln for ln in raw.splitlines() if ln.strip()]
@@ -120,38 +130,15 @@ def load_csv_or_text(path: Path, version: str, logical_cpu: int) -> list[dict[st
             ref_wasm_ratio = parse_float(cells[9]) if len(cells) > 9 else None
             if ref_nps is not None:
                 ref_sec = (avx_sec * ref_avx_ratio) if (avx_sec and ref_avx_ratio) else (1_000_000.0 / ref_nps)
-                rows.append({
-                    "network": net,
-                    "engine": "Reference C++",
-                    "platform": "AVX2",
-                    "logical_cpu": logical_cpu,
-                    "runs": 10,
-                    "mean_seconds": ref_sec,
-                    "nps": ref_nps,
-                    "yaneuraou_avx2_ratio": 1.0,
-                })
+                rows.append(make_row(net, "Reference C++", "AVX2", logical_cpu, 10, ref_sec, ref_nps, 1.0))
             if avx_nps is not None:
-                rows.append({
-                    "network": net,
-                    "engine": f"Attic {version}",
-                    "platform": "AVX2",
-                    "logical_cpu": logical_cpu,
-                    "runs": 10,
-                    "mean_seconds": avx_sec or (1_000_000.0 / avx_nps),
-                    "nps": avx_nps,
-                    "yaneuraou_avx2_ratio": ref_avx_ratio,
-                })
+                rows.append(make_row(
+                    net, f"Attic {version}", "AVX2", logical_cpu, 10, avx_sec or (1_000_000.0 / avx_nps), avx_nps, ref_avx_ratio
+                ))
             if wasm_nps is not None:
-                rows.append({
-                    "network": net,
-                    "engine": f"Attic {version}",
-                    "platform": "WASM",
-                    "logical_cpu": logical_cpu,
-                    "runs": 10,
-                    "mean_seconds": wasm_sec or (1_000_000.0 / wasm_nps),
-                    "nps": wasm_nps,
-                    "yaneuraou_avx2_ratio": ref_wasm_ratio,
-                })
+                rows.append(make_row(
+                    net, f"Attic {version}", "WASM", logical_cpu, 10, wasm_sec or (1_000_000.0 / wasm_nps), wasm_nps, ref_wasm_ratio
+                ))
         return rows
 
     delimiter = "\t" if "\t" in lines[0] else ","
@@ -228,16 +215,7 @@ def load_json(
         ref = refs.get(net)
         ref_sec = ref["mean_seconds"] if ref else None
         if ref and ref_sec and ref.get("nps"):
-            rows.append({
-                "network": net,
-                "engine": ref["engine"],
-                "platform": "AVX2",
-                "logical_cpu": logical_cpu,
-                "runs": ref["runs"],
-                "mean_seconds": ref_sec,
-                "nps": ref["nps"],
-                "yaneuraou_avx2_ratio": 1.0,
-            })
+            rows.append(make_row(net, ref["engine"], "AVX2", logical_cpu, ref["runs"], ref_sec, ref["nps"], 1.0))
 
         for key, platform in (("native", "AVX2"), ("wasm", "WASM")):
             sub = entry.get(key)
@@ -248,16 +226,9 @@ def load_json(
             if sec is None or nps is None:
                 continue
             ratio = (ref_sec / sec) if (ref_sec and sec > 0) else None
-            rows.append({
-                "network": net,
-                "engine": f"Attic {version}",
-                "platform": platform,
-                "logical_cpu": logical_cpu,
-                "runs": parse_int(sub.get("runs"), 10),
-                "mean_seconds": sec,
-                "nps": nps,
-                "yaneuraou_avx2_ratio": ratio,
-            })
+            rows.append(make_row(
+                net, f"Attic {version}", platform, logical_cpu, parse_int(sub.get("runs"), 10), sec, nps, ratio
+            ))
     return rows
 
 
@@ -293,131 +264,139 @@ def group_by_network(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+def load_extra_groups(path: Path, args: argparse.Namespace) -> list[dict[str, Any]]:
+    """Group a KIOU CSV on its own, so a network shared with --input keeps both measurements."""
+    groups = group_by_network(load_csv_or_text(path, args.version, args.logical_cpu))
+    for g in groups:
+        version = (g["avx2"] or g["wasm"] or g["ref"])["engine"].removeprefix("Attic ")
+        net = g["network"]
+        kind = "A-only" if net.startswith("aonly") else "HalfKP" if "halfkp_" in net else net
+        g["extra_version"] = version
+        g["label"] = f"KIOU {version} · {kind}"
+    return groups
+
+
+def version_labels(groups: list[dict[str, Any]], version: str) -> tuple[str, str, str]:
+    """Return (heading version, legend prefix, legend note); the note is empty for a single version."""
+    extra = list(dict.fromkeys(g["extra_version"] for g in groups if "extra_version" in g))
+    if not extra:
+        return f"Attic {version}", f"Attic {version}", ""
+    versions = " / ".join(extra)
+    return f"Attic {version} / {versions}", "Attic", f"Attic {version}; KIOU rows: Attic {versions}"
+
+
+def svg_header(
+    height: int, title: str, heading: str, legend: list[tuple[int, str, str]], note: str
+) -> list[str]:
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" viewBox="0 0 {WIDTH} {height}" role="img" aria-labelledby="title">',
+        f'<title id="title">{html.escape(title)}</title>',
+        f'<rect width="{WIDTH}" height="{height}" rx="12" fill="#f8fafc"/>',
+        '<g font-family="system-ui,sans-serif" fill="#163047">',
+        f'<text x="22" y="33" font-size="20" font-weight="600">{html.escape(heading)}</text>',
+    ]
+    for x, color, text in legend:
+        lines.append(f'<rect x="{x}" y="51" width="13" height="13" rx="2" fill="{color}"/>')
+        lines.append(f'<text x="{x + 21}" y="63" font-size="14">{html.escape(text)}</text>')
+    if note:
+        lines.append(f'<text x="{WIDTH - 24}" y="63" font-size="14" text-anchor="end">{html.escape(note)}</text>')
+    return lines
+
+
+def svg_row(idx: int, y: int, row_h: int, g: dict[str, Any]) -> list[str]:
+    bg = "#edf3f8" if idx % 2 == 0 else "#f8fafc"
+    net_y = y + 50
+    lines = [f'<rect x="13" y="{y}" width="{WIDTH - 26}" height="{row_h}" rx="5" fill="{bg}"/>']
+    if "label" in g:
+        lines.append(f'<text x="24" y="{y + 38}" font-size="15" font-weight="600">{html.escape(g["label"])}</text>')
+        net_y = y + 60
+    lines.append(
+        f'<text x="24" y="{net_y}" font-family="monospace" font-size="14.5">{html.escape(g["network"])}</text>'
+    )
+    return lines
+
+
+def svg_bar(y: int, width: float, color: str, text: str) -> list[str]:
+    return [
+        f'<rect x="{BAR_X}" y="{y}" width="{width:.2f}" height="16" rx="3" fill="{color}"/>',
+        f'<text class="value" x="{BAR_X + width + 10:.2f}" y="{y + 13}" font-size="14">{text}</text>',
+    ]
+
+
+def finish_svg(lines: list[str]) -> str:
+    svg = "\n".join([*lines, "</g>", "</svg>"]) + "\n"
+    ET.fromstring(svg)
+    return svg
+
+
 def render_ratio_svg(groups: list[dict[str, Any]], version: str) -> str:
     compared = [g for g in groups if g["ref"] is not None]
     if not compared:
         raise ValueError("No reference C++ rows available for attic-vs-yaneuraou-ratio.svg")
+    # Extra rows stay visible without a reference; they state that the ratio is unavailable.
+    shown = [g for g in groups if g["ref"] is not None or "label" in g]
 
-    width = 1060
-    bar_x = 415
-    max_bar_w = 510.0
     row_h = 88
-    row_gap = 6
-    top_y = 82
-    max_ratio = max(
-        max(
-            1.0,
-            (g["avx2"]["yaneuraou_avx2_ratio"] or 0.0) if g["avx2"] else 0.0,
-            (g["wasm"]["yaneuraou_avx2_ratio"] or 0.0) if g["wasm"] else 0.0,
-        )
-        for g in compared
-    )
-    scale = max_bar_w / max_ratio
-    height = top_y + len(compared) * (row_h + row_gap) + 6
+    ratios = [(g[s]["yaneuraou_avx2_ratio"] or 0.0) for g in compared for s in ("avx2", "wasm") if g[s]]
+    scale = MAX_BAR_W / max([1.0, *ratios])
+    height = TOP_Y + len(shown) * (row_h + ROW_GAP) + 6
 
-    lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="title">',
-        f'<title id="title">Search speed · Attic {html.escape(version)} vs YaneuraOu AVX2 = 1.00×</title>',
-        f'<rect width="{width}" height="{height}" rx="12" fill="#f8fafc"/>',
-        '<g font-family="system-ui,sans-serif" fill="#163047">',
-        f'<text x="22" y="33" font-size="20" font-weight="600">Search speed · Attic {html.escape(version)} vs YaneuraOu AVX2 = 1.00×</text>',
-        '<rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>',
-        '<text x="45" y="63" font-size="14">YaneuraOu AVX2 (1.00×)</text>',
-        '<rect x="290" y="51" width="13" height="13" rx="2" fill="#087b70"/>',
-        f'<text x="311" y="63" font-size="14">Attic {html.escape(version)} AVX2</text>',
-        '<rect x="520" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>',
-        f'<text x="541" y="63" font-size="14">Attic {html.escape(version)} WASM (SIMD128)</text>',
+    heading_version, prefix, note = version_labels(shown, version)
+    title = f"Search speed · {heading_version} vs YaneuraOu AVX2 = 1.00×"
+    legend = [
+        (24, REF_COLOR, "YaneuraOu AVX2 (1.00×)"),
+        (290, AVX2_COLOR, f"{prefix} AVX2"),
+        (520, WASM_COLOR, f"{prefix} WASM (SIMD128)"),
     ]
-
-    for idx, g in enumerate(compared):
-        y = top_y + idx * (row_h + row_gap)
-        bg = "#edf3f8" if idx % 2 == 0 else "#f8fafc"
-        lines.append(f'<rect x="13" y="{y}" width="{width - 26}" height="{row_h}" rx="5" fill="{bg}"/>')
-        lines.append(
-            f'<text x="24" y="{y + 50}" font-family="monospace" font-size="14.5">{html.escape(g["network"])}</text>'
-        )
+    lines = svg_header(height, title, title, legend, note)
+    for idx, g in enumerate(shown):
+        y = TOP_Y + idx * (row_h + ROW_GAP)
+        lines += svg_row(idx, y, row_h, g)
+        if g["ref"] is None:
+            lines.append(
+                f'<text x="{BAR_X}" y="{y + 50}" font-size="14" font-style="italic">'
+                "Ratio unavailable (YaneuraOu not measured with this KIOU model)</text>"
+            )
+            continue
         bars = [
-            (1.0, "#40688d", y + 12),
-            ((g["avx2"]["yaneuraou_avx2_ratio"] or 0.0) if g["avx2"] else None, "#087b70", y + 35),
-            ((g["wasm"]["yaneuraou_avx2_ratio"] or 0.0) if g["wasm"] else None, "#4caf9d", y + 58),
+            (1.0, REF_COLOR, y + 12),
+            ((g["avx2"]["yaneuraou_avx2_ratio"] or 0.0) if g["avx2"] else None, AVX2_COLOR, y + 35),
+            ((g["wasm"]["yaneuraou_avx2_ratio"] or 0.0) if g["wasm"] else None, WASM_COLOR, y + 58),
         ]
         for val, color, by in bars:
-            if val is None:
-                continue
-            bw = val * scale
-            lines.append(f'<rect x="{bar_x}" y="{by}" width="{bw:.2f}" height="16" rx="3" fill="{color}"/>')
-            lines.append(
-                f'<text class="value" x="{bar_x + bw + 10:.2f}" y="{by + 13}" font-size="14">{val:.2f}×</text>'
-            )
+            if val is not None:
+                lines += svg_bar(by, val * scale, color, f"{val:.2f}×")
+    return finish_svg(lines)
 
-    lines.append("</g>")
-    lines.append("</svg>")
-    svg = "\n".join(lines) + "\n"
-    ET.fromstring(svg)
-    return svg
+
+def format_nps(nps: float, half_up: bool) -> str:
+    # --input rows keep round()'s half-to-even so published labels do not shift; extra rows round half up.
+    return f"{math.floor(nps + 0.5) if half_up else round(nps):,}"
 
 
 def render_nps_svg(groups: list[dict[str, Any]], version: str, cpu_label: str) -> str:
-    width = 1060
-    bar_x = 415
-    max_bar_w = 510.0
     row_h = 93
-    row_gap = 6
-    top_y = 82
-    max_nps = max(
-        max(
-            (g["ref"]["nps"] or 0.0) if g["ref"] else 0.0,
-            (g["avx2"]["nps"] or 0.0) if g["avx2"] else 0.0,
-            (g["wasm"]["nps"] or 0.0) if g["wasm"] else 0.0,
-        )
-        for g in groups
-    )
-    scale = max_bar_w / max_nps
-    height = top_y + len(groups) * (row_h + row_gap) + 6
+    slots = (("ref", REF_COLOR), ("avx2", AVX2_COLOR), ("wasm", WASM_COLOR))
+    scale = MAX_BAR_W / max((g[s]["nps"] or 0.0) for g in groups for s, _ in slots if g[s])
+    height = TOP_Y + len(groups) * (row_h + ROW_GAP) + 6
 
-    lines = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="title">',
-        f'<title id="title">Attic {html.escape(version)} · Measured NPS across {len(groups)} network configurations</title>',
-        f'<rect width="{width}" height="{height}" rx="12" fill="#f8fafc"/>',
-        '<g font-family="system-ui,sans-serif" fill="#163047">',
-        f'<text x="22" y="33" font-size="20" font-weight="600">Attic {html.escape(version)} · Measured NPS ({html.escape(cpu_label)})</text>',
-        '<rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>',
-        '<text x="45" y="63" font-size="14">YaneuraOu AVX2</text>',
-        '<rect x="240" y="51" width="13" height="13" rx="2" fill="#087b70"/>',
-        f'<text x="261" y="63" font-size="14">Attic {html.escape(version)} AVX2</text>',
-        '<rect x="450" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>',
-        f'<text x="471" y="63" font-size="14">Attic {html.escape(version)} WASM (SIMD128)</text>',
+    heading_version, prefix, note = version_labels(groups, version)
+    networks = len({g["network"] for g in groups})
+    title = f"{heading_version} · Measured NPS across {networks} network configurations"
+    legend = [
+        (24, REF_COLOR, "YaneuraOu AVX2"),
+        (240, AVX2_COLOR, f"{prefix} AVX2"),
+        (450, WASM_COLOR, f"{prefix} WASM (SIMD128)"),
     ]
-
+    lines = svg_header(height, title, f"{heading_version} · Measured NPS ({cpu_label})", legend, note)
     for idx, g in enumerate(groups):
-        y = top_y + idx * (row_h + row_gap)
-        bg = "#edf3f8" if idx % 2 == 0 else "#f8fafc"
-        lines.append(f'<rect x="13" y="{y}" width="{width - 26}" height="{row_h}" rx="5" fill="{bg}"/>')
-        lines.append(
-            f'<text x="24" y="{y + 50}" font-family="monospace" font-size="14.5">{html.escape(g["network"])}</text>'
-        )
-        entries: list[tuple[float, str]] = []
-        if g["ref"] and g["ref"].get("nps") is not None:
-            entries.append((g["ref"]["nps"], "#40688d"))
-        if g["avx2"] and g["avx2"].get("nps") is not None:
-            entries.append((g["avx2"]["nps"], "#087b70"))
-        if g["wasm"] and g["wasm"].get("nps") is not None:
-            entries.append((g["wasm"]["nps"], "#4caf9d"))
-
+        y = TOP_Y + idx * (row_h + ROW_GAP)
+        lines += svg_row(idx, y, row_h, g)
+        entries = [(g[s]["nps"], color) for s, color in slots if g[s] and g[s].get("nps") is not None]
         start_offset = 12 if len(entries) == 3 else 24
         for j, (nps, color) in enumerate(entries):
-            by = y + start_offset + j * 23
-            bw = nps * scale
-            lines.append(f'<rect x="{bar_x}" y="{by}" width="{bw:.2f}" height="16" rx="3" fill="{color}"/>')
-            lines.append(
-                f'<text class="value" x="{bar_x + bw + 10:.2f}" y="{by + 13}" font-size="14">{round(nps):,}</text>'
-            )
-
-    lines.append("</g>")
-    lines.append("</svg>")
-    svg = "\n".join(lines) + "\n"
-    ET.fromstring(svg)
-    return svg
+            lines += svg_bar(y + start_offset + j * 23, nps * scale, color, format_nps(nps, "label" in g))
+    return finish_svg(lines)
 
 
 def write_results_csv(rows: list[dict[str, Any]], out_path: Path) -> None:
@@ -449,6 +428,12 @@ def main() -> int:
         help="Input benchmark file (.json, .csv, .tsv, or Markdown table .txt/.md)",
     )
     ap.add_argument(
+        "--extra-input",
+        type=Path,
+        default=None,
+        help="Optional KIOU benchmark CSV appended to both figures as separately labeled rows (not to results.csv)",
+    )
+    ap.add_argument(
         "--ref-json",
         type=Path,
         default=None,
@@ -476,6 +461,9 @@ def main() -> int:
     if not groups:
         print("Error: no benchmark rows parsed", file=sys.stderr)
         return 1
+
+    if args.extra_input:
+        groups.extend(load_extra_groups(args.extra_input, args))
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     if args.write_csv:

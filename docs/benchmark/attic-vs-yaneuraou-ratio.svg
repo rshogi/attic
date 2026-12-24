@@ -1,14 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="1310" viewBox="0 0 1060 1310" role="img" aria-labelledby="title">
-<title id="title">Search speed · Attic 10.0.1 vs YaneuraOu AVX2 = 1.00×</title>
-<rect width="1060" height="1310" rx="12" fill="#f8fafc"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="1498" viewBox="0 0 1060 1498" role="img" aria-labelledby="title">
+<title id="title">Search speed · Attic 10.0.1 / 10.0.3 vs YaneuraOu AVX2 = 1.00×</title>
+<rect width="1060" height="1498" rx="12" fill="#f8fafc"/>
 <g font-family="system-ui,sans-serif" fill="#163047">
-<text x="22" y="33" font-size="20" font-weight="600">Search speed · Attic 10.0.1 vs YaneuraOu AVX2 = 1.00×</text>
+<text x="22" y="33" font-size="20" font-weight="600">Search speed · Attic 10.0.1 / 10.0.3 vs YaneuraOu AVX2 = 1.00×</text>
 <rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>
 <text x="45" y="63" font-size="14">YaneuraOu AVX2 (1.00×)</text>
 <rect x="290" y="51" width="13" height="13" rx="2" fill="#087b70"/>
-<text x="311" y="63" font-size="14">Attic 10.0.1 AVX2</text>
+<text x="311" y="63" font-size="14">Attic AVX2</text>
 <rect x="520" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>
-<text x="541" y="63" font-size="14">Attic 10.0.1 WASM (SIMD128)</text>
+<text x="541" y="63" font-size="14">Attic WASM (SIMD128)</text>
+<text x="1036" y="63" font-size="14" text-anchor="end">Attic 10.0.1; KIOU rows: Attic 10.0.3</text>
 <rect x="13" y="82" width="1034" height="88" rx="5" fill="#edf3f8"/>
 <text x="24" y="132" font-family="monospace" font-size="14.5">nnue_kp_256x2_32_32</text>
 <rect x="415" y="94" width="203.84" height="16" rx="3" fill="#40688d"/>
@@ -113,5 +114,13 @@
 <text class="value" x="600.83" y="1258" font-size="14">0.86×</text>
 <rect x="415" y="1268" width="112.73" height="16" rx="3" fill="#4caf9d"/>
 <text class="value" x="537.73" y="1281" font-size="14">0.55×</text>
+<rect x="13" y="1304" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="1342" font-size="15" font-weight="600">KIOU 10.0.3 · A-only</text>
+<text x="24" y="1364" font-family="monospace" font-size="14.5">aonly_1024_i8_progress8</text>
+<text x="415" y="1354" font-size="14" font-style="italic">Ratio unavailable (YaneuraOu not measured with this KIOU model)</text>
+<rect x="13" y="1398" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="1436" font-size="15" font-weight="600">KIOU 10.0.3 · HalfKP</text>
+<text x="24" y="1458" font-family="monospace" font-size="14.5">nnue_halfkp_128x2_32_32</text>
+<text x="415" y="1448" font-size="14" font-style="italic">Ratio unavailable (YaneuraOu not measured with this KIOU model)</text>
 </g>
 </svg>

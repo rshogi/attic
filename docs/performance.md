@@ -15,22 +15,7 @@ Intel Core Ultra 7 265KF（論理 CPU 7・1 スレッド固定）で Attic 10.0.
 - A-only の WASM 版は SIMD128 専用カーネルの導入により、同条件の `9f03cd1`（293,601 NPS、平均 3.4075 秒）から約 2.82 倍に高速化しました。
 - 新形式は C++ 版との比較を行っていません。
 - 生データ: [kiou-10.0.3.csv](benchmark/kiou-10.0.3.csv)
-
-## ネットワーク別の実測 NPS（AVX2 / WASM）
-
-![KIOU の A-only と HalfKP の平均 NPS。A-only は AVX2 が 1,659,668、WASM が 827,007、HalfKP は AVX2 が 2,227,156、WASM が 1,424,246](benchmark/kiou-10.0.3-nps.svg)
-
-## AVX2 に対する WASM の速度比
-
-同じネットワークの WASM 平均 NPS を AVX2 平均 NPS で割った値です。下の YaneuraOu との過去の比較とは基準が異なります。
-
-![同じネットワークの AVX2 を 1.00 倍とした WASM の速度比。A-only は 0.50 倍、HalfKP は 0.64 倍](benchmark/kiou-10.0.3-wasm-ratio.svg)
-
-グラフは、リポジトリルートで次のコマンドを実行すると再生成できます。
-
-```sh
-python3 scripts/render_kiou_benchmark.py
-```
+- グラフ: [実測 NPS](benchmark/attic-vs-yaneuraou-nps.svg)・[探索速度比](benchmark/attic-vs-yaneuraou-ratio.svg)
 
 ## A-only 推論単体の速度（AVX2）
 
@@ -107,11 +92,19 @@ Intel Core Ultra 7 265KF（論理 CPU 7・P コア 1 スレッド固定）にお
 
 ## 探索速度比（YaneuraOu AVX2 を 1.00 倍とした場合）
 
+既存の Attic 10.0.1 の測定結果に、Attic 10.0.3 で測定した KIOU の A-only と HalfKP を追加しました。この 2 件は同じ評価関数での YaneuraOu の測定値がないため、実測 NPS のみを示しています。
+
 ![YaneuraOu AVX2 を基準にした探索速度比](benchmark/attic-vs-yaneuraou-ratio.svg)
 
 ## 実測 NPS
 
 ![ネットワーク別の YaneuraOu AVX2、Attic AVX2、Attic WASM の NPS](benchmark/attic-vs-yaneuraou-nps.svg)
+
+グラフは、リポジトリルートで次のコマンドを実行すると再生成できます。
+
+```sh
+python3 scripts/render_benchmark_svg.py --extra-input docs/benchmark/kiou-10.0.3.csv --cpu-label 'Core Ultra 7 265KF · 1 thread'
+```
 
 ## LLVM PGO ビルド
 
