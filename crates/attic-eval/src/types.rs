@@ -20,6 +20,15 @@ use attic_storage::{ArenaLayout, ArenaSlice, LargePageArena, Section};
 mod error;
 pub use error::NnueError;
 
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly"
+)))]
+mod standard_dims;
+
 mod shape_selection;
 
 // Manaka's own shapes carry power sums where NNUE has a single sum, in
@@ -38,12 +47,19 @@ pub const HIDDEN_SIZE: usize = 1_536;
 #[cfg(any(
     feature = "sfnn_halfkahm2_1024_15_64_progress8kpabs",
     feature = "sfnn_halfkahm2_1024_15_64_progress8ek",
-    feature = "sfnn_halfkahm2_threat_1024_15_64_8gp"
+    feature = "sfnn_halfkahm2_threat_1024_15_64_8gp",
+    feature = "nnue_halfkp_1024x2_8_32"
 ))]
 pub const HIDDEN_SIZE: usize = 1_024;
+#[cfg(feature = "nnue_halfkp_512x2_8_64")]
+pub const HIDDEN_SIZE: usize = 512;
 #[cfg(feature = "sfnn_halfkahm2_2304_15_64_progress8ek")]
 pub const HIDDEN_SIZE: usize = 2_304;
-#[cfg(any(feature = "nnue_kp_256x2_32_32", feature = "nnue_halfkp_256x2_32_32"))]
+#[cfg(any(
+    feature = "nnue_kp_256x2_32_32",
+    feature = "nnue_halfkp_256x2_32_32",
+    feature = "nnue_halfkpe9"
+))]
 pub const HIDDEN_SIZE: usize = 256;
 #[cfg(any(feature = "nnue_kp_128x2_32_32", feature = "nnue_halfkp_128x2_32_32"))]
 pub const HIDDEN_SIZE: usize = 128;
@@ -72,6 +88,10 @@ pub const NUM_FEATURES: usize = 1_791;
 pub const NUM_FEATURES: usize = 1_710;
 #[cfg(feature = "nnue_halfkp")]
 pub const NUM_FEATURES: usize = 125_388;
+/// `HalfKPE9<Side::kFriend>`: HalfKP's rows once for each of the nine pairs of clamped
+/// attack counts.
+#[cfg(feature = "nnue_halfkpe9")]
+pub const NUM_FEATURES: usize = 1_128_492;
 /// Manaka's HalfKP carries the padding row YaneuraOu's does not.
 #[cfg(feature = "sym_halfkp")]
 pub const NUM_FEATURES: usize = 125_389;
@@ -154,21 +174,29 @@ pub const HIDDEN1_DIMS: usize = 15;
 #[cfg(feature = "sfnn_ka2")]
 pub const HIDDEN1_DIMS: usize = 8;
 // The standard shapes have no shortcut, so all of fc_0's outputs go on to the
-// next layer and there is no split for this to be one side of. Thirty-two wide
-// in every one but the 768, whose name says sixteen.
+// next layer and there is no split for this to be one side of. The name of the
+// shape says how wide it is.
 #[cfg(any(
     feature = "nnue_kp",
+    feature = "nnue_halfkpe9",
     feature = "nnue_halfkp_256x2_32_32",
     feature = "nnue_halfkp_128x2_32_32"
 ))]
 pub const HIDDEN1_DIMS: usize = 32;
 #[cfg(feature = "nnue_halfkp_768x2_16_64")]
 pub const HIDDEN1_DIMS: usize = 16;
+#[cfg(any(
+    feature = "nnue_halfkp_1024x2_8_32",
+    feature = "nnue_halfkp_512x2_8_64"
+))]
+pub const HIDDEN1_DIMS: usize = 8;
 
 #[cfg(any(
     feature = "sfnn_halfkahm2_1536_15_32_k3k3",
     feature = "sfnn_txd",
     feature = "nnue_kp",
+    feature = "nnue_halfkpe9",
+    feature = "nnue_halfkp_1024x2_8_32",
     feature = "nnue_halfkp_256x2_32_32",
     feature = "nnue_halfkp_128x2_32_32"
 ))]
@@ -176,6 +204,7 @@ pub const HIDDEN2_DIMS: usize = 32;
 #[cfg(any(
     feature = "sfnn_progress",
     feature = "sfnn_threat",
+    feature = "nnue_halfkp_512x2_8_64",
     feature = "nnue_halfkp_768x2_16_64"
 ))]
 pub const HIDDEN2_DIMS: usize = 64;
@@ -215,8 +244,8 @@ pub const FC_1_INPUT_DIMS: usize = HIDDEN1_DIMS * 2;
 #[cfg(feature = "nnue_standard")]
 pub const FC_1_INPUT_DIMS: usize = HIDDEN1_DIMS;
 // fc_1 reads fc_0's output, padded out to a multiple of 32 with zeros. That is
-// the whole of it for every shape but the 768, whose sixteen outputs leave half
-// of the padded row unused.
+// the whole of it for every shape but the 768, 1024 and 512, whose sixteen or
+// eight outputs leave the rest of the padded row unused.
 #[cfg(not(any(
     feature = "sym",
     feature = "hce",
@@ -395,89 +424,6 @@ impl NetDims {
         fc_2_output: 1,
         fc_2_padded_input: 64,
         threat_rows: 218_016,
-    };
-
-    /// `NNUE_kp_256x2_32_32` — YaneuraOu's `FeatureSet<K, P>` at 256.
-    ///
-    /// Spelled out rather than built from the constants above, the same way
-    /// [`HALFKA2304`](NetDims::HALFKA2304) is, so that the value is the same
-    /// whichever shape the crate was compiled for.
-    ///
-    /// Two things differ from every SFNN shape and both are visible here: one
-    /// dense stack instead of nine, and `fc_0_padded_input` at twice
-    /// `hidden_size` because the perspectives are concatenated rather than
-    /// multiplied together. The layout these produce consumes a real
-    /// `nn.bin` — 893,917 bytes — to the byte.
-    pub const KP256: NetDims = NetDims {
-        hidden_size: 256,
-        num_features: 1_710,
-        layer_stacks: 1,
-        fc_0_output: 32,
-        fc_0_padded_input: 512,
-        fc_1_output: 32,
-        fc_1_padded_input: 32,
-        fc_2_output: 1,
-        fc_2_padded_input: 32,
-        threat_rows: 0,
-    };
-
-    /// `NNUE_halfkp_256x2_32_32` — `HalfKP<Side::kFriend>` at 256.
-    ///
-    /// [`KP256`](NetDims::KP256) with a wider transformer and nothing else
-    /// changed. 125,388 rows, which is one short of what Manaka trains: see
-    /// [`NUM_FEATURES`]. Checked against `halfkp256/hao/nn.bin` at 64,217,066
-    /// bytes.
-    pub const HALFKP256: NetDims = NetDims {
-        hidden_size: 256,
-        num_features: 125_388,
-        layer_stacks: 1,
-        fc_0_output: 32,
-        fc_0_padded_input: 512,
-        fc_1_output: 32,
-        fc_1_padded_input: 32,
-        fc_2_output: 1,
-        fc_2_padded_input: 32,
-        threat_rows: 0,
-    };
-
-    /// `NNUE_halfkp_128x2_32_32` — [`HALFKP256`](NetDims::HALFKP256) at half the
-    /// transformer width, so fc_0 reads 256 and nothing else changes.
-    ///
-    /// Checked against `halfkp128/kiouai/nn.bin` at 32,109,309 bytes: the
-    /// transformer's 125,388 rows and 128 biases, then 9,508 bytes of dense
-    /// layers behind the two hashes.
-    pub const HALFKP128: NetDims = NetDims {
-        hidden_size: 128,
-        num_features: 125_388,
-        layer_stacks: 1,
-        fc_0_output: 32,
-        fc_0_padded_input: 256,
-        fc_1_output: 32,
-        fc_1_padded_input: 32,
-        fc_2_output: 1,
-        fc_2_padded_input: 32,
-        threat_rows: 0,
-    };
-
-    /// `NNUE_halfkp_768x2_16_64` — the AobaNNUE shape.
-    ///
-    /// Two things move against the 256 shape besides the width. fc_0 has sixteen
-    /// outputs, not thirty-two, so fc_1 reads sixteen bytes of a row that is
-    /// still padded to thirty-two. And fc_1 has sixty-four outputs, so fc_2 reads
-    /// sixty-four. Checked against `halfkp768/aoba/nn.bin` at 192,624,720
-    /// bytes: 27,012 bytes of dense layers behind the two hashes. The file's
-    /// architecture string still says `256x2`; its hashes and its size say 768.
-    pub const HALFKP768: NetDims = NetDims {
-        hidden_size: 768,
-        num_features: 125_388,
-        layer_stacks: 1,
-        fc_0_output: 16,
-        fc_0_padded_input: 1_536,
-        fc_1_output: 64,
-        fc_1_padded_input: 32,
-        fc_2_output: 1,
-        fc_2_padded_input: 64,
-        threat_rows: 0,
     };
 }
 

@@ -37,14 +37,20 @@
 //! One cache per search worker, allocated at worker setup and shared with
 //! nobody, so Lazy SMP needs no locking. Its entry table lives on large pages.
 
-use attic_state::{Color, Position, Square};
+#[cfg(not(feature = "nnue_halfkpe9"))]
+use attic_state::Position;
+use attic_state::{Color, Square};
 use attic_storage::{LargePageBox, Zeroable};
 
-use crate::features::{
-    FeatureIndex, FeatureSet, MAX_ACTIVE_FEATURES, active_features_into, diff_feature_sets,
-};
+use crate::features::FeatureSet;
+#[cfg(not(feature = "nnue_halfkpe9"))]
+use crate::features::{FeatureIndex, MAX_ACTIVE_FEATURES, active_features_into, diff_feature_sets};
+#[cfg(not(feature = "nnue_halfkpe9"))]
 use crate::simd::transformer_kernel;
 use crate::types::{HIDDEN_SIZE, NnueNetwork};
+
+#[cfg(feature = "nnue_halfkpe9")]
+mod halfkpe9;
 
 /// One cached refreshed half: the accumulation and the active-feature list it
 /// was built from.
@@ -86,12 +92,16 @@ pub struct FinnyCache {
     /// [`network_token`]. `None` until the first rebuild.
     token: Option<NetworkToken>,
     /// Reusable buffer for the active-feature list of a cold rebuild.
+    #[cfg(not(feature = "nnue_halfkpe9"))]
     scratch_active: Vec<FeatureIndex>,
     /// Reusable set for the post-move active features of a cached rebuild. It
     /// trades places with the entry's set afterwards, so no copy is needed.
+    #[cfg(not(feature = "nnue_halfkpe9"))]
     scratch_set: FeatureSet,
     /// Reusable buffers for the entry-vs-position feature diff.
+    #[cfg(not(feature = "nnue_halfkpe9"))]
     removed: Vec<FeatureIndex>,
+    #[cfg(not(feature = "nnue_halfkpe9"))]
     added: Vec<FeatureIndex>,
 }
 
@@ -118,9 +128,13 @@ impl FinnyCache {
         FinnyCache {
             entries: LargePageBox::zeroed(),
             token: None,
+            #[cfg(not(feature = "nnue_halfkpe9"))]
             scratch_active: Vec::with_capacity(MAX_ACTIVE_FEATURES),
+            #[cfg(not(feature = "nnue_halfkpe9"))]
             scratch_set: FeatureSet::new(),
+            #[cfg(not(feature = "nnue_halfkpe9"))]
             removed: Vec::with_capacity(2 * MAX_ACTIVE_FEATURES),
+            #[cfg(not(feature = "nnue_halfkpe9"))]
             added: Vec::with_capacity(2 * MAX_ACTIVE_FEATURES),
         }
     }
@@ -135,6 +149,15 @@ impl FinnyCache {
         }
     }
 
+    /// Forget every entry if they were built against another network.
+    fn track_network(&mut self, net: &NnueNetwork) {
+        let token = network_token(net);
+        if self.token != Some(token) {
+            self.invalidate();
+            self.token = Some(token);
+        }
+    }
+
     /// Rebuild `perspective`'s half of the accumulator for `pos` into `dst`,
     /// going through this cache.
     ///
@@ -143,6 +166,7 @@ impl FinnyCache {
     ///
     /// # Panics
     /// Panics if `pos` is missing `perspective`'s king.
+    #[cfg(not(feature = "nnue_halfkpe9"))]
     pub(crate) fn refresh_into(
         &mut self,
         net: &NnueNetwork,
@@ -150,11 +174,7 @@ impl FinnyCache {
         perspective: Color,
         dst: &mut [i16],
     ) {
-        let token = network_token(net);
-        if self.token != Some(token) {
-            self.invalidate();
-            self.token = Some(token);
-        }
+        self.track_network(net);
 
         let FinnyCache {
             entries,

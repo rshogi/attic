@@ -17,6 +17,7 @@ impl QSearch<'_> {
     /// evaluation therefore scans no attacks.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "nnue_halfkpe9",
         feature = "p2nnue",
         feature = "aonly"
     )))]
@@ -75,7 +76,10 @@ impl QSearch<'_> {
     /// position, or it with the turn passed) stands for: derived straight from
     /// its nearest materialized ancestor (see [`Self::acc_nearest_valid`]),
     /// however many plies up that is.
-    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[cfg(any(
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "nnue_halfkpe9"
+    ))]
     #[inline]
     pub(super) fn ensure_accumulator(&mut self, pos: &Position) {
         let target = self.acc_depth;
@@ -148,13 +152,17 @@ impl QSearch<'_> {
         self.acc_depth = 0;
         #[cfg(not(any(
             feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+            feature = "nnue_halfkpe9",
             feature = "p2nnue",
             feature = "aonly"
         )))]
         {
             self.acc_nearest_valid[0] = [0; Color::COUNT];
         }
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        #[cfg(any(
+            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+            feature = "nnue_halfkpe9"
+        ))]
         {
             self.acc_nearest_valid[0] = 0;
         }
@@ -165,7 +173,7 @@ impl QSearch<'_> {
     /// moves) the delta is queued lazily and only applied if [`Self::static_eval`] is
     /// actually reached (skipping HalfKA work on TT cutoffs, checks, etc.).
     /// A king move refreshes only the moving king's half, the other staying queued.
-    /// threat32 defers every child the same way (see
+    /// threat32 and HalfKPE9 defer every child the same way (see
     /// [`Self::acc_nearest_valid`]).
     #[inline]
     pub(super) fn push_accumulator(&mut self, post_pos: &Position, delta: &MoveDelta) {
@@ -186,10 +194,13 @@ impl QSearch<'_> {
         shared.correction_prefetch(post_pos.non_pawn_key(Color::White), us);
         shared.correction_prefetch(post_pos.non_pawn_key(Color::Black), us);
 
-        // threat32 derives nothing here: the child inherits its parent's nearest
+        // threat32 and HalfKPE9 derive nothing here: the child inherits its parent's nearest
         // materialized ancestor and is derived from it only if it evaluates
-        // (`ensure_accumulator`). Its derive reads the position, not the delta.
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        // (`ensure_accumulator`). Their derive reads the position, not the delta.
+        #[cfg(any(
+            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+            feature = "nnue_halfkpe9"
+        ))]
         {
             let _ = delta;
             let next = self.acc_depth + 1;
@@ -228,6 +239,7 @@ impl QSearch<'_> {
 
         #[cfg(not(any(
             feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+            feature = "nnue_halfkpe9",
             feature = "p2nnue",
             feature = "aonly"
         )))]
@@ -316,7 +328,10 @@ impl QSearch<'_> {
     // 子や祖先を上書きせず、以降の兄弟に近い更新元を用意する。
     #[inline]
     pub(super) fn restore_pending(&mut self, _pos: &Position) {
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        #[cfg(any(
+            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+            feature = "nnue_halfkpe9"
+        ))]
         {
             let d = self.acc_depth;
             if self.acc_nearest_valid[d] as usize == d
@@ -355,3 +370,7 @@ mod threat_tests;
 #[cfg(all(test, feature = "aonly"))]
 #[path = "../aonly_incremental_tests.rs"]
 mod aonly_tests;
+
+#[cfg(all(test, feature = "nnue_halfkpe9"))]
+#[path = "../halfkpe9_lazy_acc_tests.rs"]
+mod halfkpe9_tests;

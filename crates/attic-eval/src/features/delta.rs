@@ -153,6 +153,11 @@ impl MoveDelta {
     /// incrementally-updated perspective is missing its king.
     #[inline]
     pub fn from_move(pos: &Position, mv: Move) -> MoveDelta {
+        // A HalfKPE9 feature carries attack counts, which a move changes on squares it never
+        // touches: no delta, and the accumulator compares whole feature sets instead.
+        if cfg!(feature = "nnue_halfkpe9") {
+            return MoveDelta::EMPTY;
+        }
         let mover = pos.side_to_move();
         let to = mv.to_sq();
 

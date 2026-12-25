@@ -78,7 +78,7 @@ node tests/wasm/smoke.mjs "$PWD/dist/wasm/hce/engine.mjs"
 
 `10.0.4` からは、`v*` タグの [GitHub Release](https://github.com/rshogi/attic/releases) に、
 ネイティブ版・WebAssembly 版とあわせて 15 個の `.xcframework.zip` と `checksums.txt` を公開します。
-対象は iOS 18 以降の arm64 実機と arm64 シミュレータです。
+対象は iOS 17 以降の arm64 実機と arm64 シミュレータです。
 旧来の HalfKP128（`halfkp128x2_32_32`）も含みます。評価ファイルは別途必要です。
 
 ```swift
@@ -109,6 +109,9 @@ Cargo feature は、表の種類を小文字にして名前の前に付けます
 | NNUE | `halfkp_256x2_32_32`                  |
 | NNUE | `halfkp_128x2_32_32`                  |
 | NNUE | `halfkp_768x2_16_64`                  |
+| NNUE | `halfkp_1024x2_8_32`                  |
+| NNUE | `halfkp_512x2_8_64`                   |
+| NNUE | `halfkpe9_256x2_32_32`                |
 | SYNN | `token_128x2_32_32`                   |
 | SYNN | `token_256x2_32_32`                   |
 | SYNN | `kp_128x2_32_32`                      |

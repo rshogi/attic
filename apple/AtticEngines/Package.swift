@@ -27,7 +27,7 @@ let engines = [
 
 let package = Package(
     name: "AtticEngines",
-    platforms: [.iOS(.v18)],
+    platforms: [.iOS(.v17)],
     products: [.library(name: "AtticEngines", targets: engines)]
         + engines.map { .library(name: $0, targets: [$0]) },
     targets: engines.map { .binaryTarget(name: $0, path: "../../Frameworks/\($0).xcframework") }
