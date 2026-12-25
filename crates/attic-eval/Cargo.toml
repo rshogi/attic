@@ -98,6 +98,9 @@ nnue_kp_128x2_32_32 = ["nnue_standard", "nnue_kp", "yo10"]
 nnue_halfkp_256x2_32_32 = ["nnue_standard", "nnue_halfkp", "yo10"]
 nnue_halfkp_128x2_32_32 = ["nnue_standard", "nnue_halfkp", "yo10"]
 nnue_halfkp_768x2_16_64 = ["nnue_standard", "nnue_halfkp", "yo10"]
+nnue_halfkp_1024x2_8_32 = ["nnue_standard", "nnue_halfkp", "yo10"]
+nnue_halfkp_512x2_8_64 = ["nnue_standard", "nnue_halfkp", "yo10"]
+nnue_halfkpe9_256x2_32_32 = ["nnue_standard", "nnue_halfkpe9", "yo10"]
 # Internal. Each shape turns on the ones that describe it so that the code they
 # share can be gated once instead of listing every shape. None selects a network
 # by itself: the guard in `types.rs` only counts the shapes above.
@@ -116,6 +119,8 @@ nnue_halfkp_768x2_16_64 = ["nnue_standard", "nnue_halfkp", "yo10"]
 #   nnue_standard        every YaneuraOu standard shape
 #   nnue_kp              ... whose features are K+P
 #   nnue_halfkp          ... whose features are `HalfKP`
+#   nnue_halfkpe9        ... whose features are `HalfKPE9`: HalfKP times nine planes of clamped
+#                        attack counts on each piece's own square
 #   sym                  every Manaka shape, which is every `synn_*` one. Like `hce`
 #                        it stands for them in the guard's pairwise lists, so a new
 #                        one widens none of them. The name is the family's old one
@@ -138,7 +143,8 @@ clip_stats = []
 # A checking build for the threat shape: every `do_move` rebuilds the accumulator from
 # scratch instead of deriving it from the parent. A search then has to be identical with
 # and without it, which is how the incremental update is checked end to end. Off in every
-# build that is not made to check; it only means something under the threat shape.
+# build that is not made to check; it only means something under the threat shapes and
+# HalfKPE9, whose features depend on attacks.
 threat_force_refresh = []
 sfnn = []
 sfnn_progress = ["sfnn"]
@@ -156,6 +162,7 @@ aonly = []
 nnue_standard = []
 nnue_kp = []
 nnue_halfkp = []
+nnue_halfkpe9 = []
 sym = []
 sym_kp = ["sym"]
 sym_halfkp = ["sym"]

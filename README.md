@@ -109,6 +109,9 @@ Cargo feature は、表の種類を小文字にして名前の前に付けます
 | NNUE | `halfkp_256x2_32_32`                  |
 | NNUE | `halfkp_128x2_32_32`                  |
 | NNUE | `halfkp_768x2_16_64`                  |
+| NNUE | `halfkp_1024x2_8_32`                  |
+| NNUE | `halfkp_512x2_8_64`                   |
+| NNUE | `halfkpe9_256x2_32_32`                |
 | SYNN | `token_128x2_32_32`                   |
 | SYNN | `token_256x2_32_32`                   |
 | SYNN | `kp_128x2_32_32`                      |

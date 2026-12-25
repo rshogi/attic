@@ -57,6 +57,9 @@ nnue_kp_128x2_32_32 = ["attic-eval/nnue_kp_128x2_32_32", "yo10"]
 nnue_halfkp_256x2_32_32 = ["attic-eval/nnue_halfkp_256x2_32_32", "yo10"]
 nnue_halfkp_128x2_32_32 = ["attic-eval/nnue_halfkp_128x2_32_32", "yo10"]
 nnue_halfkp_768x2_16_64 = ["attic-eval/nnue_halfkp_768x2_16_64", "yo10"]
+nnue_halfkp_1024x2_8_32 = ["attic-eval/nnue_halfkp_1024x2_8_32", "yo10"]
+nnue_halfkp_512x2_8_64 = ["attic-eval/nnue_halfkp_512x2_8_64", "yo10"]
+nnue_halfkpe9_256x2_32_32 = ["attic-eval/nnue_halfkpe9_256x2_32_32", "nnue_halfkpe9", "yo10"]
 synn_token_128x2_32_32 = ["attic-eval/synn_token_128x2_32_32", "sym", "yo10"]
 synn_kp_128x2_32_32 = ["attic-eval/synn_kp_128x2_32_32", "sym", "yo10"]
 synn_kp_256x2_32_32 = ["attic-eval/synn_kp_256x2_32_32", "sym", "yo10"]
@@ -79,11 +82,15 @@ hce_fit_qsearched = ["attic-eval/hce_fit_qsearched"]
 #   sfnn_txd        ... that adds Rijin's threat features at the output transform
 #   sfnn_threat     ... that adds the threat features and picks its stack by an integer
 #                   game-phase sum (Sirius); no `progress.bin`
+#   nnue_halfkpe9   the HalfKPE9 shape: any move can change many of its features, so its
+#                   accumulator is derived from an ancestor's, and its 1-ply mate check is
+#                   the attack-count one its reference build uses
 #   sym             every Manaka shape: a network, but one the tests cannot build
 #                   synthetically, because it exists only as a trained file
 #   hce             every hand-crafted shape: no network, so nothing for the
 #                   tests that build a synthetic one to build
 sfnn = []
+nnue_halfkpe9 = []
 sfnn_progress = ["sfnn"]
 sfnn_ka2 = []
 sfnn_threat = ["sfnn"]

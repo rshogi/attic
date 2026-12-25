@@ -11,6 +11,9 @@ case "$variant" in
   halfkp128) feature=nnue_halfkp_128x2_32_32 ;;
   halfkp256) feature=nnue_halfkp_256x2_32_32 ;;
   halfkp768) feature=nnue_halfkp_768x2_16_64 ;;
+  halfkp1024) feature=nnue_halfkp_1024x2_8_32 ;;
+  halfkp512) feature=nnue_halfkp_512x2_8_64 ;;
+  halfkpe9) feature=nnue_halfkpe9_256x2_32_32 ;;
   sfnn1536) feature=sfnn_halfkahm2_1536_15_32_k3k3 ;;
   halfka1024) feature=sfnn_halfkahm2_1024_15_64_progress8kpabs ;;
   halfka1024ek) feature=sfnn_halfkahm2_1024_15_64_progress8ek ;;
@@ -29,6 +32,9 @@ case "$variant" in
   nnue_halfkp_128x2_32_32 | \
   nnue_halfkp_256x2_32_32 | \
   nnue_halfkp_768x2_16_64 | \
+  nnue_halfkp_1024x2_8_32 | \
+  nnue_halfkp_512x2_8_64 | \
+  nnue_halfkpe9_256x2_32_32 | \
   sfnn_halfkahm2_1536_15_32_k3k3 | \
   sfnn_halfkahm2_1024_15_64_progress8kpabs | \
   sfnn_halfkahm2_1024_15_64_progress8ek | \

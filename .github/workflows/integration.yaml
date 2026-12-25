@@ -234,6 +234,24 @@ jobs:
           key: ${{ matrix.name }}
       - run: cargo test --workspace ${{ matrix.args }}
 
+  # ARM64 NEON backend coverage (widening and runtime-detected dotprod kernels).
+  # Clears the x86-64-v3 RUSTFLAGS above so `attic-eval` compiles the NEON path.
+  neon:
+    name: test (arm64 neon)
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: arm64-neon
+      - run: cargo test -p attic-eval --no-default-features --features nnue_halfkp_1024x2_8_32
+      - run: cargo test -p attic-eval --no-default-features --features nnue_halfkp_512x2_8_64
+      - run: cargo test -p attic-eval --no-default-features --features nnue_halfkpe9_256x2_32_32
+
   # Browser / Node.js WebAssembly (`wasm32-unknown-emscripten`). `scripts/build-wasm.sh`
   # sets its own `RUSTFLAGS` (atomics, bulk memory, SIMD128); the job also clears the
   # workflow's x86-64-v3 pin above so it cannot leak into a wasm32 build. Only HCE is

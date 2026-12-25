@@ -1,7 +1,12 @@
 #![allow(unused_imports, dead_code)]
 #[allow(unused_imports)]
 use super::tests::*;
+use super::transformer_derive_tests::choose;
 use super::*;
+#[allow(unused_imports)]
+use crate::features::MoveDelta;
+#[allow(unused_imports)]
+use crate::finny::FinnyCache;
 #[allow(unused_imports)]
 use crate::types::{NetHeader, NnueNetworkBuilder};
 #[allow(unused_imports)]

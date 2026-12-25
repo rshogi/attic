@@ -18,7 +18,8 @@ const HALF: usize = FT_OUTPUT_DIMS / 2;
 /// zeroed: the transform that borrows it returns the parts it wrote.
 #[cfg(any(
     all(target_arch = "x86_64", target_feature = "avx2"),
-    all(target_arch = "wasm32", target_feature = "simd128")
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    all(attic_neon, feature = "nnue_standard")
 ))]
 #[repr(C, align(64))]
 pub(crate) struct SparseInput {
@@ -36,7 +37,8 @@ pub(crate) struct SparseInput {
 
 #[cfg(any(
     all(target_arch = "x86_64", target_feature = "avx2"),
-    all(target_arch = "wasm32", target_feature = "simd128")
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    all(attic_neon, feature = "nnue_standard")
 ))]
 impl SparseInput {
     #[inline(always)]
@@ -123,7 +125,8 @@ impl Accumulator {
     #[cfg(all(
         any(
             all(target_arch = "x86_64", target_feature = "avx2"),
-            all(target_arch = "wasm32", target_feature = "simd128", feature = "sfnn")
+            all(target_arch = "wasm32", target_feature = "simd128", feature = "sfnn"),
+            all(attic_neon, feature = "nnue_standard")
         ),
         not(feature = "sfnn_txd")
     ))]

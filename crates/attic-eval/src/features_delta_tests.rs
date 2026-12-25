@@ -11,6 +11,7 @@ use attic_state::parse_sfen;
 /// Every position must be legal for the side it names: with the other king
 /// en prise the generator offers to capture it, and the shapes that read
 /// the king square (HalfKP, SFNN) then panic on a position with no king.
+#[cfg(not(feature = "nnue_halfkpe9"))]
 #[test]
 fn move_delta_reconstructs_after_for_every_legal_move() {
     let positions = [
@@ -124,6 +125,7 @@ fn feature_set_diff_equals_the_sorted_merge() {
     }
 }
 
+#[cfg(not(feature = "nnue_halfkpe9"))]
 #[test]
 fn move_delta_holds_with_a_king_off_the_left_five_files() {
     // Black's king on 8i: file index 7, which is what `needs_mirror` fires

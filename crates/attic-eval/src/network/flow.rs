@@ -82,7 +82,8 @@ pub(super) fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &Net
     let mut fc_0_out = [0i32; FC_0_OUTPUT_DIMS];
     #[cfg(any(
         all(target_arch = "x86_64", target_feature = "avx2"),
-        all(target_arch = "wasm32", target_feature = "simd128")
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        attic_neon
     ))]
     if has_sparse_fc_0(stack) {
         post_ft_kernel::affine_u7_sparse(
@@ -118,7 +119,8 @@ pub(super) fn per_layer_flow_u7(transformed: &[u8; FC_0_INPUT_DIMS], stack: &Net
 /// transform lists them, for a stack that [`has_sparse_fc_0`].
 #[cfg(any(
     all(target_arch = "x86_64", target_feature = "avx2"),
-    all(target_arch = "wasm32", target_feature = "simd128", feature = "sfnn")
+    all(target_arch = "wasm32", target_feature = "simd128", feature = "sfnn"),
+    all(attic_neon, feature = "nnue_standard")
 ))]
 #[inline]
 pub(super) fn per_layer_flow_with_nnz(
@@ -173,9 +175,12 @@ pub(super) fn per_layer_flow_pairs(
 fn after_fc_0(fc_0_out: &[i32; FC_0_OUTPUT_DIMS], stack: &NetworkStack) -> i32 {
     // The bytes past `FC_1_INPUT_DIMS` stay zero, so they add nothing whatever the file holds
     // in the padding columns of the weights, and fc_1 can be handed the padded width: the AVX2
-    // kernel takes whole 32-byte chunks. A sixteen-wide input has a kernel of its own.
+    // kernel takes whole 32-byte chunks. A sixteen-wide input has a kernel of its own, and on
+    // NEON so has an eight-wide one.
     const FC_1_ACTIVE_IN: usize = if FC_1_INPUT_DIMS == 16 {
         16
+    } else if FC_1_INPUT_DIMS == 8 && cfg!(attic_neon) {
+        8
     } else {
         FC_1_PADDED_INPUT_DIMS
     };

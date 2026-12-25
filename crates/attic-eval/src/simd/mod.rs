@@ -6,7 +6,8 @@
 //! host CPU's feature set, and a run-time probe could never pick anything the
 //! build had not already fixed. Two feature sets matter: `avx512f` + `avx512bw`
 //! for the feature-transformer and element-wise kernels, and those plus
-//! `avx512vnni` for the fused fc chain.
+//! `avx512vnni` for the fused fc chain. An aarch64 build has NEON whatever it enables; there
+//! `dotprod` is the one feature asked for at run time when the build does not promise it.
 //!
 //! Both backends stay **compiled unconditionally**, only the call sites being
 //! `cfg`-gated, so that the SIMD-equals-scalar tests in each backend module keep
@@ -43,6 +44,24 @@ mod avx2_kernels;
 #[allow(dead_code)]
 #[cfg(target_arch = "x86_64")]
 pub mod avx2_post_ft;
+#[allow(dead_code)]
+#[cfg(attic_neon)]
+mod neon;
+#[allow(dead_code)]
+#[cfg(attic_neon)]
+mod neon_post_ft;
+#[cfg(not(any(
+    all(
+        target_arch = "x86_64",
+        any(
+            all(target_feature = "avx512f", target_feature = "avx512bw"),
+            target_feature = "avx2"
+        )
+    ),
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    attic_neon
+)))]
+mod portable;
 #[allow(dead_code)]
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub mod wasm_ft;
@@ -248,6 +267,7 @@ pub mod transformer_kernel {
 
     /// Fused single-add / single-sub delta.
     #[inline]
+    #[allow(dead_code)]
     pub fn add_sub_features(
         out: &mut [i16],
         weights: &[i16],
@@ -260,6 +280,7 @@ pub mod transformer_kernel {
 
     /// Fused single-add / double-sub delta (a capture).
     #[inline]
+    #[allow(dead_code)]
     pub fn add_sub_sub_features(
         out: &mut [i16],
         weights: &[i16],
@@ -331,54 +352,6 @@ pub mod transformer_kernel {
         add_features, add_sub_features, add_sub_sub_features, apply_diff_and_copy, derive_features,
         refresh_and_copy, sub_features,
     };
-}
-
-/// The portable arm: neither AVX-512, AVX2, nor WASM SIMD128.
-#[cfg(not(any(
-    all(
-        target_arch = "x86_64",
-        any(
-            all(target_feature = "avx512f", target_feature = "avx512bw"),
-            target_feature = "avx2"
-        )
-    ),
-    all(target_arch = "wasm32", target_feature = "simd128")
-)))]
-pub mod transformer_kernel {
-    #[cfg(feature = "sfnn_threat")]
-    pub use super::scalar::apply_threat_rows;
-    pub use super::scalar::{
-        add_features, add_sub_features, add_sub_sub_features, derive_features, sub_features,
-    };
-    use crate::features::FeatureIndex;
-
-    /// Update `entry_acc` in place with `added`/`removed` and copy to `dst`.
-    #[inline]
-    pub fn apply_diff_and_copy(
-        entry_acc: &mut [i16],
-        dst: &mut [i16],
-        weights: &[i16],
-        added: &[FeatureIndex],
-        removed: &[FeatureIndex],
-    ) {
-        sub_features(entry_acc, weights, removed);
-        add_features(entry_acc, weights, added);
-        dst.copy_from_slice(entry_acc);
-    }
-
-    /// Rebuild `entry_acc` from `biases` + `indices` and copy to `dst`.
-    #[inline]
-    pub fn refresh_and_copy(
-        entry_acc: &mut [i16],
-        dst: &mut [i16],
-        biases: &[i16],
-        weights: &[i16],
-        indices: &[FeatureIndex],
-    ) {
-        entry_acc.copy_from_slice(biases);
-        add_features(entry_acc, weights, indices);
-        dst.copy_from_slice(entry_acc);
-    }
 }
 
 /// Output-transform and layer element-wise kernels, selected at compile time on
@@ -480,7 +453,39 @@ pub mod post_ft_kernel {
     pub use super::wasm_post_ft::{ewm_one_perspective_txd, ewm_one_perspective_txd_with_nnz_ptr};
 }
 
-/// The portable arm: neither AVX-512, AVX2, nor WASM SIMD128.
+/// The NEON arm. The element-wise multiply and the squared activation of the SFNN shapes have
+/// no NEON form yet and stay scalar.
+#[cfg(attic_neon)]
+pub mod transformer_kernel {
+    pub use super::neon::*;
+    #[cfg(feature = "sfnn_threat")]
+    pub use super::scalar::apply_threat_rows;
+}
+
+/// The NEON arm; see [`transformer_kernel`].
+#[cfg(attic_neon)]
+pub mod post_ft_kernel {
+    pub use super::neon_post_ft::*;
+    #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+    pub use super::scalar_post_ft::ewm_one_perspective;
+    #[cfg(feature = "sfnn_threat")]
+    pub use super::scalar_post_ft::ewm_one_perspective_file_scale;
+    #[cfg(feature = "sfnn_txd")]
+    pub use super::scalar_post_ft::ewm_one_perspective_txd;
+    #[cfg(feature = "sfnn")]
+    pub use super::scalar_post_ft::{affine, sqr_clipped_relu};
+
+    /// Squared + linear clipped ReLU of `fc_0_out[..hidden1]`, one after the other in `fc_1_in`.
+    #[cfg(feature = "sfnn")]
+    #[inline]
+    pub fn sqr_and_clipped_relu_into(fc_0_out: &[i32], fc_1_in: &mut [u8], hidden1: usize) {
+        let (sqr, linear) = fc_1_in.split_at_mut(hidden1);
+        sqr_clipped_relu(&fc_0_out[..hidden1], sqr);
+        clipped_relu(&fc_0_out[..hidden1], &mut linear[..hidden1]);
+    }
+}
+
+/// The portable arm: no AVX-512, AVX2, WASM SIMD128 or NEON.
 #[cfg(not(any(
     all(
         target_arch = "x86_64",
@@ -489,36 +494,10 @@ pub mod post_ft_kernel {
             target_feature = "avx2"
         )
     ),
-    all(target_arch = "wasm32", target_feature = "simd128")
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    attic_neon
 )))]
-pub mod post_ft_kernel {
-    #[cfg(feature = "sfnn_threat")]
-    pub use super::scalar_post_ft::ewm_one_perspective_file_scale;
-    #[cfg(feature = "sfnn_txd")]
-    pub use super::scalar_post_ft::ewm_one_perspective_txd;
-    #[allow(unused_imports)]
-    pub use super::scalar_post_ft::{
-        affine, affine_u7, affine_u7_wide, clipped_relu, ewm_one_perspective, sqr_clipped_relu,
-    };
-
-    /// Clamp each `i16` lane of `half` to a `[0, 127]` byte.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn clip_i16_to_u7(half: &[i16], out: &mut [u8]) {
-        for (slot, &v) in out.iter_mut().zip(half) {
-            *slot = v.clamp(0, 127) as u8;
-        }
-    }
-
-    /// Squared + linear clipped ReLU of `fc_0_out[..hidden1]`, one after the other in `fc_1_in`.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn sqr_and_clipped_relu_into(fc_0_out: &[i32], fc_1_in: &mut [u8], hidden1: usize) {
-        let (sqr, linear) = fc_1_in.split_at_mut(hidden1);
-        sqr_clipped_relu(&fc_0_out[..hidden1], sqr);
-        clipped_relu(&fc_0_out[..hidden1], &mut linear[..hidden1]);
-    }
-}
+pub use portable::{post_ft_kernel, transformer_kernel};
 
 #[cfg(test)]
 #[path = "mod_tests.rs"]

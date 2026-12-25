@@ -1,5 +1,5 @@
 //! One-ply mate detector, ported from the reference's table-driven variant —
-//! the one the standard build selects, not the effect-based one.
+//! the one the standard build selects. [`with_effect`] is the other.
 //!
 //! **The detector is deliberately incomplete**: it does not find every legal
 //! 1-ply mate. The reference compiles several blocks out with `#if 0` —
@@ -31,6 +31,7 @@ use crate::square::Square;
 
 mod check_cand;
 use check_cand::Cands;
+mod with_effect;
 
 // --------------------------------------------------------------------------
 //  81-bit square set
@@ -108,9 +109,8 @@ fn forward_dr(color: Color) -> i8 {
     }
 }
 
-// The effect primitives below are table lookups on the shared [`bitboard`]
-// substrate. Scalar forms that step square-by-square live in [`scan_oracle`] as
-// their oracles.
+// The effect primitives below are lookups in the shared [`bitboard`] tables.
+// [`scan_oracle`] has square-by-square forms to check them against.
 
 fn pawn_effect(c: Color, sq: Square) -> Bb {
     Bb(bitboard::pawn_attacks(c, sq))

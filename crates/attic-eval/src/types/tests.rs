@@ -144,13 +144,20 @@ fn hidden_size_matches_shape() {
     #[cfg(any(
         feature = "sfnn_halfkahm2_1024_15_64_progress8kpabs",
         feature = "sfnn_halfkahm2_1024_15_64_progress8ek",
-        feature = "sfnn_halfkahm2_threat_1024_15_64_8gp"
+        feature = "sfnn_halfkahm2_threat_1024_15_64_8gp",
+        feature = "nnue_halfkp_1024x2_8_32"
     ))]
     assert_eq!(HIDDEN_SIZE, 1024);
     #[cfg(feature = "sfnn_halfkahm2_2304_15_64_progress8ek")]
     assert_eq!(HIDDEN_SIZE, 2304);
-    #[cfg(any(feature = "nnue_kp_256x2_32_32", feature = "nnue_halfkp_256x2_32_32"))]
+    #[cfg(any(
+        feature = "nnue_kp_256x2_32_32",
+        feature = "nnue_halfkp_256x2_32_32",
+        feature = "nnue_halfkpe9_256x2_32_32"
+    ))]
     assert_eq!(HIDDEN_SIZE, 256);
+    #[cfg(feature = "nnue_halfkp_512x2_8_64")]
+    assert_eq!(HIDDEN_SIZE, 512);
     #[cfg(any(feature = "nnue_kp_128x2_32_32", feature = "nnue_halfkp_128x2_32_32"))]
     assert_eq!(HIDDEN_SIZE, 128);
     #[cfg(feature = "nnue_halfkp_768x2_16_64")]
@@ -170,6 +177,8 @@ fn num_features_matches_shape() {
     assert_eq!(NUM_FEATURES, 1_710);
     #[cfg(feature = "nnue_halfkp")]
     assert_eq!(NUM_FEATURES, 125_388);
+    #[cfg(feature = "nnue_halfkpe9")]
+    assert_eq!(NUM_FEATURES, 9 * 125_388);
 }
 
 /// Bucketing is an SFNN thing. YaneuraOu's standard shapes have one dense
@@ -210,18 +219,15 @@ fn fc_0_shapes_match_spec() {
     }
     #[cfg(feature = "nnue_standard")]
     {
-        #[cfg(not(feature = "nnue_halfkp_768x2_16_64"))]
-        assert_eq!(FC_0_OUTPUT_DIMS, 32);
-        #[cfg(feature = "nnue_halfkp_768x2_16_64")]
-        assert_eq!(FC_0_OUTPUT_DIMS, 16);
+        assert_eq!(FC_0_OUTPUT_DIMS, standard_fc_0_outputs());
         assert_eq!(FC_0_INPUT_DIMS, 2 * HIDDEN_SIZE);
     }
 }
 
 /// L2's input is L1's 15 outputs per perspective, padded to 32, in both
 /// SFNN shapes; only its *output* width moves. The standard shapes carry
-/// L1's outputs straight across: 32 of them, or 16 in the 768 shape, whose
-/// row is still padded to 32.
+/// L1's outputs straight across: 32 of them, 16 in the 768 shape, or 8 in
+/// the 1024 and 512 ones, whose rows are still padded to 32.
 #[test]
 fn fc_1_shapes_match_spec() {
     assert_eq!(FC_1_OUTPUT_DIMS, HIDDEN2_DIMS);
@@ -231,23 +237,31 @@ fn fc_1_shapes_match_spec() {
         FC_1_INPUT_DIMS,
         if cfg!(feature = "sfnn_ka2") { 16 } else { 30 }
     );
-    #[cfg(all(feature = "nnue_standard", not(feature = "nnue_halfkp_768x2_16_64")))]
-    assert_eq!(FC_1_INPUT_DIMS, 32);
-    #[cfg(feature = "nnue_halfkp_768x2_16_64")]
-    assert_eq!(FC_1_INPUT_DIMS, 16);
+    #[cfg(feature = "nnue_standard")]
+    assert_eq!(FC_1_INPUT_DIMS, standard_fc_0_outputs());
 
-    #[cfg(not(any(
+    let wide = cfg!(any(
         feature = "sfnn_progress",
         feature = "sfnn_threat",
-        feature = "nnue_halfkp_768x2_16_64"
-    )))]
-    assert_eq!(HIDDEN2_DIMS, 32);
-    #[cfg(any(
-        feature = "sfnn_progress",
-        feature = "sfnn_threat",
-        feature = "nnue_halfkp_768x2_16_64"
-    ))]
-    assert_eq!(HIDDEN2_DIMS, 64);
+        feature = "nnue_halfkp_768x2_16_64",
+        feature = "nnue_halfkp_512x2_8_64"
+    ));
+    assert_eq!(HIDDEN2_DIMS, if wide { 64 } else { 32 });
+}
+
+/// fc_0's outputs in a standard shape, as its name says.
+#[cfg(feature = "nnue_standard")]
+fn standard_fc_0_outputs() -> usize {
+    if cfg!(any(
+        feature = "nnue_halfkp_1024x2_8_32",
+        feature = "nnue_halfkp_512x2_8_64"
+    )) {
+        8
+    } else if cfg!(feature = "nnue_halfkp_768x2_16_64") {
+        16
+    } else {
+        32
+    }
 }
 
 #[cfg(any(feature = "sfnn_progress", feature = "sfnn_threat"))]

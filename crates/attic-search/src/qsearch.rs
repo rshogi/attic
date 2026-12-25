@@ -50,6 +50,8 @@ use attic_state::{Color, Move, Piece, PieceKind, Position, RepetitionState};
 use attic_storage::{Bound, TranspositionTable, TtSlot, Value};
 
 mod accumulator;
+mod mate1;
+use mate1::mate_1ply;
 
 use crate::history::{ContinuationCorrectionHistory, ContinuationHistory, CorrChannel};
 use crate::movepick::MovePicker;
@@ -509,6 +511,7 @@ pub struct QSearch<'a> {
     /// ancestors for either side); the opponent's perspective stays lazy.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "nnue_halfkpe9",
         feature = "p2nnue",
         feature = "aonly"
     )))]
@@ -519,14 +522,21 @@ pub struct QSearch<'a> {
     /// The shapes that never queue one have none.
     #[cfg(not(any(
         feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "nnue_halfkpe9",
         feature = "hce"
     )))]
     acc_deltas: Box<[MoveDelta; ACC_LEN]>,
     /// 各深さから見て最も近い計算済みの祖先。評価要求時に子を実体化し、
     /// 逆算で未計算の親を復元したときはその親だけを更新する。
-    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[cfg(any(
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "nnue_halfkpe9"
+    ))]
     acc_nearest_valid: [u16; ACC_LEN],
-    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[cfg(any(
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "nnue_halfkpe9"
+    ))]
     acc_visits: [u8; ACC_LEN],
     /// This worker's private finny table: one cached refreshed
     /// accumulator half per (perspective, own-king square), so a `do_move` whose
@@ -798,18 +808,26 @@ impl<'a> QSearch<'a> {
             acc_depth: 0,
             #[cfg(not(any(
                 feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+                feature = "nnue_halfkpe9",
                 feature = "p2nnue",
                 feature = "aonly"
             )))]
             acc_nearest_valid: [[0; Color::COUNT]; ACC_LEN],
             #[cfg(not(any(
                 feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+                feature = "nnue_halfkpe9",
                 feature = "hce"
             )))]
             acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
-            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            #[cfg(any(
+                feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+                feature = "nnue_halfkpe9"
+            ))]
             acc_nearest_valid: [0; ACC_LEN],
-            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            #[cfg(any(
+                feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+                feature = "nnue_halfkpe9"
+            ))]
             acc_visits: [0; ACC_LEN],
             finny: FinnyCache::new(),
             verify_accumulator: false,
@@ -1448,7 +1466,7 @@ impl<'a> QSearch<'a> {
                 }
             } else {
                 // 🌈 1-ply mate check, only when the TT missed.
-                if let Some(mate_move) = pos.mate_1ply() {
+                if let Some(mate_move) = mate_1ply(pos) {
                     best_value = mate_in(ply + 1);
                     let tt_pv = if crate::tune::YO10 {
                         pv_hit
@@ -3143,7 +3161,7 @@ impl QSearch<'_> {
             && !tt_hit
             && !excluded_move.is_ok()
             && !in_check
-            && let Some(mate_move) = pos.mate_1ply()
+            && let Some(mate_move) = mate_1ply(pos)
         {
             best_value = mate_in(ply + 1);
             self.tt_store_proven(
@@ -4355,6 +4373,8 @@ mod tests {
     use attic_state::{Piece, PieceKind, Square, parse_sfen};
     use attic_storage::{Bound, TTData, TranspositionTable};
 
+    mod mate1;
+
     // A network whose every position evaluates to 0, so that the qsearch
     // arithmetic can be exercised against a known static eval.
     fn zero_net() -> NnueNetwork {
@@ -4620,7 +4640,7 @@ mod tests {
     fn futility_see_preconditions_hold() {
         let p = pos(LANCE_SEE);
         assert!(!p.in_check());
-        assert!(p.mate_1ply().is_none());
+        assert!(mate_1ply(&p).is_none());
         let m = lance_capture(&p);
         assert_eq!(
             p.board().get(m.to_sq()).map(attic_state::piece_value),
@@ -4704,7 +4724,7 @@ mod tests {
     fn movecount_prune_drops_the_third_capture() {
         let p = pos(THREE_CAPTURES);
         assert!(!p.in_check());
-        assert!(p.mate_1ply().is_none());
+        assert!(mate_1ply(&p).is_none());
         assert_eq!(captures(&p).len(), 3, "fixture must offer three captures");
 
         let net = zero_net();
@@ -4994,34 +5014,6 @@ mod tests {
         };
         assert_eq!(out.value, mated_in(0)); // -VALUE_MATE
         assert_eq!(out.nodes, 0);
-    }
-
-    // Black to move with a 1-ply gold-drop mate (G*8a).
-    const MATE_IN_1: &str = "k8/9/G1N6/9/9/9/9/9/8K b G 1";
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn mate_1ply_short_circuits_with_exact_tt_write() {
-        let p = pos(MATE_IN_1);
-        assert!(!p.in_check());
-        assert!(p.mate_1ply().is_some());
-
-        let net = zero_net();
-        let mut table = fresh_tt();
-        let out = {
-            let mut q = QSearch::new(&net, &table);
-            q.run(&mut p.clone(), -VALUE_INFINITE, VALUE_INFINITE, true, true)
-        };
-        assert_eq!(out.value, mate_in(1)); // mate_in(ss->ply + 1) at ply 0
-        assert_eq!(out.nodes, 0, "the mate is found before any do_move");
-
-        let (found, data) = probe_root(&mut table, &p);
-        assert!(found);
-        assert_eq!(data.bound, Bound::Exact);
-        assert_eq!(data.depth, DEPTH_QS);
-        assert_eq!(data.value, mate_in(1), "raw mate score, not value_to_tt'd");
-        assert_eq!(data.eval, VALUE_NONE, "unadjustedStaticEval is still NONE");
-        assert_eq!(data.move16, move16_of(p.mate_1ply().unwrap()));
     }
 
     // -----------------------------------------------------------------

@@ -5,9 +5,9 @@
 //! them live in the repository.
 //!
 //! One variable per shape, `ATTIC_KP256_NN`, `ATTIC_KP128_NN`,
-//! `ATTIC_HALFKP256_NN`, `ATTIC_HALFKP128_NN` and `ATTIC_HALFKP768_NN`, rather
-//! than one for all: a
-//! single name means whichever shape is not the one the crate was built with
+//! `ATTIC_HALFKP256_NN`, `ATTIC_HALFKP128_NN`, `ATTIC_HALFKP768_NN`,
+//! `ATTIC_HALFKP1024_NN`, `ATTIC_HALFKP512_NN` and `ATTIC_HALFKPE9_NN`, rather
+//! than one for all: a single name means whichever shape is not the one the crate was built with
 //! points the loader at a file of the wrong size, and running the shapes in a
 //! loop with the variable exported once fails on every shape but one.
 
@@ -30,6 +30,12 @@ const NETWORK_ENV: &str = "ATTIC_HALFKP256_NN";
 const NETWORK_ENV: &str = "ATTIC_HALFKP128_NN";
 #[cfg(feature = "nnue_halfkp_768x2_16_64")]
 const NETWORK_ENV: &str = "ATTIC_HALFKP768_NN";
+#[cfg(feature = "nnue_halfkp_1024x2_8_32")]
+const NETWORK_ENV: &str = "ATTIC_HALFKP1024_NN";
+#[cfg(feature = "nnue_halfkp_512x2_8_64")]
+const NETWORK_ENV: &str = "ATTIC_HALFKP512_NN";
+#[cfg(feature = "nnue_halfkpe9_256x2_32_32")]
+const NETWORK_ENV: &str = "ATTIC_HALFKPE9_NN";
 
 fn network_path() -> Option<PathBuf> {
     std::env::var_os(NETWORK_ENV).map(PathBuf::from)
@@ -76,11 +82,7 @@ fn every_array_is_aligned() {
 
 /// The five positions YaneuraOu's own `e` command prints: the start position
 /// followed by the four `benchmark.cpp` defaults.
-#[cfg(any(
-    feature = "nnue_kp_256x2_32_32",
-    feature = "nnue_halfkp_128x2_32_32",
-    feature = "nnue_halfkp_768x2_16_64"
-))]
+#[cfg(not(any(feature = "nnue_kp_128x2_32_32", feature = "nnue_halfkp_256x2_32_32")))]
 const STATIC_EVAL_SFENS: [&str; 5] = [
     "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1",
     "lnsgkgsnl/1r7/p1ppp1bpp/1p3pp2/7P1/2P6/PP1PPPP1P/1B3S1R1/LNSGKG1NL b - 9",
@@ -101,6 +103,10 @@ const STATIC_EVAL_SFENS: [&str; 5] = [
 ///   `YANEURAOU_EDITION=YANEURAOU_ENGINE_NNUE_HALFKP_128X2_32_32` and
 ///   `..._HALFKP_768X2_16_64` (`make normal`, AVX2), against
 ///   `halfkp128/kiouai/nn.bin` and AobaNNUE v1.1's `eval/nn.bin`.
+/// * HalfKP 1024 and 512, HalfKPE9: YaneuraOu 10.00beta, `78b7d6e7`, with
+///   `YANEURAOU_ENGINE_NNUE_HALFKP_1024X2_8_32`, `..._HALFKP_512X2_8_64` and
+///   `..._HALFKPE9` (`make normal`, APPLEM1), against the networks of Lí,
+///   Shinden 3 and tttak.
 ///
 /// Two loader bugs lived behind the absence of this assertion. The feature
 /// transformer's parameters were being doubled on load for every shape, when
@@ -114,12 +120,14 @@ const STATIC_EVAL_EXPECTED: [i32; 5] = [125, 345, 421, -542, -817];
 const STATIC_EVAL_EXPECTED: [i32; 5] = [19, 59, 197, -529, -771];
 #[cfg(feature = "nnue_halfkp_768x2_16_64")]
 const STATIC_EVAL_EXPECTED: [i32; 5] = [347, 280, -259, -704, -141];
+#[cfg(feature = "nnue_halfkp_1024x2_8_32")]
+const STATIC_EVAL_EXPECTED: [i32; 5] = [103, 233, 173, 66, -759];
+#[cfg(feature = "nnue_halfkp_512x2_8_64")]
+const STATIC_EVAL_EXPECTED: [i32; 5] = [-17, 219, 167, -81, -851];
+#[cfg(feature = "nnue_halfkpe9_256x2_32_32")]
+const STATIC_EVAL_EXPECTED: [i32; 5] = [104, 153, 16, -145, -801];
 
-#[cfg(any(
-    feature = "nnue_kp_256x2_32_32",
-    feature = "nnue_halfkp_128x2_32_32",
-    feature = "nnue_halfkp_768x2_16_64"
-))]
+#[cfg(not(any(feature = "nnue_kp_128x2_32_32", feature = "nnue_halfkp_256x2_32_32")))]
 #[test]
 fn static_evals_match_yaneuraou() {
     use attic_eval::evaluate;

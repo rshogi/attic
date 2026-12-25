@@ -30,6 +30,9 @@
     feature = "nnue_halfkp_256x2_32_32",
     feature = "nnue_halfkp_128x2_32_32",
     feature = "nnue_halfkp_768x2_16_64",
+    feature = "nnue_halfkp_1024x2_8_32",
+    feature = "nnue_halfkp_512x2_8_64",
+    feature = "nnue_halfkpe9_256x2_32_32",
     feature = "sym",
     feature = "hce_material_17",
     feature = "hce_mobility_107_57",
@@ -43,19 +46,24 @@ compile_error!(
      sfnn_halfkahm2_2304_15_64_progress8ek, sfnn_halfkahm2_threat_1024_15_64_8gp, \
      sfnn_halfkahm2txd_768_15_32_k3k3, \
      sfnn_ka2_2048_8_64_progress8x, sfnn_ka2_4096_8_64_progress8x, \
-     nnue_kp_256x2_32_32, nnue_kp_128x2_32_32, nnue_halfkp_256x2_32_32, nnue_halfkp_128x2_32_32, nnue_halfkp_768x2_16_64, one of the synn_* shapes listed in \
+     nnue_kp_256x2_32_32, nnue_kp_128x2_32_32, nnue_halfkp_256x2_32_32, nnue_halfkp_128x2_32_32, nnue_halfkp_768x2_16_64, \
+     nnue_halfkp_1024x2_8_32, nnue_halfkp_512x2_8_64, nnue_halfkpe9_256x2_32_32, one of the synn_* shapes listed in \
      attic-eval's Cargo.toml, hce_material_17, hce_mobility_107_57, p2nnue_halfkahm_1024_15_32_opn_kh, sfnn_halfkahm2_threat_1024_32_32_progress8 or aonly_1024_i8_progress8"
 );
 
 // A checking build of the threat shape's update; any other shape has nothing for it to force.
 #[cfg(all(
     feature = "threat_force_refresh",
-    not(any(feature = "sfnn_threat", feature = "sfnn_txd"))
+    not(any(
+        feature = "sfnn_threat",
+        feature = "sfnn_txd",
+        feature = "nnue_halfkpe9"
+    ))
 ))]
 compile_error!(
-    "`threat_force_refresh` rebuilds the accumulator of a threat shape \
-     (sfnn_halfkahm2_threat_1024_15_64_8gp, sfnn_halfkahm2txd_768_15_32_k3k3); no other shape \
-     has an incremental update to check"
+    "`threat_force_refresh` rebuilds the accumulator of a shape whose features depend on \
+     attacks (sfnn_halfkahm2_threat_1024_15_64_8gp, sfnn_halfkahm2txd_768_15_32_k3k3, \
+     nnue_halfkpe9_256x2_32_32); no other shape has such an update to check"
 );
 
 #[cfg(all(
@@ -282,6 +290,42 @@ compile_error!(
 ))]
 compile_error!(
     "sfnn_halfkahm2_threat_1024_32_32_progress8 is a different evaluation from the rest; select one"
+);
+
+// The three newest standard shapes against every family and each other, so that no list above
+// names them.
+#[cfg(all(
+    any(
+        feature = "nnue_halfkp_1024x2_8_32",
+        feature = "nnue_halfkp_512x2_8_64",
+        feature = "nnue_halfkpe9_256x2_32_32"
+    ),
+    any(
+        all(
+            feature = "nnue_halfkp_1024x2_8_32",
+            any(
+                feature = "nnue_halfkp_512x2_8_64",
+                feature = "nnue_halfkpe9_256x2_32_32"
+            )
+        ),
+        all(
+            feature = "nnue_halfkp_512x2_8_64",
+            feature = "nnue_halfkpe9_256x2_32_32"
+        ),
+        feature = "nnue_kp",
+        feature = "nnue_halfkp_256x2_32_32",
+        feature = "nnue_halfkp_128x2_32_32",
+        feature = "nnue_halfkp_768x2_16_64",
+        feature = "sfnn",
+        feature = "sym",
+        feature = "hce",
+        feature = "p2nnue",
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    )
+))]
+compile_error!(
+    "nnue_halfkp_1024x2_8_32, nnue_halfkp_512x2_8_64 and nnue_halfkpe9_256x2_32_32 are different \
+     networks from the rest; select one"
 );
 
 // The A-only shape against every family at once, so that no list above names it.
