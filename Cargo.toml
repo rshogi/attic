@@ -9,7 +9,7 @@ edition = "2024"
 # One version for every workspace member. The major version (`10`) tracks upstream
 # YaneuraOu compatibility (10.00beta); the minor and patch digits version Attic's own
 # releases (new network shapes, performance improvements, WASM/PGO additions, and bug fixes).
-version = "10.0.4"
+version = "10.0.5"
 
 # Fat LTO and a single codegen unit trade link time for run-time speed (~+7% NPS
 # together with the `-C target-cpu=native` in `.cargo/config.toml`).
