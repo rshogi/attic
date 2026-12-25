@@ -77,12 +77,12 @@ node tests/wasm/smoke.mjs "$PWD/dist/wasm/hce/engine.mjs"
 ## Apple プラットフォーム向け SwiftPM パッケージ
 
 `10.0.4` からは、`v*` タグの [GitHub Release](https://github.com/rshogi/attic/releases) に、
-ネイティブ版・WebAssembly 版とあわせて 15 個の `.xcframework.zip` と `checksums.txt` を公開します。
+ネイティブ版・WebAssembly 版とあわせて 18 個の `.xcframework.zip` と `checksums.txt` を公開します。
 対象は iOS 17 以降の arm64 実機と arm64 シミュレータです。
 旧来の HalfKP128（`halfkp128x2_32_32`）も含みます。評価ファイルは別途必要です。
 
 ```swift
-.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.4")
+.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.5")
 // .product(name: "AtticEngines", package: "attic")
 ```
 

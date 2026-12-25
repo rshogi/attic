@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Turn the built `Frameworks/*.xcframework` into release artifacts:
 #
-#   <output>/<name>.xcframework.zip   one per neural network shape (15)
+#   <output>/<name>.xcframework.zip   one per neural network shape (18)
 #   <output>/checksums.txt            SHA-256 of each zip
 #   <output>/Package.swift            URL-based SwiftPM manifest
 #
@@ -30,6 +30,9 @@ NAMES=(
   halfkahm2_1536_15_32_k3k3
   kp256x2_32_32
   halfkp768x2_16_64
+  halfkp1024x2_8_32
+  halfkp512x2_8_64
+  halfkpe9_256x2_32_32
   halfkahm2_threat_1024_15_64_8gp
   halfkahm2txd_768_15_32_k3k3
   halfkahm2_1024_15_64_progress8kpabs

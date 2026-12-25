@@ -9,6 +9,9 @@
 #   SFNN1536   halfkahm2_1536_15_32_k3k3              sfnn_halfkahm2_1536_15_32_k3k3
 #   KP256      kp256x2_32_32                          nnue_kp_256x2_32_32
 #   HalfKP768  halfkp768x2_16_64                      nnue_halfkp_768x2_16_64
+#   HalfKP1024 halfkp1024x2_8_32                      nnue_halfkp_1024x2_8_32
+#   HalfKP512  halfkp512x2_8_64                       nnue_halfkp_512x2_8_64
+#   HalfKPE9   halfkpe9_256x2_32_32                   nnue_halfkpe9_256x2_32_32
 #   Threat15   halfkahm2_threat_1024_15_64_8gp        sfnn_halfkahm2_threat_1024_15_64_8gp
 #   TXD768     halfkahm2txd_768_15_32_k3k3            sfnn_halfkahm2txd_768_15_32_k3k3
 #   SFNN1024   halfkahm2_1024_15_64_progress8kpabs    sfnn_halfkahm2_1024_15_64_progress8kpabs
@@ -43,7 +46,7 @@
 # ignored). Host dylibs never leave this machine and keep the inherited flags.
 #
 # Usage: scripts/build-attic-xcframeworks.sh [--variant <name>]... [--skip-host] [--all-host]
-#   <name>: HCE HalfKP128 HalfKP256 SFNN1536 KP256 HalfKP768 Threat15 TXD768 SFNN1024 SFNN1024EK KA2048 KA4096 SFNN2304 OpnKH1024 Threat32 AOnly1024
+#   <name>: HCE HalfKP128 HalfKP256 SFNN1536 KP256 HalfKP768 HalfKP1024 HalfKP512 HalfKPE9 Threat15 TXD768 SFNN1024 SFNN1024EK KA2048 KA4096 SFNN2304 OpnKH1024 Threat32 AOnly1024
 set -euo pipefail
 
 # Homebrew's cargo is broken on some machines; always prefer rustup's.
@@ -66,7 +69,7 @@ _artemis_attic_create
 _artemis_attic_destroy
 _artemis_attic_send"
 
-ALL_VARIANTS=(HCE HalfKP128 HalfKP256 SFNN1536 KP256 HalfKP768 Threat15 TXD768 SFNN1024 SFNN1024EK KA2048 KA4096 SFNN2304 OpnKH1024 Threat32 AOnly1024)
+ALL_VARIANTS=(HCE HalfKP128 HalfKP256 SFNN1536 KP256 HalfKP768 HalfKP1024 HalfKP512 HalfKPE9 Threat15 TXD768 SFNN1024 SFNN1024EK KA2048 KA4096 SFNN2304 OpnKH1024 Threat32 AOnly1024)
 feature_for() {
   case "$1" in
     HCE) echo hce_mobility_107_57 ;;
@@ -75,6 +78,9 @@ feature_for() {
     SFNN1536) echo sfnn_halfkahm2_1536_15_32_k3k3 ;;
     KP256) echo nnue_kp_256x2_32_32 ;;
     HalfKP768) echo nnue_halfkp_768x2_16_64 ;;
+    HalfKP1024) echo nnue_halfkp_1024x2_8_32 ;;
+    HalfKP512) echo nnue_halfkp_512x2_8_64 ;;
+    HalfKPE9) echo nnue_halfkpe9_256x2_32_32 ;;
     Threat15) echo sfnn_halfkahm2_threat_1024_15_64_8gp ;;
     TXD768) echo sfnn_halfkahm2txd_768_15_32_k3k3 ;;
     SFNN1024) echo sfnn_halfkahm2_1024_15_64_progress8kpabs ;;
@@ -99,6 +105,9 @@ name_for() {
     SFNN1536) echo halfkahm2_1536_15_32_k3k3 ;;
     KP256) echo kp256x2_32_32 ;;
     HalfKP768) echo halfkp768x2_16_64 ;;
+    HalfKP1024) echo halfkp1024x2_8_32 ;;
+    HalfKP512) echo halfkp512x2_8_64 ;;
+    HalfKPE9) echo halfkpe9_256x2_32_32 ;;
     Threat15) echo halfkahm2_threat_1024_15_64_8gp ;;
     TXD768) echo halfkahm2txd_768_15_32_k3k3 ;;
     SFNN1024) echo halfkahm2_1024_15_64_progress8kpabs ;;

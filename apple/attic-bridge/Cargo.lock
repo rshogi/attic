@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "attic-eval"
-version = "10.0.4"
+version = "10.0.5"
 dependencies = [
  "attic-state",
  "attic-storage",
@@ -25,14 +25,14 @@ dependencies = [
 
 [[package]]
 name = "attic-numa"
-version = "10.0.4"
+version = "10.0.5"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "attic-protocol"
-version = "10.0.4"
+version = "10.0.5"
 dependencies = [
  "attic-numa",
  "attic-search",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "attic-search"
-version = "10.0.4"
+version = "10.0.5"
 dependencies = [
  "attic-eval",
  "attic-state",
@@ -51,11 +51,11 @@ dependencies = [
 
 [[package]]
 name = "attic-state"
-version = "10.0.4"
+version = "10.0.5"
 
 [[package]]
 name = "attic-storage"
-version = "10.0.4"
+version = "10.0.5"
 dependencies = [
  "libc",
 ]

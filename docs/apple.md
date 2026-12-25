@@ -1,6 +1,6 @@
 # Apple プラットフォーム向けパッケージ（AtticEngines）
 
-ニューラルネットワークの構成ごとに 1 つ、計 15 個の動的 `.xcframework` を SwiftPM で配布します。
+ニューラルネットワークの構成ごとに 1 つ、計 18 個の動的 `.xcframework` を SwiftPM で配布します。
 HCE は手元でのビルドだけに対応し、リリースにも SwiftPM プロダクトにも含めません。
 C ABI は `apple/attic-bridge/include/artemis_attic.h` です。
 対象は iOS 17 以降の arm64 実機と arm64 シミュレータです。
@@ -28,6 +28,9 @@ framework、モジュール、SwiftPM プロダクトは同じ名前で、すべ
 | `SFNN1536`   | `halfkahm2_1536_15_32_k3k3`             |
 | `KP256`      | `kp256x2_32_32`                         |
 | `HalfKP768`  | `halfkp768x2_16_64`                     |
+| `HalfKP1024` | `halfkp1024x2_8_32`                     |
+| `HalfKP512`  | `halfkp512x2_8_64`                      |
+| `HalfKPE9`   | `halfkpe9_256x2_32_32`                  |
 | `Threat15`   | `halfkahm2_threat_1024_15_64_8gp`       |
 | `TXD768`     | `halfkahm2txd_768_15_32_k3k3`           |
 | `SFNN1024`   | `halfkahm2_1024_15_64_progress8kpabs`   |
@@ -43,6 +46,8 @@ framework、モジュール、SwiftPM プロダクトは同じ名前で、すべ
 `aonly_1024_i8_progress8` は `10.0.3-apple` で追加しました。
 `halfkp128x2_32_32`（旧来の HalfKP128）、`halfkahm2_1024_15_64_progress8ek`、
 `halfkahm2txd_768_15_32_k3k3` は `10.0.4` で追加しました。
+`halfkp1024x2_8_32`、`halfkp512x2_8_64`、`halfkpe9_256x2_32_32` は `10.0.5` で追加しました。
+この 3 構成は XCFramework だけで配布し、ネイティブ版と WebAssembly 版は作りません。
 C ABI のシンボル（`artemis_attic_*`）とヘッダー名は変わりません。
 
 ## ビルド
@@ -52,7 +57,7 @@ Xcode と rustup が必要です。ターゲットはリポジトリ内で追加
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-scripts/build-attic-xcframeworks.sh              # 16 構成（HCE を含む）+ HCE の macOS host dylib
+scripts/build-attic-xcframeworks.sh              # 19 構成（HCE を含む）+ HCE の macOS host dylib
 scripts/build-attic-xcframeworks.sh --variant HCE --skip-host
 scripts/build-attic-xcframeworks.sh --all-host   # 全構成の host dylib も作る
 ```
@@ -75,29 +80,35 @@ HCE は `Frameworks/hce_mobility107_57.xcframework` に出力されます。使�
 
 `10.0.4` からは、エンジン本体と同じ `v10.0.4` タグと 1 つの GitHub Release にまとめます。
 Apple 向けの別タグやプレリリースは作りません。ネイティブ版、WebAssembly 版、
-15 個の `.xcframework.zip`、`checksums.txt` は、次の順で同時に公開します。
+18 個の `.xcframework.zip`、`checksums.txt` は、次の順で同時に公開します。
 
 1. **タグを作る前に**、zip・`checksums.txt`・配布用の `Package.swift` を生成します。
-2. `Package.swift` をコミットし、`v10.0.4` タグを push します。デプロイワークフローが
+2. `Package.swift` をコミットし、`v10.0.5` タグを push します。デプロイワークフローが
    ネイティブ版と WebAssembly 版を添付した**ドラフト**の Release を作ります。
-3. 保守者が、手順 1 で生成した 15 個の zip と `checksums.txt` をドラフトに追加します。
+3. 保守者が、手順 1 で生成した 18 個の zip と `checksums.txt` をドラフトに追加します。
 4. 添付ファイルを検証してから、Release を公開します。
 
 ワークフローを手動で実行して `release_tag` を指定すると、実行元のブランチに関係なく、
 そのタグのコミットをビルドします（ワークフロー定義は実行元のブランチのものです）。
 
-手順 1・2:
+手順 1・2（`master` への反映はプルリクエスト経由です）:
 
 ```sh
-tag=v10.0.4  # Cargo.toml の version と一致させる
+tag=v10.0.5  # Cargo.toml の version と一致させる
 scripts/build-attic-xcframeworks.sh --skip-host
 scripts/package-attic-release.sh \
   --base-url "https://github.com/rshogi/attic/releases/download/$tag" \
   --write-root-manifest
+git switch -c "release/$tag"
 git add Package.swift
 git commit -m "build: publish AtticEngines ${tag#v} manifest"
+git push -u origin HEAD
+gh pr create --fill
+gh pr merge --squash   # 必須チェックが成功してから
+git switch master
+git pull --ff-only
 git tag "$tag"
-git push origin HEAD "$tag"
+git push origin "$tag"
 ```
 
 手順 3 は、ワークフローが成功してから実行します。`checksums.txt` に載っている zip
@@ -108,11 +119,11 @@ gh release upload "$tag" \
   $(awk '{print "dist/apple/" $2}' dist/apple/checksums.txt) dist/apple/checksums.txt
 ```
 
-手順 4 では、公開する前に、ドラフトの添付が次の 226 個ちょうどであることを確認します。
+手順 4 では、公開する前に、ドラフトの添付が次の 229 個ちょうどであることを確認します。
 
 - ネイティブ版の `.tar.gz` 90 個と、それぞれの `.sha256`（計 180 個）
 - WebAssembly 版の `.tgz` 15 個と、それぞれの `.sha256`（計 30 個）
-- `.xcframework.zip` 15 個
+- `.xcframework.zip` 18 個
 - `checksums.txt`
 
 次のコマンドは、すべての添付をダウンロードしてチェックサムを照合します。zip は手元の
@@ -140,7 +151,7 @@ test "$(wc -l < "$work/builds")" -eq 105
   awk '{print $2}' dist/apple/checksums.txt
   echo checksums.txt
 } | LC_ALL=C sort > "$work/expected"
-test "$(wc -l < "$work/expected")" -eq 226
+test "$(wc -l < "$work/expected")" -eq 229
 
 gh release download "$tag" --dir "$dir"
 ls "$dir" | LC_ALL=C sort | diff "$work/expected" -
@@ -153,8 +164,8 @@ while read -r file; do
 done < "$work/builds"
 
 cmp "$dir/checksums.txt" dist/apple/checksums.txt
-test "$(ls "$dir"/*.xcframework.zip | wc -l)" -eq 15
-test "$(wc -l < "$dir/checksums.txt")" -eq 15
+test "$(ls "$dir"/*.xcframework.zip | wc -l)" -eq 18
+test "$(wc -l < "$dir/checksums.txt")" -eq 18
 (cd "$dir" && shasum -a 256 -c checksums.txt)
 manifest=$(git show "$tag:Package.swift")
 while read -r sum zip; do
@@ -176,7 +187,7 @@ zip は再生成するとチェックサムが変わります。アップロー�
 利用側はバージョンを完全一致で指定します（SwiftPM はタグの先頭の `v` を除いて解釈します）。
 
 ```swift
-.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.4")
+.package(url: "https://github.com/rshogi/attic.git", exact: "10.0.5")
 // .product(name: "AtticEngines", package: "attic")
 ```
 
