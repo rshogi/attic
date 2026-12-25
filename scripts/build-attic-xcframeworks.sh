@@ -56,8 +56,8 @@ EXP="$BRIDGE/artemis_attic.exp"
 HEADER="$BRIDGE/include/artemis_attic.h"
 TARGET_DIR="${ARTEMIS_ATTIC_TARGET_DIR:-$BRIDGE/target}"
 BUNDLE_PREFIX="${ARTEMIS_ATTIC_BUNDLE_PREFIX:-org.rshogi.attic}"
-IOS_MIN="18.0"
-MACOS_MIN="15.0"
+IOS_MIN="17.0"
+MACOS_MIN="14.0"
 IOS_TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim)
 EXPECTED_SYMBOLS="_artemis_attic_abi_version
 _artemis_attic_arch_id

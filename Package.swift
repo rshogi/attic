@@ -24,7 +24,7 @@ let engines: [(name: String, checksum: String)] = [
 
 let package = Package(
     name: "AtticEngines",
-    platforms: [.iOS(.v18)],
+    platforms: [.iOS(.v17)],
     products: [.library(name: "AtticEngines", targets: engines.map(\.name))]
         + engines.map { .library(name: $0.name, targets: [$0.name]) },
     targets: engines.map {

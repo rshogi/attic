@@ -343,7 +343,7 @@ jobs:
 
           - `attic-<version>-<platform>-<network>.tar.gz`: the native engine. Each archive holds `attic`, the licence and the README.
           - `rshogi-attic-wasm-<package>-<version>.tgz`: the WebAssembly engine as an npm package (`@rshogi/attic-wasm-<package>`). In a browser it needs SharedArrayBuffer, so serve the JS and WASM with COOP `same-origin` and COEP `require-corp`.
-          - `<product>.xcframework.zip`: the engine for Swift apps, as 15 dynamic XCFrameworks for iOS 18 or later (arm64 device and arm64 simulator). Add them with SwiftPM: `.package(url: "https://github.com/rshogi/attic.git", exact: "<version>")`, then the `AtticEngines` product or one product from the table below. See `docs/apple.md`.
+          - `<product>.xcframework.zip`: the engine for Swift apps, as 15 dynamic XCFrameworks for iOS 17 or later (arm64 device and arm64 simulator). Add them with SwiftPM: `.package(url: "https://github.com/rshogi/attic.git", exact: "<version>")`, then the `AtticEngines` product or one product from the table below. See `docs/apple.md`.
 
           Every `.tar.gz` and `.tgz` has a matching `.sha256` file. The SHA-256 of every XCFramework zip is listed in `checksums.txt`.
 
