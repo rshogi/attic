@@ -58,7 +58,7 @@
 //!   changes the emitted order. The raw pseudo-legal buffer is therefore scored
 //!   and sorted, and legality filtered only at yield.
 
-use std::cell::RefCell;
+use std::cell::UnsafeCell;
 
 #[cfg(test)]
 use attic_state::CheckSquares;
@@ -123,19 +123,27 @@ impl PickerScratch {
 thread_local! {
     /// Free-list of [`PickerScratch`] buffers. Each worker runs on its own
     /// thread, so a thread-local pool is exactly a per-worker one.
-    static SCRATCH_POOL: RefCell<Vec<PickerScratch>> = const { RefCell::new(Vec::new()) };
+    static SCRATCH_POOL: UnsafeCell<Vec<PickerScratch>> = const { UnsafeCell::new(Vec::new()) };
 }
 
 /// Borrow a cleared scratch from the thread-local pool, or build a fresh one.
-/// Both buffers are reserved to [`MAX_MOVES`], so nothing reallocates
-/// mid-search.
+/// New buffers are allocated with [`MAX_MOVES`] capacity once, so pooled hits
+/// skip `reserve` and never reallocate mid-search.
+#[inline(always)]
 fn take_scratch() -> PickerScratch {
-    let mut scratch = SCRATCH_POOL
-        .with(|pool| pool.borrow_mut().pop())
-        .unwrap_or_default();
-    scratch.clear();
-    scratch.buf.reserve(MAX_MOVES);
-    scratch
+    SCRATCH_POOL.with(|pool| {
+        // SAFETY: `SCRATCH_POOL` is thread-local and only touched by `pop`/`push`
+        // without any re-entrant callbacks.
+        let v = unsafe { &mut *pool.get() };
+        if let Some(mut scratch) = v.pop() {
+            scratch.clear();
+            scratch
+        } else {
+            PickerScratch {
+                buf: Vec::with_capacity(MAX_MOVES),
+            }
+        }
+    })
 }
 
 /// The captured-piece value used by `score<CAPTURES>` / `score<EVASIONS>`.
@@ -365,9 +373,14 @@ impl Drop for MovePicker {
     /// Return the scratch buffers, capacity intact, to the thread-local pool.
     /// Running on `Drop` makes reclamation robust to the search loops' early
     /// returns.
+    #[inline(always)]
     fn drop(&mut self) {
         let scratch = std::mem::take(&mut self.scratch);
-        SCRATCH_POOL.with(|pool| pool.borrow_mut().push(scratch));
+        SCRATCH_POOL.with(|pool| {
+            // SAFETY: `SCRATCH_POOL` is thread-local and only touched by `pop`/`push`
+            // without any re-entrant callbacks.
+            unsafe { (&mut *pool.get()).push(scratch) };
+        });
     }
 }
 
