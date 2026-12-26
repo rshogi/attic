@@ -239,6 +239,31 @@ pub fn prefetch_narrow(net: &Model, ids: &[u32]) {
 }
 
 #[inline(always)]
+pub fn prefetch_one_row(table: *const i8, id: u32) {
+    let base = table.wrapping_add(id as usize * FT_WIDTH);
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    unsafe {
+        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        _mm_prefetch::<_MM_HINT_T0>(base);
+        _mm_prefetch::<_MM_HINT_T0>(base.wrapping_add(512));
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!(
+            "prfm pldl1keep, [{p}]",
+            "prfm pldl1keep, [{p}, #512]",
+            p = in(reg) base,
+            options(nostack, readonly, preserves_flags),
+        );
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        target_arch = "aarch64"
+    )))]
+    let _ = base;
+}
+
+#[inline(always)]
 pub fn prefetch_threats(net: &Model, ids: &[u32]) {
     #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
     avx2::prefetch_rows(net.threats.as_ptr(), ids);

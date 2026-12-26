@@ -9,6 +9,7 @@ use attic_state::bitboard::{
 use attic_state::board::pat;
 use attic_state::{Bitboard, Board, Color, Position, Square};
 
+use super::simd::prefetch_one_row;
 use super::snapshot::Snapshot;
 use super::threat::{MAX_THREATS, attacks_by_code, tables};
 
@@ -107,16 +108,14 @@ fn affected_lances(board: &Board, changed: Bitboard, fixed_occ: Bitboard) -> Bit
 }
 
 /// Computes the exact threat row delta moving from `old` to `cur` (`pos`), given `changed`
-/// squares. Populates both perspectives simultaneously.
-#[allow(clippy::too_many_arguments)]
+/// squares. Populates both perspectives simultaneously and prefetches side-0 threat rows early.
 pub fn changed_threats(
     pos: &Position,
     old: &Snapshot,
-    cur_occ: Bitboard,
-    cur_non_king: Bitboard,
-    cur_codes: &[u8; 88],
+    cur: &Snapshot,
     kings: [usize; 2],
     changed: Bitboard,
+    threats_ptr: *const i8,
     diff: &mut [ThreatChanges; 2],
 ) {
     diff[0].added = 0;
@@ -131,6 +130,9 @@ pub fn changed_threats(
     let shift_b = if kings[0] >= 45 { 16 } else { 0 };
     let shift_w = if (80 - kings[1]) >= 45 { 16 } else { 0 };
     let board = pos.board();
+    let cur_occ = cur.occupied;
+    let cur_non_king = cur.non_king;
+    let cur_codes = &cur.codes;
     let fixed_occ = cur_occ.and_not(changed);
     let fixed = cur_non_king.and_not(changed);
 
@@ -142,6 +144,7 @@ pub fn changed_threats(
             let base = tbl.bases[$pc][$target];
             let b = base.black + (($packed >> shift_b) & 0xffff);
             let w = base.white - (($packed >> shift_w) & 0xffff);
+            prefetch_one_row(threats_ptr, b);
             if $add {
                 diff[0].plus[added].write(b);
                 diff[1].plus[added].write(w);
@@ -200,12 +203,20 @@ pub fn changed_threats(
             let w_off = (packed >> shift_w) & 0xffff;
             let prev = tbl.bases[pc][usize::from(if before != 0 { before } else { after })];
             let next = tbl.bases[pc][usize::from(if after != 0 { after } else { before })];
-            diff[0].minus[removed].write(prev.black + b_off);
+            let pb = prev.black + b_off;
+            let nb = next.black + b_off;
+            diff[0].minus[removed].write(pb);
             diff[1].minus[removed].write(prev.white - w_off);
-            diff[0].plus[added].write(next.black + b_off);
+            diff[0].plus[added].write(nb);
             diff[1].plus[added].write(next.white - w_off);
-            removed += usize::from(before != 0);
-            added += usize::from(after != 0);
+            if before != 0 {
+                prefetch_one_row(threats_ptr, pb);
+                removed += 1;
+            }
+            if after != 0 {
+                prefetch_one_row(threats_ptr, nb);
+                added += 1;
+            }
         }
     }
 

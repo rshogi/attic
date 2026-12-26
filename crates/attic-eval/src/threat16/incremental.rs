@@ -183,17 +183,14 @@ impl State {
             changed_threats(
                 post_pos,
                 &base.snapshot,
-                dst.snapshot.occupied,
-                dst.snapshot.non_king,
-                &dst.snapshot.codes,
+                &dst.snapshot,
                 kings,
                 best_changed,
+                model.threats.as_ptr(),
                 &mut threats,
             );
-            for t in &threats {
-                simd::prefetch_threats(model, t.added_slice());
-                simd::prefetch_threats(model, t.removed_slice());
-            }
+            simd::prefetch_threats(model, threats[1].added_slice());
+            simd::prefetch_threats(model, threats[1].removed_slice());
             for side in 0..2 {
                 simd::apply_rows(
                     model,
@@ -283,11 +280,10 @@ impl State {
                 changed_threats(
                     post_pos,
                     base_snap,
-                    dst.snapshot.occupied,
-                    dst.snapshot.non_king,
-                    &dst.snapshot.codes,
+                    &dst.snapshot,
                     kings,
                     best_side_changed,
+                    model.threats.as_ptr(),
                     &mut threats,
                 );
                 simd::apply_rows(

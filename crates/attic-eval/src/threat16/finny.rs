@@ -160,10 +160,17 @@ pub struct Finny {
 }
 
 impl Finny {
+    #[inline(always)]
     fn ensure_model(&mut self, model_id: u64) {
         if self.model_id == model_id && !self.index.is_empty() {
             return;
         }
+        self.init_model(model_id);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn init_model(&mut self, model_id: u64) {
         self.model_id = model_id;
         self.index = vec![Directory::default(); SETS];
         self.saved = vec![State::EMPTY; SETS * WAYS];
