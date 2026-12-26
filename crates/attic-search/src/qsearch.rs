@@ -3881,6 +3881,7 @@ impl QSearch<'_> {
 
             // Make the move. The root effort counts the move's own node; 9.40
             // reads the count after the move, so it does not.
+            self.prefetch_child(pos, mv, s, moved_piece);
             let acc_delta = MoveDelta::from_move(pos, mv);
             self.nodes += 1;
             let node_count = if T.v996_root {
@@ -3892,7 +3893,6 @@ impl QSearch<'_> {
                 // `ss->captureToAttacked` (`ENG_YP2`): taken before the move is made.
                 self.stack[s].capture_to_attacked = capture && threats.all(pos).test(mv.to_sq());
             }
-            self.prefetch_child(pos, mv, s, moved_piece);
             let undo = pos.do_move_with_check(mv, gives_check);
             self.stack[s].current_move = mv;
             self.stack[s].cont_hist =

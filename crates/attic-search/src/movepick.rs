@@ -59,20 +59,27 @@
 //!   and sorted, and legality filtered only at yield.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicI16, Ordering};
 
-use attic_state::board::{PATTERN_COUNT, pat};
+#[cfg(test)]
+use attic_state::CheckSquares;
+#[cfg(test)]
+use attic_state::board::pat;
 #[cfg(any(test, not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")))]
 use attic_state::piece_value;
-use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Piece, Position};
+use attic_state::{Bitboard, ExtMove, Move, Piece, Position};
 
-use crate::history::{LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_TO_LEN, move16_index, piece_to_index};
+#[cfg(test)]
+use crate::history::LOW_PLY_HISTORY_SIZE;
 use crate::rijin::NodeThreats;
 use crate::tune::T;
 use crate::update::WorkerHistories;
 
+mod quiet_scorer;
 mod sort;
 
+use quiet_scorer::QuietScorer;
+#[cfg(test)]
+use quiet_scorer::{PAT_OF_PT, VALUE_X20_OF_PT};
 #[cfg(test)]
 use sort::insertion_partial;
 use sort::partial_insertion_sort;
@@ -206,190 +213,6 @@ fn score_evasion(pos: &Position, m: Move, hist: &WorkerHistories, cont_plane0: u
         hist.main.get(us, m) + hist.continuation().get_at(cont_plane0, pc, to)
     }
 }
-
-/// `score<QUIETS>`, with every table it reads resolved once per node.
-///
-/// It reads continuation planes `[0][1][2][3][5]`, index `4` being
-/// deliberately absent. The Stockfish "threat by a lesser piece" term is
-/// `#if STOCKFISH`-only, so it is omitted.
-///
-/// The side to move, the pawn key, the continuation planes and the ply are
-/// fixed for a node, so the rows and planes they select are bounds-checked
-/// here, once, and held as fixed-length arrays. A move's two indices are
-/// then a `move.raw()` that fits its row by construction and a `[pc][to]`
-/// that [`piece_to_index`] has already checked, which leaves the per-move
-/// reads with no check of their own. The terms and their sum are the
-/// reference's, in the reference's order.
-struct QuietScorer<'a> {
-    /// `mainHistory[us]`.
-    main: &'a [i16; MOVE16_NB],
-    /// `pawnHistory` slot for this position's pawn key.
-    pawn: &'a [AtomicI16; PIECE_TO_LEN],
-    /// `continuationHistory[0]`, `[1]`, `[2]`, `[3]` and `[5]`.
-    cont: [&'a [AtomicI16; PIECE_TO_LEN]; 5],
-    /// `lowPlyHistory[ply]` when `ply < LOW_PLY_HISTORY_SIZE`.
-    low_ply: Option<&'a [i16; MOVE16_NB]>,
-    /// `ss->ply`, the `lowPlyHistory` divisor's term.
-    ply: i32,
-    /// Rijin's `threatByLesser`, per attack pattern of the moving piece (`ENG_YP2`); empty
-    /// in every other build.
-    lesser: [Bitboard; PATTERN_COUNT],
-    /// Precomputed squares of `us`'s pieces currently threatened by a lesser piece.
-    from_threatened: Bitboard,
-}
-
-impl<'a> QuietScorer<'a> {
-    /// `threats` is the node's, read in Rijin's and the 10.00beta builds only.
-    fn new(
-        pos: &Position,
-        ply: i32,
-        hist: &'a WorkerHistories,
-        cont_planes: [usize; 6],
-        threats: &mut NodeThreats,
-    ) -> Self {
-        let cont = hist.continuation();
-        let us = pos.side_to_move();
-        let (lesser, from_threatened) = if crate::tune::RIJIN_OR_V10 {
-            let lesser = threats.lesser(pos);
-            let board = pos.board();
-            let mut from_bb = Bitboard::EMPTY;
-            for (p, &threat_bb) in lesser.iter().enumerate() {
-                from_bb |= board.pieces_pattern(us, p) & threat_bb;
-            }
-            (lesser, from_bb)
-        } else {
-            ([Bitboard::EMPTY; PATTERN_COUNT], Bitboard::EMPTY)
-        };
-        QuietScorer {
-            main: hist.main.row(us),
-            pawn: hist.shared.pawn_plane(pos.pawn_key()),
-            cont: [
-                cont.plane(cont_planes[0]),
-                cont.plane(cont_planes[1]),
-                cont.plane(cont_planes[2]),
-                cont.plane(cont_planes[3]),
-                cont.plane(cont_planes[5]),
-            ],
-            low_ply: ((ply as usize) < LOW_PLY_HISTORY_SIZE)
-                .then(|| hist.low_ply.row(ply as usize)),
-            ply,
-            lesser,
-            from_threatened,
-        }
-    }
-
-    #[inline(always)]
-    fn prefetch_at(&self, _mv: Move) {
-        #[cfg(target_arch = "x86_64")]
-        unsafe {
-            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-            let idx = piece_to_index(_mv);
-            _mm_prefetch(self.pawn.as_ptr().add(idx).cast(), _MM_HINT_T0);
-            _mm_prefetch(self.cont[0].as_ptr().add(idx).cast(), _MM_HINT_T0);
-            _mm_prefetch(self.cont[1].as_ptr().add(idx).cast(), _MM_HINT_T0);
-        }
-    }
-
-    #[inline(always)]
-    fn score_base(&self, pos: &Position, m: Move, check_squares: &CheckSquares, raw: usize) -> i32 {
-        const EXACT_INT_WEIGHTS: bool =
-            T.mp_quiet_main_q8 % 256 == 0 && T.mp_quiet_pawn_q8 % 256 == 0;
-        let pc_to = piece_to_index(m);
-
-        // In 1/256ths, divided once at the end (p2shogi and Rijin tune the main
-        // and pawn weights in that resolution; YaneuraOu's 2 and 2 are 512 and 512).
-        let mut value = if EXACT_INT_WEIGHTS {
-            let mut v = (T.mp_quiet_main_q8 / 256) * self.main[raw] as i32
-                + (T.mp_quiet_pawn_q8 / 256) * self.pawn[pc_to].load(Ordering::Relaxed) as i32
-                + self.cont[0][pc_to].load(Ordering::Relaxed) as i32
-                + self.cont[1][pc_to].load(Ordering::Relaxed) as i32
-                + self.cont[2][pc_to].load(Ordering::Relaxed) as i32
-                + self.cont[3][pc_to].load(Ordering::Relaxed) as i32
-                + self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
-            if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
-                v += T.mp_quiet_check_bonus;
-            }
-            v
-        } else {
-            let mut q8 = T.mp_quiet_main_q8 * self.main[raw] as i32;
-            q8 += T.mp_quiet_pawn_q8 * self.pawn[pc_to].load(Ordering::Relaxed) as i32;
-            q8 += 256 * self.cont[0][pc_to].load(Ordering::Relaxed) as i32;
-            q8 += 256 * self.cont[1][pc_to].load(Ordering::Relaxed) as i32;
-            q8 += 256 * self.cont[2][pc_to].load(Ordering::Relaxed) as i32;
-            q8 += 256 * self.cont[3][pc_to].load(Ordering::Relaxed) as i32;
-            q8 += 256 * self.cont[4][pc_to].load(Ordering::Relaxed) as i32;
-            if check_squares.gives_direct_check(m) && pos.see_ge(m, T.mp_quiet_check_see) {
-                q8 += 256 * T.mp_quiet_check_bonus;
-            }
-            q8 / 256
-        };
-
-        // Rijin (`ENG_YP2`): move toward or away from an attack by a lesser piece.
-        // `from_threatened` is the set of our pieces standing on such an attack,
-        // so only the pattern after the move is read off the move's bits.
-        if crate::tune::RIJIN_OR_V10 {
-            let pt = ((m.to_bits() >> 16) & 0x0F) as usize;
-            let from_threatened = !m.is_drop() && self.from_threatened.test(m.from_sq());
-            let to_threatened = self.lesser[PAT_OF_PT[pt]].test(m.to_sq());
-            value += VALUE_X20_OF_PT[pt] * (from_threatened as i32 - to_threatened as i32);
-        }
-
-        value
-    }
-
-    #[cfg(test)]
-    #[inline(always)]
-    fn score(&self, pos: &Position, m: Move, check_squares: &CheckSquares) -> i32 {
-        let raw = move16_index(m);
-        let mut value = self.score_base(pos, m, check_squares, raw);
-        if let Some(low_ply) = self.low_ply {
-            value += T.mp_lowply_q8 * low_ply[raw] as i32 / (256 * (1 + self.ply));
-        }
-        value
-    }
-}
-
-/// Direct attack-pattern lookup indexed by the 4-bit piece-type nibble of a
-/// packed `Move` (`(m.to_bits() >> 16) & 0x0F`), matching [`pattern_of`].
-const PAT_OF_PT: [usize; 16] = [
-    PATTERN_COUNT, // 0: invalid
-    pat::PAWN,     // 1: PAWN
-    pat::LANCE,    // 2: LANCE
-    pat::KNIGHT,   // 3: KNIGHT
-    pat::SILVER,   // 4: SILVER
-    pat::BISHOP,   // 5: BISHOP
-    pat::ROOK,     // 6: ROOK
-    pat::GOLD,     // 7: GOLD
-    pat::KING,     // 8: KING
-    pat::GOLD,     // 9: PRO_PAWN
-    pat::GOLD,     // 10: PRO_LANCE
-    pat::GOLD,     // 11: PRO_KNIGHT
-    pat::GOLD,     // 12: PRO_SILVER
-    pat::HORSE,    // 13: HORSE
-    pat::DRAGON,   // 14: DRAGON
-    PATTERN_COUNT, // 15: invalid
-];
-
-/// Direct `piece_value(moved) * 20` lookup indexed by the 4-bit piece-type
-/// nibble of a packed `Move`, matching `attic_state::piece_value`.
-const VALUE_X20_OF_PT: [i32; 16] = [
-    0,       // 0: invalid
-    90 * 20, // 1: PAWN
-    315 * 20,
-    405 * 20,
-    495 * 20,
-    855 * 20,
-    990 * 20,
-    540 * 20,
-    15000 * 20,
-    540 * 20,
-    540 * 20,
-    540 * 20,
-    540 * 20,
-    945 * 20,
-    1395 * 20,
-    0, // 15: invalid
-];
 
 /// The attack pattern a piece moves with ([`pat`]): its kind, the four small promotions as a
 /// gold, a promoted bishop or rook as a horse or dragon. The oracle's form of [`PAT_OF_PT`].
@@ -775,35 +598,7 @@ impl MovePicker {
         let check_squares = pos.check_squares();
         let scorer = QuietScorer::new(pos, self.ply, hist, self.cont_planes, threats);
         let slice = &mut self.scratch.buf[self.end_captures..self.end_generated];
-        let len = slice.len();
-        if let Some(low_ply) = scorer.low_ply {
-            for i in 0..len {
-                if i + 2 < len {
-                    scorer.prefetch_at(slice[i + 2].mv);
-                }
-                let mv = slice[i].mv;
-                let raw = move16_index(mv);
-                let lp = T.mp_lowply_q8 * low_ply[raw] as i32;
-                slice[i].value = scorer.score_base(pos, mv, &check_squares, raw)
-                    + match scorer.ply {
-                        0 => lp / 256,
-                        1 => lp / 512,
-                        2 => lp / 768,
-                        3 => lp / 1024,
-                        4 => lp / 1280,
-                        p => lp / (256 * (1 + p)),
-                    };
-            }
-        } else {
-            for i in 0..len {
-                if i + 2 < len {
-                    scorer.prefetch_at(slice[i + 2].mv);
-                }
-                let mv = slice[i].mv;
-                let raw = move16_index(mv);
-                slice[i].value = scorer.score_base(pos, mv, &check_squares, raw);
-            }
-        }
+        scorer.score_slice(pos, &check_squares, slice);
     }
 
     /// The next move in picker order, or `None` when exhausted. `hist` is read
