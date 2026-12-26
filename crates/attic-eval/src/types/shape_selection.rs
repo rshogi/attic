@@ -38,7 +38,8 @@
     feature = "hce_mobility_107_57",
     feature = "p2nnue_halfkahm_1024_15_32_opn_kh",
     feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-    feature = "aonly_1024_i8_progress8"
+    feature = "aonly_1024_i8_progress8",
+    feature = "sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3"
 )))]
 compile_error!(
     "select a network: --features sfnn_halfkahm2_1536_15_32_k3k3, \
@@ -337,10 +338,28 @@ compile_error!(
         feature = "sym",
         feature = "hce",
         feature = "p2nnue",
-        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "threat16"
     )
 ))]
 compile_error!("aonly_1024_i8_progress8 is a different evaluation from the rest; select one");
+
+// The merged-threat 1024x16x64 shape against every family at once.
+#[cfg(all(
+    feature = "threat16",
+    any(
+        feature = "sfnn",
+        feature = "nnue_standard",
+        feature = "sym",
+        feature = "hce",
+        feature = "p2nnue",
+        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+        feature = "aonly"
+    )
+))]
+compile_error!(
+    "sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3 is a different evaluation from the rest; select one"
+);
 
 #[cfg(all(feature = "sym", feature = "hce"))]
 compile_error!("a Manaka shape is a different evaluation from a hand-crafted one; select one");

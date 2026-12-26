@@ -15,12 +15,7 @@ impl QSearch<'_> {
     /// then still carries an ancestor's threat rows, or none, and is brought to those of
     /// `pos`, the live position (or it with the turn passed). A node cut off before its
     /// evaluation therefore scans no attacks.
-    #[cfg(not(any(
-        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-        feature = "nnue_halfkpe9",
-        feature = "p2nnue",
-        feature = "aonly"
-    )))]
+    #[cfg(not(any(feature = "lazy_diff_acc", feature = "p2nnue", feature = "aonly")))]
     #[inline]
     pub(super) fn ensure_accumulator(&mut self, pos: &Position) {
         #[cfg(not(feature = "sfnn_threat"))]
@@ -76,10 +71,7 @@ impl QSearch<'_> {
     /// position, or it with the turn passed) stands for: derived straight from
     /// its nearest materialized ancestor (see [`Self::acc_nearest_valid`]),
     /// however many plies up that is.
-    #[cfg(any(
-        feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-        feature = "nnue_halfkpe9"
-    ))]
+    #[cfg(feature = "lazy_diff_acc")]
     #[inline]
     pub(super) fn ensure_accumulator(&mut self, pos: &Position) {
         let target = self.acc_depth;
@@ -150,19 +142,11 @@ impl QSearch<'_> {
     #[inline]
     pub(super) fn reset_accumulator_depth(&mut self) {
         self.acc_depth = 0;
-        #[cfg(not(any(
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "nnue_halfkpe9",
-            feature = "p2nnue",
-            feature = "aonly"
-        )))]
+        #[cfg(not(any(feature = "lazy_diff_acc", feature = "p2nnue", feature = "aonly")))]
         {
             self.acc_nearest_valid[0] = [0; Color::COUNT];
         }
-        #[cfg(any(
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "nnue_halfkpe9"
-        ))]
+        #[cfg(feature = "lazy_diff_acc")]
         {
             self.acc_nearest_valid[0] = 0;
         }
@@ -197,10 +181,7 @@ impl QSearch<'_> {
         // threat32 and HalfKPE9 derive nothing here: the child inherits its parent's nearest
         // materialized ancestor and is derived from it only if it evaluates
         // (`ensure_accumulator`). Their derive reads the position, not the delta.
-        #[cfg(any(
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "nnue_halfkpe9"
-        ))]
+        #[cfg(feature = "lazy_diff_acc")]
         {
             let _ = delta;
             let next = self.acc_depth + 1;
@@ -237,12 +218,7 @@ impl QSearch<'_> {
             self.acc_depth = next;
         }
 
-        #[cfg(not(any(
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "nnue_halfkpe9",
-            feature = "p2nnue",
-            feature = "aonly"
-        )))]
+        #[cfg(not(any(feature = "lazy_diff_acc", feature = "p2nnue", feature = "aonly")))]
         {
             #[cfg(not(any(feature = "hce", feature = "sym")))]
             {
@@ -328,10 +304,7 @@ impl QSearch<'_> {
     // 子や祖先を上書きせず、以降の兄弟に近い更新元を用意する。
     #[inline]
     pub(super) fn restore_pending(&mut self, _pos: &Position) {
-        #[cfg(any(
-            feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-            feature = "nnue_halfkpe9"
-        ))]
+        #[cfg(feature = "lazy_diff_acc")]
         {
             let d = self.acc_depth;
             if self.acc_nearest_valid[d] as usize == d
@@ -374,3 +347,7 @@ mod aonly_tests;
 #[cfg(all(test, feature = "nnue_halfkpe9"))]
 #[path = "../halfkpe9_lazy_acc_tests.rs"]
 mod halfkpe9_tests;
+
+#[cfg(all(test, feature = "lazy_diff_acc"))]
+#[path = "../lazy_diff_acc_tests.rs"]
+mod lazy_diff_acc_tests;

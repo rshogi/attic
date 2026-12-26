@@ -21,11 +21,14 @@ p2-repetition = []
 # Rijin 1.0's search: each state also counts the plies since the last pawn move, capture or
 # drop (`StateInfo::quietPly`, which its QuietDecay reads). Off in every other build.
 rijin = []
+# Maintain a compact 88-byte per-square YaneuraOu piece-code mirror on `Board` for
+# evaluators that diff snapshots directly (`Board::threat_codes`).
+board_piece_codes = []
 # threat32 (the 10.00beta C++ build `YANEURAOU_ENGINE_NAGISA_V5`): the native 128-bit
 # search-time position key (`Position::threat32_tt_key`) and the shuffle counter, over the
 # 10.00beta state (`yo10`) with the quick-draw repetition walk (`ENABLE_QUICK_DRAW=1`).
 # Both are implied, so `--no-default-features --features sfnn_halfkahm2_threat_1024_32_32_progress8` is the reference build.
-sfnn_halfkahm2_threat_1024_32_32_progress8 = ["yo10", "quick-draw"]
+sfnn_halfkahm2_threat_1024_32_32_progress8 = ["yo10", "quick-draw", "board_piece_codes"]
 
 [dev-dependencies]
 proptest = "~1.11"
