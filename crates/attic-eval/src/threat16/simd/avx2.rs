@@ -159,6 +159,8 @@ pub unsafe fn sparse_forward(
         ];
         let mut sums1 = [zero; REGS];
 
+        let mut base_vec = _mm_setzero_si128();
+        let step_vec = _mm_set1_epi16(8);
         for (side, row) in [us, them].into_iter().enumerate() {
             let v = row.0.as_ptr();
             let mut off = 0usize;
@@ -179,11 +181,9 @@ pub unsafe fn sparse_forward(
                 _mm256_store_si256(words_ptr.add(start).cast(), x);
                 let mask =
                     _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(x, zero))) as usize;
-                let off8 = _mm_load_si128(NNZ_OFFSETS[mask].as_ptr().cast());
-                _mm_storeu_si128(
-                    ids_ptr.add(count).cast(),
-                    _mm_add_epi16(off8, _mm_set1_epi16(start as i16)),
-                );
+                let off8 = _mm_load_si128(NNZ_OFFSETS.0.get_unchecked(mask).as_ptr().cast());
+                _mm_storeu_si128(ids_ptr.add(count).cast(), _mm_add_epi16(off8, base_vec));
+                base_vec = _mm_add_epi16(base_vec, step_vec);
                 count += mask.count_ones() as usize;
                 off += 32;
             }
