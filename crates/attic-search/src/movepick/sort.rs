@@ -1,7 +1,7 @@
 //! The move picker's sorts: the reference `partial_insertion_sort` and the
 //! branch-free route to the same arrangement.
 
-use std::cell::RefCell;
+use std::cell::UnsafeCell;
 use std::hint::select_unpredictable;
 
 use attic_state::{ExtMove, Move};
@@ -88,46 +88,173 @@ fn stable_sort_desc(a: &mut [ExtMove]) {
     }
 
     SORT_SCRATCH.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let SortScratch { keys, copy } = &mut *guard;
+        // SAFETY: `stable_sort_desc` never re-enters itself or invokes callbacks.
+        let SortScratch { keys, copy } = unsafe { &mut *cell.get() };
 
-        // One key per element, unique and strictly ordered by (score desc,
-        // index asc): a higher score is a higher key, and among equal scores
-        // the earlier index has the larger low field. A score outside the
-        // window the key can carry sends the whole list to the fallback.
-        let mut in_window = true;
-        for (i, e) in a.iter().enumerate() {
-            let score = e.value.wrapping_add(SCORE_BIAS) as u32;
-            in_window &= score < 1 << SCORE_BITS;
-            keys[i] = ((score << INDEX_BITS) | ((1 << INDEX_BITS) - 1 - i as u32)) as i32;
-            copy[i] = *e;
-        }
-        if !in_window {
-            insertion_sort_desc(a);
-            return;
-        }
-
-        // Zero padding is never greater than a real key (all are non-negative),
-        // so it adds nothing to a rank.
-        let padded = m.next_multiple_of(LANES);
-        keys[m..padded].fill(0);
-
-        // The keys are unique, so an element's rank (how many keys exceed its
-        // own) is its final position. Ranks are counted for `LANES` elements at
-        // a time with no branch on the data, which vectorizes.
-        for block in (0..m).step_by(LANES) {
-            let mine: [i32; LANES] = keys[block..block + LANES].try_into().unwrap();
-            let mut rank = [0u32; LANES];
-            for &other in &keys[..m] {
-                for lane in 0..LANES {
-                    rank[lane] += (other > mine[lane]) as u32;
-                }
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        {
+            // SAFETY: `target_feature = "avx2"` is enabled at compile time, and `m <= SORT_CAPACITY`.
+            if unsafe { stable_sort_desc_avx2(a, keys, copy) } {
+                return;
             }
-            for lane in 0..(m - block).min(LANES) {
-                a[rank[lane] as usize] = copy[block + lane];
+            insertion_sort_desc(a);
+        }
+
+        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+        {
+            // One key per element, unique and strictly ordered by (score desc,
+            // index asc): a higher score is a higher key, and among equal scores
+            // the earlier index has the larger low field. A score outside the
+            // window the key can carry sends the whole list to the fallback.
+            let mut in_window = true;
+            for (i, e) in a.iter().enumerate() {
+                let score = e.value.wrapping_add(SCORE_BIAS) as u32;
+                in_window &= score < 1 << SCORE_BITS;
+                keys[i] = ((score << INDEX_BITS) | ((1 << INDEX_BITS) - 1 - i as u32)) as i32;
+                copy[i] = *e;
+            }
+            if !in_window {
+                insertion_sort_desc(a);
+                return;
+            }
+
+            // Zero padding is never greater than a real key (all are non-negative),
+            // so it adds nothing to a rank.
+            let padded = m.next_multiple_of(LANES);
+            keys[m..padded].fill(0);
+
+            // The keys are unique, so an element's rank (how many keys exceed its
+            // own) is its final position. Ranks are counted for `LANES` elements at
+            // a time with no branch on the data, which vectorizes.
+            for block in (0..m).step_by(LANES) {
+                let mine: [i32; LANES] = keys[block..block + LANES].try_into().unwrap();
+                let mut rank = [0u32; LANES];
+                for &other in &keys[..m] {
+                    for lane in 0..LANES {
+                        rank[lane] += (other > mine[lane]) as u32;
+                    }
+                }
+                for lane in 0..(m - block).min(LANES) {
+                    a[rank[lane] as usize] = copy[block + lane];
+                }
             }
         }
     });
+}
+
+/// Explicit AVX2 rank-counting sort processing up to 32 elements per pass over `keys[..m]`
+/// (4 independent `ymm` rank accumulators, zero horizontal reductions, unchecked scatter).
+/// Returns `false` if any score falls outside the packed-key window.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[target_feature(enable = "avx2")]
+unsafe fn stable_sort_desc_avx2(
+    a: &mut [ExtMove],
+    keys: &mut [i32; SORT_CAPACITY + LANES],
+    copy: &mut [ExtMove; SORT_CAPACITY],
+) -> bool {
+    use std::arch::x86_64::*;
+
+    #[repr(C, align(32))]
+    struct AlignedRanks([u32; 32]);
+
+    let m = a.len();
+    let a_ptr = a.as_mut_ptr();
+    let kp = keys.as_mut_ptr();
+    let cp = copy.as_mut_ptr();
+
+    let mut out_of_window = 0u32;
+    let mut i = 0usize;
+    while i < m {
+        unsafe {
+            let e = *a_ptr.add(i);
+            let score = e.value.wrapping_add(SCORE_BIAS) as u32;
+            out_of_window |= score >> SCORE_BITS;
+            *kp.add(i) = ((score << INDEX_BITS) | ((1 << INDEX_BITS) - 1 - i as u32)) as i32;
+            *cp.add(i) = e;
+        }
+        i += 1;
+    }
+    if out_of_window != 0 {
+        return false;
+    }
+
+    let zero = _mm256_setzero_si256();
+    let mut ranks = AlignedRanks([0; 32]);
+    let mut block = 0usize;
+
+    while block + 32 <= m {
+        unsafe {
+            let m0 = _mm256_load_si256(kp.add(block).cast());
+            let m1 = _mm256_load_si256(kp.add(block + 8).cast());
+            let m2 = _mm256_load_si256(kp.add(block + 16).cast());
+            let m3 = _mm256_load_si256(kp.add(block + 24).cast());
+            let (mut r0, mut r1, mut r2, mut r3) = (zero, zero, zero, zero);
+            let mut j = 0usize;
+            while j < m {
+                let o = _mm256_set1_epi32(*kp.add(j));
+                r0 = _mm256_sub_epi32(r0, _mm256_cmpgt_epi32(o, m0));
+                r1 = _mm256_sub_epi32(r1, _mm256_cmpgt_epi32(o, m1));
+                r2 = _mm256_sub_epi32(r2, _mm256_cmpgt_epi32(o, m2));
+                r3 = _mm256_sub_epi32(r3, _mm256_cmpgt_epi32(o, m3));
+                j += 1;
+            }
+            let rp = ranks.0.as_mut_ptr().cast::<__m256i>();
+            _mm256_store_si256(rp, r0);
+            _mm256_store_si256(rp.add(1), r1);
+            _mm256_store_si256(rp.add(2), r2);
+            _mm256_store_si256(rp.add(3), r3);
+            for lane in 0..32 {
+                let dst = *ranks.0.get_unchecked(lane) as usize;
+                *a_ptr.add(dst) = *cp.add(block + lane);
+            }
+        }
+        block += 32;
+    }
+
+    if block + 16 <= m {
+        unsafe {
+            let m0 = _mm256_load_si256(kp.add(block).cast());
+            let m1 = _mm256_load_si256(kp.add(block + 8).cast());
+            let (mut r0, mut r1) = (zero, zero);
+            let mut j = 0usize;
+            while j < m {
+                let o = _mm256_set1_epi32(*kp.add(j));
+                r0 = _mm256_sub_epi32(r0, _mm256_cmpgt_epi32(o, m0));
+                r1 = _mm256_sub_epi32(r1, _mm256_cmpgt_epi32(o, m1));
+                j += 1;
+            }
+            let rp = ranks.0.as_mut_ptr().cast::<__m256i>();
+            _mm256_store_si256(rp, r0);
+            _mm256_store_si256(rp.add(1), r1);
+            for lane in 0..16 {
+                let dst = *ranks.0.get_unchecked(lane) as usize;
+                *a_ptr.add(dst) = *cp.add(block + lane);
+            }
+        }
+        block += 16;
+    }
+
+    while block < m {
+        unsafe {
+            let m0 = _mm256_load_si256(kp.add(block).cast());
+            let mut r0 = zero;
+            let mut j = 0usize;
+            while j < m {
+                let o = _mm256_set1_epi32(*kp.add(j));
+                r0 = _mm256_sub_epi32(r0, _mm256_cmpgt_epi32(o, m0));
+                j += 1;
+            }
+            _mm256_store_si256(ranks.0.as_mut_ptr().cast(), r0);
+            let rem = (m - block).min(8);
+            for lane in 0..rem {
+                let dst = *ranks.0.get_unchecked(lane) as usize;
+                *a_ptr.add(dst) = *cp.add(block + lane);
+            }
+        }
+        block += 8;
+    }
+
+    true
 }
 
 /// Bits of the position index packed under the score in a sort key.
@@ -161,6 +288,7 @@ fn insertion_sort_desc(a: &mut [ExtMove]) {
 
 /// Buffers for [`stable_sort_desc`]. One per thread rather than one per picker,
 /// because they only live for the duration of one call.
+#[repr(C, align(32))]
 struct SortScratch {
     /// Packed `(score, index)` keys, zero-padded to a multiple of [`LANES`].
     keys: [i32; SORT_CAPACITY + LANES],
@@ -169,8 +297,8 @@ struct SortScratch {
 }
 
 thread_local! {
-    static SORT_SCRATCH: RefCell<SortScratch> = const {
-        RefCell::new(SortScratch {
+    static SORT_SCRATCH: UnsafeCell<SortScratch> = const {
+        UnsafeCell::new(SortScratch {
             keys: [0; SORT_CAPACITY + LANES],
             copy: [ExtMove { mv: Move::none(), value: 0 }; SORT_CAPACITY],
         })
