@@ -46,10 +46,16 @@ pub struct ExtMove {
     pub value: i32,
 }
 
+mod emit;
 /// Scanning twins of the four search generators, against which the production
 /// ones are pinned move-for-move.
 #[cfg(test)]
 mod scan_oracle;
+
+use emit::{
+    append_with, drop_move, drop_template, emit_bishop_rook, emit_knight, emit_lance,
+    emit_pawns_bulk, emit_plain_only, emit_silver, put,
+};
 
 /// The droppable piece kinds in the order `GenerateDropMoves` lays them into
 /// its `drops[]` array. Pawn drops are generated separately, and first.
@@ -165,6 +171,7 @@ fn reachable_scan(board: &Board, from: Square, piece: Piece, target: Target) -> 
     out
 }
 
+#[cfg(test)]
 fn push_promote(from: Square, to: Square, piece: Piece, out: &mut Vec<ExtMove>) {
     out.push(ExtMove {
         mv: Move::make_promote(from, to, piece),
@@ -172,6 +179,7 @@ fn push_promote(from: Square, to: Square, piece: Piece, out: &mut Vec<ExtMove>) 
     });
 }
 
+#[cfg(test)]
 fn push_plain(from: Square, to: Square, piece: Piece, out: &mut Vec<ExtMove>) {
     out.push(ExtMove {
         mv: Move::make(from, to, piece),
@@ -179,87 +187,13 @@ fn push_plain(from: Square, to: Square, piece: Piece, out: &mut Vec<ExtMove>) {
     });
 }
 
-/// Append `mv` (score `0`) at `dst` and return the next slot.
-///
-/// # Safety
-/// `dst` must point at writable storage for one [`ExtMove`], inside an
-/// allocation that outlives the write.
-#[inline(always)]
-unsafe fn put(dst: *mut ExtMove, mv: Move) -> *mut ExtMove {
-    // SAFETY: the caller guarantees `dst` is valid for one `ExtMove` write.
-    unsafe {
-        dst.write(ExtMove { mv, value: 0 });
-        dst.add(1)
-    }
-}
-
-/// Append the moves `f` writes to `out`, having made room for `room` of them.
-/// `f` receives the first free slot and returns the slot after its last move.
-///
-/// This is how the bulk emitters (the pawns and the drops, which write many
-/// moves per piece) avoid a capacity test and a `Vec` header update per move:
-/// they size their output exactly once, up front.
-#[inline(always)]
-fn append_with(out: &mut Vec<ExtMove>, room: usize, f: impl FnOnce(*mut ExtMove) -> *mut ExtMove) {
-    out.reserve(room);
-    let len = out.len();
-    // SAFETY: `reserve` left at least `room` slots of spare capacity past `len`.
-    // `f` writes at most `room` moves there (each caller derives `room` as an
-    // upper bound on its writes), so the `written` slots are initialised and
-    // within the allocation.
-    unsafe {
-        let start = out.as_mut_ptr().add(len);
-        let end = f(start);
-        let written = end.offset_from(start) as usize;
-        debug_assert!(written <= room);
-        out.set_len(len + written);
-    }
-}
-
-/// The drop of `kind` by `color` with its destination still zero: OR-ing a
-/// square index into it completes the move ([`drop_move`]).
-#[inline(always)]
-fn drop_template(kind: PieceKind, color: Color) -> u32 {
-    let sq0 = Square::from_index(0).expect("square 0 exists");
-    Move::make_drop(kind, color, sq0).to_bits()
-}
-
-/// Complete a [`drop_template`] with its destination.
-#[inline(always)]
-fn drop_move(template: u32, to: Square) -> Move {
-    Move::from_bits(template | u32::from(to.index()))
-}
-
 /// The last rank a piece of `color` can reach — where a pawn / lance
 /// non-promotion is always illegal (Black rank 0, White rank 8).
+#[cfg(test)]
 fn last_rank(color: Color) -> u8 {
     match color {
         Color::Black => 0,
         Color::White => 8,
-    }
-}
-
-/// Non-promotion is allowed for a knight landing on `to`: suppressed on the
-/// enemy first and second ranks, where a non-promoted knight would be stuck.
-/// Independent of `All` — a stuck knight is never generated.
-fn nonpromote_rank_ok(to: Square, color: Color) -> bool {
-    match color {
-        Color::Black => to.rank() >= 2,
-        Color::White => to.rank() <= 6,
-    }
-}
-
-/// Non-promotion is allowed for a lance landing on `to`. Under `All == false`
-/// it is suppressed on the enemy first and second ranks; under `All == true`
-/// only on the very last rank, where the lance would be stuck.
-fn lance_nonpromote_rank_ok(to: Square, color: Color, all: bool) -> bool {
-    if all {
-        match color {
-            Color::Black => to.rank() >= 1,
-            Color::White => to.rank() <= 7,
-        }
-    } else {
-        nonpromote_rank_ok(to, color)
     }
 }
 
@@ -280,102 +214,6 @@ fn emit_pawn(from: Square, targets: Bitboard, piece: Piece, all: bool, out: &mut
         } else {
             push_plain(from, to, piece, out);
         }
-    }
-}
-
-/// Emit a lance's moves: all promotions into the enemy field first, then the
-/// rank-masked non-promotions. The non-promotion rank mask widens under `All`
-/// (see [`lance_nonpromote_rank_ok`]).
-fn emit_lance(from: Square, targets: Bitboard, piece: Piece, all: bool, out: &mut Vec<ExtMove>) {
-    for to in targets.squares() {
-        if is_in_promotion_zone(to, piece.color) {
-            push_promote(from, to, piece, out);
-        }
-    }
-    for to in targets.squares() {
-        if lance_nonpromote_rank_ok(to, piece.color, all) {
-            push_plain(from, to, piece, out);
-        }
-    }
-}
-
-/// Emit a knight's moves, per destination: promotion where legal, then the
-/// non-promotion where a non-promoted knight is not stuck. `All`-independent: the
-/// reference knight guard carries no `All` term.
-fn emit_knight(from: Square, targets: Bitboard, piece: Piece, out: &mut Vec<ExtMove>) {
-    for to in targets.squares() {
-        if is_in_promotion_zone(to, piece.color) {
-            push_promote(from, to, piece, out);
-        }
-        if nonpromote_rank_ok(to, piece.color) {
-            push_plain(from, to, piece, out);
-        }
-    }
-}
-
-/// Emit a silver's moves. A silver always keeps its non-promotion, and
-/// additionally promotes whenever a promotion is available. When `from` is
-/// outside the enemy field the reference emits the into-zone destinations
-/// first, then the rest — hence the two passes here.
-fn emit_silver(from: Square, targets: Bitboard, piece: Piece, out: &mut Vec<ExtMove>) {
-    if is_in_promotion_zone(from, piece.color) {
-        for to in targets.squares() {
-            push_promote(from, to, piece, out);
-            push_plain(from, to, piece, out);
-        }
-    } else {
-        for to in targets.squares() {
-            if is_in_promotion_zone(to, piece.color) {
-                push_promote(from, to, piece, out);
-                push_plain(from, to, piece, out);
-            }
-        }
-        for to in targets.squares() {
-            if !is_in_promotion_zone(to, piece.color) {
-                push_plain(from, to, piece, out);
-            }
-        }
-    }
-}
-
-/// Emit a bishop's / rook's moves. These always promote when they can; the
-/// non-promotion is `All`-only, and under `All` it is interleaved right after
-/// each promotion rather than emitted in a second pass.
-fn emit_bishop_rook(
-    from: Square,
-    targets: Bitboard,
-    piece: Piece,
-    all: bool,
-    out: &mut Vec<ExtMove>,
-) {
-    if is_in_promotion_zone(from, piece.color) {
-        for to in targets.squares() {
-            push_promote(from, to, piece, out);
-            if all {
-                push_plain(from, to, piece, out);
-            }
-        }
-    } else {
-        for to in targets.squares() {
-            if is_in_promotion_zone(to, piece.color) {
-                push_promote(from, to, piece, out);
-                if all {
-                    push_plain(from, to, piece, out);
-                }
-            }
-        }
-        for to in targets.squares() {
-            if !is_in_promotion_zone(to, piece.color) {
-                push_plain(from, to, piece, out);
-            }
-        }
-    }
-}
-
-/// Emit a never-promoting piece's moves (gold-likes, horse, dragon, king).
-fn emit_plain_only(from: Square, targets: Bitboard, piece: Piece, out: &mut Vec<ExtMove>) {
-    for to in targets.squares() {
-        push_plain(from, to, piece, out);
     }
 }
 
@@ -642,30 +480,7 @@ fn emit_pawns(
     if targets.is_empty() {
         return;
     }
-    let piece = Piece::new(PieceKind::Pawn, stm);
-    // A destination yields a promotion and, under `All`, a non-promotion.
-    append_with(out, 2 * targets.popcount() as usize, |mut dst| {
-        for to in targets.squares() {
-            // The pawn stands one rank behind its destination.
-            let behind = match stm {
-                Color::Black => to.index() + 1,
-                Color::White => to.index() - 1,
-            };
-            let from = Square::from_index(behind).expect("a pawn destination has a square behind");
-            // SAFETY: at most two moves per destination, within the room above.
-            unsafe {
-                if is_in_promotion_zone(to, stm) {
-                    dst = put(dst, Move::make_promote(from, to, piece));
-                    if all && to.rank() != last_rank(stm) {
-                        dst = put(dst, Move::make(from, to, piece));
-                    }
-                } else {
-                    dst = put(dst, Move::make(from, to, piece));
-                }
-            }
-        }
-        dst
-    });
+    emit_pawns_bulk(targets, stm, all, out);
 }
 
 /// A 0..81 scan form of [`emit_group`], sharing no code with the production
@@ -1498,8 +1313,8 @@ impl Position {
 
         // King moves first.
         let king_targets = reachable(board, ksq, king, Target::BlockOrCapture) & !slider_attacks;
-        for to in king_targets.squares() {
-            push_plain(ksq, to, king, out);
+        if !king_targets.is_empty() {
+            emit_plain_only(ksq, king_targets, king, out);
         }
 
         // Under double check only king moves evade.
