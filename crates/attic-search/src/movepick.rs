@@ -457,9 +457,7 @@ impl MovePicker {
         } else {
             pos.generate_captures(all, &mut self.scratch.buf);
         }
-        self.scratch
-            .buf
-            .retain(|e| pos.is_legal(e.mv) && Some(e.mv) != tt);
+        pos.retain_legal_dedup(tt, &mut self.scratch.buf);
         debug_assert!(
             self.scratch.buf.len() <= MAX_MOVES,
             "move buffer overflow: {} > {MAX_MOVES}",
@@ -594,11 +592,11 @@ impl MovePicker {
         hist: &WorkerHistories,
         threats: &mut NodeThreats,
     ) {
-        // Board is fixed for the picker's lifetime, so one snapshot serves the quiet region.
-        let check_squares = pos.check_squares();
+        // Board is fixed for the picker's lifetime, so one reference serves the quiet region.
+        let check_squares = pos.check_squares_ref();
         let scorer = QuietScorer::new(pos, self.ply, hist, self.cont_planes, threats);
         let slice = &mut self.scratch.buf[self.end_captures..self.end_generated];
-        scorer.score_slice(pos, &check_squares, slice);
+        scorer.score_slice(pos, check_squares, slice);
     }
 
     /// The next move in picker order, or `None` when exhausted. `hist` is read

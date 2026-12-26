@@ -19,6 +19,17 @@ impl Hand {
         Self(0)
     }
 
+    #[inline(always)]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// True iff the hand holds at least one non-pawn piece (bits `8..64`).
+    #[inline(always)]
+    pub const fn has_non_pawn(self) -> bool {
+        (self.0 & !0xff) != 0
+    }
+
     #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     #[inline]
     pub const fn total(&self) -> usize {

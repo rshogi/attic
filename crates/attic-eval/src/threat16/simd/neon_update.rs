@@ -36,15 +36,17 @@ unsafe fn apply_ptr_pairs_neon<const UNITS: usize>(
     minus: &[*const i8],
     offset: usize,
 ) {
-    let prefetch_next = offset + 16 * UNITS < FT_WIDTH;
+    // `prefetch_rows` warms `[0, 512)` ahead of time; prefetch `+512` (4 cache
+    // lines ahead) during the first half to hide DRAM latency on `[512, 1024)`.
+    let prefetch_next = offset + 512 < FT_WIDTH;
     let pairs = plus.len().min(minus.len());
     for i in 0..pairs {
         unsafe {
             let rp = (*plus.get_unchecked(i)).add(offset);
             let rm = (*minus.get_unchecked(i)).add(offset);
             if prefetch_next {
-                prefetch_l1(rp.add(16 * UNITS));
-                prefetch_l1(rm.add(16 * UNITS));
+                prefetch_l1(rp.add(512));
+                prefetch_l1(rm.add(512));
             }
             for j in 0..UNITS {
                 let wp = vld1q_s8(rp.add(16 * j));
@@ -60,7 +62,7 @@ unsafe fn apply_ptr_pairs_neon<const UNITS: usize>(
         unsafe {
             let row = base.add(offset);
             if prefetch_next {
-                prefetch_l1(row.add(16 * UNITS));
+                prefetch_l1(row.add(512));
             }
             for j in 0..UNITS {
                 let w = vld1q_s8(row.add(16 * j));
@@ -73,7 +75,7 @@ unsafe fn apply_ptr_pairs_neon<const UNITS: usize>(
         unsafe {
             let row = base.add(offset);
             if prefetch_next {
-                prefetch_l1(row.add(16 * UNITS));
+                prefetch_l1(row.add(512));
             }
             for j in 0..UNITS {
                 let w = vld1q_s8(row.add(16 * j));
@@ -91,12 +93,12 @@ unsafe fn apply_narrow_neon<const UNITS: usize, const ADD: bool>(
     ids: &[u32],
     offset: usize,
 ) {
-    let prefetch_next = offset + 16 * UNITS < FT_WIDTH;
+    let prefetch_next = offset + 512 < FT_WIDTH;
     for &id in ids {
         unsafe {
             let row = table.add(id as usize * FT_WIDTH + offset);
             if prefetch_next {
-                prefetch_l1(row.add(16 * UNITS));
+                prefetch_l1(row.add(512));
             }
             for j in 0..UNITS {
                 let w = vld1q_s8(row.add(16 * j));

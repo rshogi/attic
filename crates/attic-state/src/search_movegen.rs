@@ -755,6 +755,7 @@ impl CheckInfo {
 /// so one snapshot orders moves exactly as the reference's per-move
 /// `pos.check_squares(pt) & to` does.
 #[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
 pub struct CheckSquares {
     /// The snapshotted `checkSquares[pattern]` table, keyed by
     /// [`crate::board::pattern_of`].
@@ -1027,6 +1028,44 @@ impl Position {
         CheckSquares {
             table: self.check_info().check_squares,
         }
+    }
+
+    /// Borrow the cached `checkSquares` table in place without copying 160 bytes.
+    #[inline(always)]
+    pub fn check_squares_ref(&self) -> &CheckSquares {
+        let ptr = &self.check_info().check_squares as *const [Bitboard; CHECK_PATTERN_COUNT]
+            as *const CheckSquares;
+        // SAFETY: `CheckSquares` is `#[repr(transparent)]` over `[Bitboard; CHECK_PATTERN_COUNT]`.
+        unsafe { &*ptr }
+    }
+
+    /// Retain only legal moves in `buf` that do not equal `tt`, hoisting the
+    /// cached [`CheckInfo`] lookup out of the per-move loop.
+    #[inline]
+    pub fn retain_legal_dedup(&self, tt: Option<Move>, buf: &mut Vec<ExtMove>) {
+        let us = self.side_to_move();
+        let enemy = us.flip();
+        let ci = self.check_info();
+        let own_king = ci.own_king;
+        let pinned = ci.blockers[us.index()];
+        let tt_bits = tt.map_or(0u32, Move::to_bits);
+        buf.retain(|e| {
+            let m = e.mv;
+            if m.to_bits() == tt_bits {
+                return false;
+            }
+            if m.is_drop() {
+                return true;
+            }
+            if m.moved_piece_after().kind == PieceKind::King {
+                return !self.is_attacked_discounting(m.to_sq(), enemy, m.from_sq());
+            }
+            let Some(oks) = own_king else {
+                return false;
+            };
+            let from = m.from_sq();
+            !pinned.test(from) || aligned(oks, from, m.to_sq())
+        });
     }
 
     /// True iff `m` leaves the mover's own king out of check
@@ -1442,8 +1481,14 @@ impl Position {
         let board = self.board();
         let stm = self.side_to_move();
         let hand = self.hand(stm);
+        if hand.is_empty() {
+            return;
+        }
 
         let base = restrict & !board.occupied();
+        if base.is_empty() {
+            return;
+        }
 
         let (back_rank, second_rank): (u8, u8) = if stm == Color::Black { (0, 1) } else { (8, 7) };
 
@@ -1494,6 +1539,9 @@ impl Position {
         // is fixed-capacity to keep the node allocation-free. Each entry is the
         // kind's drop with the destination still zero; OR-ing in a square index
         // completes the move, as the reference's `drops[]` array does.
+        if !hand.has_non_pawn() {
+            return;
+        }
         let mut drops = [0u32; DROP_ORDER.len()];
         let mut drops_len = 0usize;
         for &kind in &DROP_ORDER {
