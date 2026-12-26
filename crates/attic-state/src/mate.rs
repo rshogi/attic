@@ -24,7 +24,7 @@ use crate::bitboard::{self, Bitboard};
 use crate::board::{Board, pat};
 use crate::color::Color;
 use crate::move_::Move;
-use crate::movegen::{attackers_bb_occ, is_in_promotion_zone, step_signed, try_find_king};
+use crate::movegen::{attackers_bb_occ, is_in_promotion_zone, step_signed};
 use crate::piece::{Piece, PieceKind};
 use crate::position::Position;
 use crate::square::Square;
@@ -267,23 +267,24 @@ fn blockers_for_king(board: &Board, c: Color) -> Bb {
     Bb(crate::see::slider_blockers(board, c).0)
 }
 
-/// `Position::pinned_pieces<C>(avoid)`: `C`'s own pieces pinned to `C`'s king,
-/// computed with `avoid` removed from both the sniper set and the between-count.
-/// Unlike [`blockers_for_king`] this does **not** strip other snipers from the
-/// occupancy, matching the reference's distinct `new_pin` formula.
+#[cfg(test)]
 fn pinned_pieces_avoid(board: &Board, c: Color, avoid: Option<Square>) -> Bb {
-    let Some(ksq) = try_find_king(board, c) else {
-        return Bb::EMPTY;
-    };
+    crate::movegen::try_find_king(board, c).map_or(Bb::EMPTY, |ksq| {
+        pinned_pieces_avoid_ksq(board, c, ksq, avoid)
+    })
+}
+
+fn pinned_pieces_avoid_ksq(board: &Board, c: Color, ksq: Square, avoid: Option<Square>) -> Bb {
     let snipers = snipers_to_king(board, ksq, c, avoid);
+    if snipers.is_empty() {
+        return Bb::EMPTY;
+    }
     let occ = occupied(board);
     let own = pieces_of_color(board, c);
     let mut result = Bb::EMPTY;
     for pinner in snipers.iter() {
-        let mut b = between_bb(ksq, pinner).and(occ);
-        if let Some(a) = avoid {
-            b = b.without(a);
-        }
+        let b = between_bb(ksq, pinner).and(occ);
+        let b = avoid.map_or(b, |a| b.without(a));
         if !b.more_than_one() {
             result = result.or(b.and(own));
         }
@@ -320,57 +321,56 @@ fn discovered(ctx: &Ctx, from: Square, to: Square) -> bool {
     !ctx.our_pinned.is_empty() && ctx.our_pinned.contains(from) && !aligned(from, to, ctx.our_king)
 }
 
-/// Can the `king_color` king reach a square other than `to` / `bb_avoid`?
-///
-/// `from` distinguishes the two reference overloads. `Some(_)` is the move
-/// variant, where the king is removed from the occupancy so that an x-ray behind
-/// it is seen; `None` is the drop variant, where the reference deliberately
-/// leaves the king in.
+/// Can `ctx.them`'s king reach a square other than `to` / `bb_avoid`?
 fn can_king_escape(
-    board: &Board,
-    king_color: Color,
-    from: Option<Square>,
+    ctx: &Ctx,
+    is_move: bool,
     to: Square,
     bb_avoid: Bb,
     base_occ: Bb,
     own: Bb,
 ) -> bool {
-    let attacker = king_color.flip();
-    let king_sq = match try_find_king(board, king_color) {
-        Some(s) => s,
-        None => return false,
-    };
-    let mut occ = base_occ.with(to);
-    if from.is_some() {
-        occ = occ.without(king_sq);
-    }
     let blocked = bb_avoid.or(Bb::of(to)).or(own);
-    let escapes = king_effect(king_sq).sub(blocked);
-    for esc in escapes.iter() {
-        // The mover's `from` is already cleared from `occ` in the move variant,
-        // matching the reference's `Bitboard(from).andnot(attackers_to(...))`.
-        if attackers_of_color(board, esc, occ, attacker).is_empty() {
-            return true;
-        }
+    let escapes = king_effect(ctx.sq_king).sub(blocked);
+    if escapes.is_empty() {
+        return false;
     }
-    false
+    let mut occ = base_occ.with(to);
+    if is_move {
+        occ = occ.without(ctx.sq_king);
+    }
+    escapes
+        .iter()
+        .any(|esc| attackers_of_color(ctx.board, esc, occ, ctx.us).is_empty())
 }
 
-/// Can a `king_color` piece *other than the king* capture on `to` without being
-/// pinned off its line? (`can_piece_capture`; `pinned` is `king_color`'s pin
-/// set, `slide` the occupancy.)
-fn can_piece_capture(board: &Board, king_color: Color, to: Square, pinned: Bb, slide: Bb) -> bool {
-    let king_sq = match try_find_king(board, king_color) {
-        Some(s) => s,
-        None => return false,
-    };
-    let attackers = attackers_of_color(board, to, slide, king_color).sub(both_kings(board));
-    for from in attackers.iter() {
-        if pinned.is_empty() || !pinned.contains(from) || aligned(from, to, king_sq) {
-            return true;
-        }
+/// Can a `ctx.them` piece *other than the king* capture on `to` without being
+/// pinned off its line?
+fn can_piece_capture(ctx: &Ctx, to: Square, pinned: Bb, slide: Bb) -> bool {
+    let attackers = attackers_of_color(ctx.board, to, slide, ctx.them).sub(both_kings(ctx.board));
+    attackers
+        .iter()
+        .any(|from| pinned.is_empty() || !pinned.contains(from) || aligned(from, to, ctx.sq_king))
+}
+
+/// Lazy `new_pin` variant of [`can_piece_capture`].
+fn can_piece_capture_lazy(
+    ctx: &Ctx,
+    avoid: Square,
+    to: Square,
+    slide: Bb,
+    pin_cache: &mut Option<Bb>,
+) -> bool {
+    let attackers = attackers_of_color(ctx.board, to, slide, ctx.them).sub(both_kings(ctx.board));
+    if attackers.is_empty() {
+        return false;
     }
-    false
+    let pinned = *pin_cache.get_or_insert_with(|| {
+        pinned_pieces_avoid_ksq(ctx.board, ctx.them, ctx.sq_king, Some(avoid))
+    });
+    attackers
+        .iter()
+        .any(|from| pinned.is_empty() || !pinned.contains(from) || aligned(from, to, ctx.sq_king))
 }
 
 // --------------------------------------------------------------------------
@@ -405,10 +405,10 @@ fn drop_mates(ctx: &Ctx, hand: &crate::hand::Hand) -> Option<Move> {
                 continue;
             }
             let bb_attacks = rook_step_effect(to);
-            if can_king_escape(board, them, None, to, bb_attacks, ctx.occ_all, them_pieces) {
+            if can_king_escape(ctx, false, to, bb_attacks, ctx.occ_all, them_pieces) {
                 continue;
             }
-            if can_piece_capture(board, them, to, ctx.pinned, ctx.occ_all) {
+            if can_piece_capture(ctx, to, ctx.pinned, ctx.occ_all) {
                 continue;
             }
             return Some(Move::make_drop(PieceKind::Rook, us, to));
@@ -421,8 +421,8 @@ fn drop_mates(ctx: &Ctx, hand: &crate::hand::Hand) -> Option<Move> {
             && !attackers_of_color(board, to, ctx.occ_all, us).is_empty()
         {
             let bb_attacks = lance_step_effect(us, to);
-            if !can_king_escape(board, them, None, to, bb_attacks, ctx.occ_all, them_pieces)
-                && !can_piece_capture(board, them, to, ctx.pinned, ctx.occ_all)
+            if !can_king_escape(ctx, false, to, bb_attacks, ctx.occ_all, them_pieces)
+                && !can_piece_capture(ctx, to, ctx.pinned, ctx.occ_all)
             {
                 return Some(Move::make_drop(PieceKind::Lance, us, to));
             }
@@ -436,10 +436,10 @@ fn drop_mates(ctx: &Ctx, hand: &crate::hand::Hand) -> Option<Move> {
                 continue;
             }
             let bb_attacks = bishop_step_effect(to);
-            if can_king_escape(board, them, None, to, bb_attacks, ctx.occ_all, them_pieces) {
+            if can_king_escape(ctx, false, to, bb_attacks, ctx.occ_all, them_pieces) {
                 continue;
             }
-            if can_piece_capture(board, them, to, ctx.pinned, ctx.occ_all) {
+            if can_piece_capture(ctx, to, ctx.pinned, ctx.occ_all) {
                 continue;
             }
             return Some(Move::make_drop(PieceKind::Bishop, us, to));
@@ -458,10 +458,10 @@ fn drop_mates(ctx: &Ctx, hand: &crate::hand::Hand) -> Option<Move> {
                 continue;
             }
             let bb_attacks = gold_effect(us, to);
-            if can_king_escape(board, them, None, to, bb_attacks, ctx.occ_all, them_pieces) {
+            if can_king_escape(ctx, false, to, bb_attacks, ctx.occ_all, them_pieces) {
                 continue;
             }
-            if can_piece_capture(board, them, to, ctx.pinned, ctx.occ_all) {
+            if can_piece_capture(ctx, to, ctx.pinned, ctx.occ_all) {
                 continue;
             }
             return Some(Move::make_drop(PieceKind::Gold, us, to));
@@ -483,10 +483,10 @@ fn drop_mates(ctx: &Ctx, hand: &crate::hand::Hand) -> Option<Move> {
                     continue;
                 }
                 let bb_attacks = silver_effect(us, to);
-                if can_king_escape(board, them, None, to, bb_attacks, ctx.occ_all, them_pieces) {
+                if can_king_escape(ctx, false, to, bb_attacks, ctx.occ_all, them_pieces) {
                     continue;
                 }
-                if can_piece_capture(board, them, to, ctx.pinned, ctx.occ_all) {
+                if can_piece_capture(ctx, to, ctx.pinned, ctx.occ_all) {
                     continue;
                 }
                 return Some(Move::make_drop(PieceKind::Silver, us, to));
@@ -498,10 +498,10 @@ fn drop_mates(ctx: &Ctx, hand: &crate::hand::Hand) -> Option<Move> {
     if has(PieceKind::Knight) {
         let bb = knight_effect(them, sq_king).and(ctx.bb_drop);
         for to in bb.iter() {
-            if can_king_escape(board, them, None, to, Bb::EMPTY, ctx.occ_all, them_pieces) {
+            if can_king_escape(ctx, false, to, Bb::EMPTY, ctx.occ_all, them_pieces) {
                 continue;
             }
-            if can_piece_capture(board, them, to, ctx.pinned, ctx.occ_all) {
+            if can_piece_capture(ctx, to, ctx.pinned, ctx.occ_all) {
                 continue;
             }
             return Some(Move::make_drop(PieceKind::Knight, us, to));
@@ -523,7 +523,7 @@ impl Ctx<'_> {
 
 fn mate_dragon(ctx: &Ctx) -> Option<Move> {
     let board = ctx.board;
-    let (us, them) = (ctx.us, ctx.them);
+    let us = ctx.us;
     let them_pieces = ctx.occ_them_pieces();
     // The squares next to Them's king that a move can land on.
     let ring = ctx.bb_move.and(king_effect(ctx.sq_king));
@@ -544,7 +544,7 @@ fn mate_dragon(ctx: &Ctx) -> Option<Move> {
         if bb_check.is_empty() {
             continue;
         }
-        let new_pin = pinned_pieces_avoid(board, them, Some(from));
+        let mut new_pin = None;
         for to in bb_check.iter() {
             if attackers_of_color(board, to, slide, us).is_empty() {
                 continue;
@@ -557,10 +557,10 @@ fn mate_dragon(ctx: &Ctx) -> Option<Move> {
             } else {
                 rook_step_effect(to).or(king_effect(to))
             };
-            if can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces) {
+            if can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces) {
                 continue;
             }
-            if can_piece_capture(board, them, to, new_pin, slide) {
+            if can_piece_capture_lazy(ctx, from, to, slide, &mut new_pin) {
                 continue;
             }
             return Some(make_move(board, from, to));
@@ -571,7 +571,7 @@ fn mate_dragon(ctx: &Ctx) -> Option<Move> {
 
 fn mate_rook(ctx: &Ctx) -> Option<Move> {
     let board = ctx.board;
-    let (us, them) = (ctx.us, ctx.them);
+    let us = ctx.us;
     let them_pieces = ctx.occ_them_pieces();
     // The squares next to Them's king that a move can land on.
     let ring = ctx.bb_move.and(king_effect(ctx.sq_king));
@@ -588,7 +588,7 @@ fn mate_rook(ctx: &Ctx) -> Option<Move> {
         if bb_check.is_empty() {
             continue;
         }
-        let new_pin = pinned_pieces_avoid(board, them, Some(from));
+        let mut new_pin = None;
         for to in bb_check.iter() {
             if attackers_of_color(board, to, slide, us).is_empty() {
                 continue;
@@ -609,11 +609,11 @@ fn mate_rook(ctx: &Ctx) -> Option<Move> {
             if discovered(ctx, from, to) {
                 continue;
             }
-            if can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces) {
+            if can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces) {
                 continue;
             }
             if !ctx.dc_candidates.contains(from)
-                && can_piece_capture(board, them, to, new_pin, slide)
+                && can_piece_capture_lazy(ctx, from, to, slide, &mut new_pin)
             {
                 continue;
             }
@@ -629,7 +629,7 @@ fn mate_rook(ctx: &Ctx) -> Option<Move> {
 
 fn mate_horse(ctx: &Ctx) -> Option<Move> {
     let board = ctx.board;
-    let (us, them) = (ctx.us, ctx.them);
+    let us = ctx.us;
     let them_pieces = ctx.occ_them_pieces();
     // The squares next to Them's king that a move can land on.
     let ring = ctx.bb_move.and(king_effect(ctx.sq_king));
@@ -650,7 +650,7 @@ fn mate_horse(ctx: &Ctx) -> Option<Move> {
         if bb_check.is_empty() {
             continue;
         }
-        let new_pin = pinned_pieces_avoid(board, them, Some(from));
+        let mut new_pin = None;
         for to in bb_check.iter() {
             if attackers_of_color(board, to, slide, us).is_empty() {
                 continue;
@@ -659,11 +659,11 @@ fn mate_horse(ctx: &Ctx) -> Option<Move> {
                 continue;
             }
             let bb_attacks = bishop_step_effect(to).or(king_effect(to));
-            if can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces) {
+            if can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces) {
                 continue;
             }
             let two_check = ctx.dc_candidates.contains(from) && !aligned(from, to, ctx.sq_king);
-            if !two_check && can_piece_capture(board, them, to, new_pin, slide) {
+            if !two_check && can_piece_capture_lazy(ctx, from, to, slide, &mut new_pin) {
                 continue;
             }
             return Some(make_move(board, from, to));
@@ -674,7 +674,7 @@ fn mate_horse(ctx: &Ctx) -> Option<Move> {
 
 fn mate_bishop(ctx: &Ctx) -> Option<Move> {
     let board = ctx.board;
-    let (us, them) = (ctx.us, ctx.them);
+    let us = ctx.us;
     let them_pieces = ctx.occ_them_pieces();
     // The squares next to Them's king that a move can land on.
     let ring = ctx.bb_move.and(king_effect(ctx.sq_king));
@@ -691,7 +691,7 @@ fn mate_bishop(ctx: &Ctx) -> Option<Move> {
         if bb_check.is_empty() {
             continue;
         }
-        let new_pin = pinned_pieces_avoid(board, them, Some(from));
+        let mut new_pin = None;
         for to in bb_check.iter() {
             if attackers_of_color(board, to, slide, us).is_empty() {
                 continue;
@@ -708,11 +708,11 @@ fn mate_bishop(ctx: &Ctx) -> Option<Move> {
             if discovered(ctx, from, to) {
                 continue;
             }
-            if can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces) {
+            if can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces) {
                 continue;
             }
             if !ctx.dc_candidates.contains(from)
-                && can_piece_capture(board, them, to, new_pin, slide)
+                && can_piece_capture_lazy(ctx, from, to, slide, &mut new_pin)
             {
                 continue;
             }
@@ -746,9 +746,9 @@ fn mate_lance(ctx: &Ctx, cand: Bb) -> Option<Move> {
             let promote_branch_ok = bb_attacks.contains(ctx.sq_king)
                 && !attackers_of_color(board, to, slide, us).is_empty()
                 && !discovered(ctx, from, to)
-                && !can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces)
+                && !can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces)
                 && (ctx.dc_candidates.contains(from)
-                    || !can_piece_capture(board, them, to, ctx.pinned, slide));
+                    || !can_piece_capture(ctx, to, ctx.pinned, slide));
             if promote_branch_ok {
                 return Some(if can_promote_to(us, to) {
                     make_move_promote(board, from, to)
@@ -761,8 +761,8 @@ fn mate_lance(ctx: &Ctx, cand: Bb) -> Option<Move> {
                 if bb_attacks.contains(ctx.sq_king)
                     && !attackers_of_color(board, to, slide, us).is_empty()
                     && !discovered(ctx, from, to)
-                    && !can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces)
-                    && !can_piece_capture(board, them, to, ctx.pinned, slide)
+                    && !can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces)
+                    && !can_piece_capture(ctx, to, ctx.pinned, slide)
                 {
                     return Some(make_move(board, from, to));
                 }
@@ -784,7 +784,7 @@ fn mate_gold(ctx: &Ctx, cand: Bb) -> Option<Move> {
             continue;
         }
         let slide = ctx.occ_all.without(from);
-        let new_pin = pinned_pieces_avoid(board, them, Some(from));
+        let mut new_pin = None;
         for to in bb_check.iter() {
             if attackers_of_color(board, to, slide, us).is_empty() {
                 continue;
@@ -793,11 +793,11 @@ fn mate_gold(ctx: &Ctx, cand: Bb) -> Option<Move> {
                 continue;
             }
             let bb_attacks = gold_effect(us, to);
-            if can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces) {
+            if can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces) {
                 continue;
             }
             let two_check = ctx.dc_candidates.contains(from) && !aligned(from, to, ctx.sq_king);
-            if !two_check && can_piece_capture(board, them, to, new_pin, slide) {
+            if !two_check && can_piece_capture_lazy(ctx, from, to, slide, &mut new_pin) {
                 continue;
             }
             return Some(make_move(board, from, to));
@@ -808,7 +808,7 @@ fn mate_gold(ctx: &Ctx, cand: Bb) -> Option<Move> {
 
 fn mate_silver(ctx: &Ctx, cand: Bb) -> Option<Move> {
     let board = ctx.board;
-    let (us, them) = (ctx.us, ctx.them);
+    let us = ctx.us;
     let them_pieces = ctx.occ_them_pieces();
     for from in pieces_bucket(board, us, pat::SILVER).and(cand).iter() {
         let bb_check = silver_effect(us, from)
@@ -818,15 +818,15 @@ fn mate_silver(ctx: &Ctx, cand: Bb) -> Option<Move> {
             continue;
         }
         let slide = ctx.occ_all.without(from);
-        let new_pin = pinned_pieces_avoid(board, them, Some(from));
+        let mut new_pin = None;
         for to in bb_check.iter() {
             let bb_attacks = silver_effect(us, to);
             let two_check = ctx.dc_candidates.contains(from) && !aligned(from, to, ctx.sq_king);
             let plain_ok = bb_attacks.contains(ctx.sq_king)
                 && !attackers_of_color(board, to, slide, us).is_empty()
                 && !discovered(ctx, from, to)
-                && !can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces)
-                && (two_check || !can_piece_capture(board, them, to, new_pin, slide));
+                && !can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces)
+                && (two_check || !can_piece_capture_lazy(ctx, from, to, slide, &mut new_pin));
             if plain_ok {
                 return Some(make_move(board, from, to));
             }
@@ -843,10 +843,10 @@ fn mate_silver(ctx: &Ctx, cand: Bb) -> Option<Move> {
             if discovered(ctx, from, to) {
                 continue;
             }
-            if can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces) {
+            if can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces) {
                 continue;
             }
-            if !two_check && can_piece_capture(board, them, to, new_pin, slide) {
+            if !two_check && can_piece_capture_lazy(ctx, from, to, slide, &mut new_pin) {
                 continue;
             }
             return Some(make_move_promote(board, from, to));
@@ -857,7 +857,7 @@ fn mate_silver(ctx: &Ctx, cand: Bb) -> Option<Move> {
 
 fn mate_knight(ctx: &Ctx, cand: Bb) -> Option<Move> {
     let board = ctx.board;
-    let (us, them) = (ctx.us, ctx.them);
+    let us = ctx.us;
     let them_pieces = ctx.occ_them_pieces();
     for from in pieces_bucket(board, us, pat::KNIGHT).and(cand).iter() {
         let bb_check = knight_effect(us, from).and(ctx.bb_move);
@@ -865,7 +865,7 @@ fn mate_knight(ctx: &Ctx, cand: Bb) -> Option<Move> {
             continue;
         }
         let slide = ctx.occ_all.without(from);
-        let new_pin = pinned_pieces_avoid(board, them, Some(from));
+        let mut new_pin = None;
         for to in bb_check.iter() {
             let bb_attacks = knight_effect(us, to);
             if bb_attacks.contains(ctx.sq_king) {
@@ -874,11 +874,11 @@ fn mate_knight(ctx: &Ctx, cand: Bb) -> Option<Move> {
                 if discovered(ctx, from, to) {
                     continue;
                 }
-                if can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces) {
+                if can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces) {
                     continue;
                 }
                 if !ctx.dc_candidates.contains(from)
-                    && can_piece_capture(board, them, to, new_pin, slide)
+                    && can_piece_capture_lazy(ctx, from, to, slide, &mut new_pin)
                 {
                     continue;
                 }
@@ -897,11 +897,11 @@ fn mate_knight(ctx: &Ctx, cand: Bb) -> Option<Move> {
             if discovered(ctx, from, to) {
                 continue;
             }
-            if can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces) {
+            if can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces) {
                 continue;
             }
             if !ctx.dc_candidates.contains(from)
-                && can_piece_capture(board, them, to, new_pin, slide)
+                && can_piece_capture_lazy(ctx, from, to, slide, &mut new_pin)
             {
                 continue;
             }
@@ -916,7 +916,7 @@ fn mate_knight(ctx: &Ctx, cand: Bb) -> Option<Move> {
 /// pawn; that is checked explicitly here.
 fn mate_pawn_no_promote(ctx: &Ctx, cand: Bb) -> Option<Move> {
     let board = ctx.board;
-    let (us, them) = (ctx.us, ctx.them);
+    let us = ctx.us;
     let them_pieces = ctx.occ_them_pieces();
     if cand.and(pieces_bucket(board, us, pat::PAWN)).is_empty() {
         return None;
@@ -943,10 +943,10 @@ fn mate_pawn_no_promote(ctx: &Ctx, cand: Bb) -> Option<Move> {
     if discovered(ctx, from, to) {
         return None;
     }
-    if can_king_escape(board, them, Some(from), to, Bb::EMPTY, slide, them_pieces) {
+    if can_king_escape(ctx, true, to, Bb::EMPTY, slide, them_pieces) {
         return None;
     }
-    if can_piece_capture(board, them, to, ctx.pinned, slide) {
+    if can_piece_capture(ctx, to, ctx.pinned, slide) {
         return None;
     }
     Some(make_move(board, from, to))
@@ -957,7 +957,7 @@ fn mate_pawn_no_promote(ctx: &Ctx, cand: Bb) -> Option<Move> {
 /// checked explicitly here.
 fn mate_pawn_promote(ctx: &Ctx, cand: Bb) -> Option<Move> {
     let board = ctx.board;
-    let (us, them) = (ctx.us, ctx.them);
+    let us = ctx.us;
     let them_pieces = ctx.occ_them_pieces();
     let push = (0i8, forward_dr(us));
     for from in pieces_bucket(board, us, pat::PAWN).and(cand).iter() {
@@ -983,10 +983,10 @@ fn mate_pawn_promote(ctx: &Ctx, cand: Bb) -> Option<Move> {
         if discovered(ctx, from, to) {
             continue;
         }
-        if can_king_escape(board, them, Some(from), to, bb_attacks, slide, them_pieces) {
+        if can_king_escape(ctx, true, to, bb_attacks, slide, them_pieces) {
             continue;
         }
-        if can_piece_capture(board, them, to, ctx.pinned, slide) {
+        if can_piece_capture(ctx, to, ctx.pinned, slide) {
             continue;
         }
         return Some(make_move_promote(board, from, to));
@@ -1045,8 +1045,7 @@ impl Position {
     /// the side to move is **not** in check.
     pub fn mate_1ply(&self) -> Option<Move> {
         let ctx = mate_ctx(self)?;
-        let cands = Cands::for_king(ctx.us, ctx.sq_king);
-        mate_dispatch(self, &ctx, &cands)
+        mate_dispatch(self, &ctx, Cands::for_king(ctx.us, ctx.sq_king))
     }
 
     /// [`Position::mate_1ply`] driven by all-ones candidate masks, so that every

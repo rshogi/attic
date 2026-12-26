@@ -16,15 +16,6 @@ use crate::bitboard::Bitboard;
 use crate::color::Color;
 use crate::square::Square;
 
-pub(super) const PAWN_NO_PRO: usize = 0;
-pub(super) const PAWN_PRO: usize = 1;
-pub(super) const LANCE: usize = 2;
-pub(super) const KNIGHT: usize = 3;
-pub(super) const SILVER: usize = 4;
-pub(super) const GOLD: usize = 5;
-pub(super) const NON_SLIDER: usize = 6;
-pub(super) const KIND_NB: usize = 7;
-
 const N: usize = 81;
 
 const fn c_file(idx: usize) -> i32 {
@@ -242,40 +233,37 @@ const fn b_silver(ksq: usize, mc: usize) -> Bitboard {
     bb.without_index(ksq)
 }
 
-const fn build() -> [[[Bitboard; 2]; KIND_NB]; N] {
-    let mut t = [[[Bitboard::EMPTY; 2]; KIND_NB]; N];
-    let mut sq = 0;
-    while sq < N {
-        let mut mc = 0;
-        while mc < 2 {
+const fn build() -> [[Cands; N]; 2] {
+    let mut t = [[Cands::EMPTY; N]; 2];
+    let mut mc = 0;
+    while mc < 2 {
+        let mut sq = 0;
+        while sq < N {
             let p = b_pawn_no_pro(sq, mc);
             let pp = b_pawn_pro(sq, mc);
             let l = b_lance(sq, mc);
             let k = b_knight(sq, mc);
             let s = b_silver(sq, mc);
             let g = b_gold(sq, mc);
-            t[sq][PAWN_NO_PRO][mc] = p;
-            t[sq][PAWN_PRO][mc] = pp;
-            t[sq][LANCE][mc] = l;
-            t[sq][KNIGHT][mc] = k;
-            t[sq][SILVER][mc] = s;
-            t[sq][GOLD][mc] = g;
-            t[sq][NON_SLIDER][mc] = g.or(k).or(s).or(p).or(pp).without_index(sq);
-            mc += 1;
+            t[mc][sq] = Cands {
+                lance: Bb(l),
+                gold: Bb(g),
+                silver: Bb(s),
+                knight: Bb(k),
+                pawn_no_pro: Bb(p),
+                pawn_pro: Bb(pp),
+                non_slider: Bb(g.or(k).or(s).or(p).or(pp).without_index(sq)),
+            };
+            sq += 1;
         }
-        sq += 1;
+        mc += 1;
     }
     t
 }
 
-/// `CHECK_CAND_BB[sq_king][kind][color]`. A `static` rather than a `const`, so
-/// that the ~9 KB table is not materialised at each use site.
-static TABLE: [[[Bitboard; 2]; KIND_NB]; N] = build();
-
-/// `check_cand_bb(us, kind, sq_king)` — the candidate-origin set.
-pub(super) fn entry(sq_king: Square, kind: usize, us: Color) -> Bb {
-    Bb(TABLE[sq_king.index() as usize][kind][us.index()])
-}
+/// `CHECK_CAND_BB[color][sq_king]`, stored contiguously per `(color, sq_king)`
+/// so [`Cands::for_king`] returns a zero-copy `&'static Cands`.
+static TABLE: [[Cands; N]; 2] = build();
 
 /// The per-`(king, mover)` candidate masks threaded through the move-mate loops.
 #[derive(Clone, Copy)]
@@ -290,16 +278,18 @@ pub(super) struct Cands {
 }
 
 impl Cands {
-    pub(super) fn for_king(us: Color, sq_king: Square) -> Cands {
-        Cands {
-            lance: entry(sq_king, LANCE, us),
-            gold: entry(sq_king, GOLD, us),
-            silver: entry(sq_king, SILVER, us),
-            knight: entry(sq_king, KNIGHT, us),
-            pawn_no_pro: entry(sq_king, PAWN_NO_PRO, us),
-            pawn_pro: entry(sq_king, PAWN_PRO, us),
-            non_slider: entry(sq_king, NON_SLIDER, us),
-        }
+    const EMPTY: Cands = Cands {
+        lance: Bb::EMPTY,
+        gold: Bb::EMPTY,
+        silver: Bb::EMPTY,
+        knight: Bb::EMPTY,
+        pawn_no_pro: Bb::EMPTY,
+        pawn_pro: Bb::EMPTY,
+        non_slider: Bb::EMPTY,
+    };
+    #[inline(always)]
+    pub(super) fn for_king(us: Color, sq_king: Square) -> &'static Cands {
+        &TABLE[us.index()][sq_king.index() as usize]
     }
 
     /// All-ones masks, degenerating the filter to the identity.
@@ -323,6 +313,7 @@ impl Cands {
 /// sampling, so it reaches entries no playout does.
 #[cfg(test)]
 mod tests {
+
     use super::super::{
         cross45_step_effect, gold_effect, knight_effect, lance_step_effect, pawn_effect,
         silver_effect,
@@ -450,21 +441,17 @@ mod tests {
                 let g = ref_gold(ksq, mc);
                 let ns = g.or(k).or(s).or(p).or(pp).without(ksq);
 
-                let cases = [
-                    (PAWN_NO_PRO, p, "pawn_no_pro"),
-                    (PAWN_PRO, pp, "pawn_pro"),
-                    (LANCE, l, "lance"),
-                    (KNIGHT, k, "knight"),
-                    (SILVER, s, "silver"),
-                    (GOLD, g, "gold"),
-                    (NON_SLIDER, ns, "non_slider"),
-                ];
-                for (kind, want, name) in cases {
-                    assert_eq!(
-                        entry(ksq, kind, mc),
-                        want,
-                        "CHECK_CAND_BB[{ksq:?}][{name}][{mc:?}] mismatch",
-                    );
+                let c = Cands::for_king(mc, ksq);
+                for (got, want, name) in [
+                    (c.pawn_no_pro, p, "pawn_no_pro"),
+                    (c.pawn_pro, pp, "pawn_pro"),
+                    (c.lance, l, "lance"),
+                    (c.knight, k, "knight"),
+                    (c.silver, s, "silver"),
+                    (c.gold, g, "gold"),
+                    (c.non_slider, ns, "non_slider"),
+                ] {
+                    assert_eq!(got, want, "CHECK_CAND_BB[{ksq:?}][{name}][{mc:?}] mismatch");
                 }
             }
         }
