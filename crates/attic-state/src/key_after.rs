@@ -5,7 +5,7 @@ use crate::position::Position;
 
 impl Position {
     /// Zobrist key of the position after playing `m`, without mutating `self`.
-    #[inline]
+    #[inline(always)]
     pub fn key_after(&self, m: Move) -> u64 {
         let mover = self.side_to_move();
         let to = m.to_sq();
