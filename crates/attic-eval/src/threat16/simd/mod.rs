@@ -32,7 +32,7 @@ pub struct RowLists<'a> {
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[repr(C, align(64))]
-pub(super) struct AlignedOffsets([[u16; 8]; 256]);
+pub(super) struct AlignedOffsets(pub(super) [[u16; 8]; 256]);
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 impl std::ops::Index<usize> for AlignedOffsets {

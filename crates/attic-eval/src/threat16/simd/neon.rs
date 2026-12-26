@@ -9,6 +9,16 @@ use super::super::model::{
 pub use super::neon_update::{has_wide_small, prefetch_rows, update_rows};
 use super::{LocalSparse, NNZ_OFFSETS};
 
+const NNZ_COUNT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        t[i] = i.count_ones() as u8;
+        i += 1;
+    }
+    t
+};
+
 #[inline(always)]
 unsafe fn dot4(acc: int32x4_t, w: int8x16_t, x: int8x16_t) -> int32x4_t {
     unsafe {
@@ -21,6 +31,21 @@ unsafe fn dot4(acc: int32x4_t, w: int8x16_t, x: int8x16_t) -> int32x4_t {
             let lo = vmull_s8(vget_low_s8(w), vget_low_s8(x));
             let hi = vmull_high_s8(w, x);
             vpadalq_s16(acc, vpaddq_s16(lo, hi))
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn dot4_lane<const LANE: i32>(acc: int32x4_t, w: int8x16_t, x: int8x16_t) -> int32x4_t {
+    unsafe {
+        #[cfg(target_feature = "dotprod")]
+        {
+            vdotq_laneq_s32::<LANE>(acc, w, x)
+        }
+        #[cfg(not(target_feature = "dotprod"))]
+        {
+            let xk = vreinterpretq_s8_s32(vdupq_laneq_s32::<LANE>(vreinterpretq_s32_s8(x)));
+            dot4(acc, w, xk)
         }
     }
 }
@@ -168,12 +193,12 @@ pub unsafe fn sparse_forward(
                     vreinterpretq_u32_u8(x1),
                     vreinterpretq_u32_u8(x1),
                 ));
-                let mask = vaddvq_u16(vandq_u16(vuzp1q_u16(n0, n1), bits)) as usize;
+                let mask = (vaddvq_u16(vandq_u16(vuzp1q_u16(n0, n1), bits)) & 0xff) as usize;
                 vst1q_u16(
                     ids_ptr.add(count),
-                    vaddq_u16(vld1q_u16(NNZ_OFFSETS[mask].as_ptr()), start),
+                    vaddq_u16(vld1q_u16(NNZ_OFFSETS.0.get_unchecked(mask).as_ptr()), start),
                 );
-                count += mask.count_ones() as usize;
+                count += *NNZ_COUNT.get_unchecked(mask) as usize;
                 start = vaddq_u16(start, eight);
             }
         }
@@ -181,32 +206,43 @@ pub unsafe fn sparse_forward(
         let mut sums0: [int32x4_t; L1_OUT / 4] =
             std::array::from_fn(|r| vld1q_s32(h.b1.as_ptr().add(4 * r)));
         let mut sums1 = [vdupq_n_s32(0); L1_OUT / 4];
+        let mut sums2 = [vdupq_n_s32(0); L1_OUT / 4];
+        let mut sums3 = [vdupq_n_s32(0); L1_OUT / 4];
 
         let mut j = 0usize;
-        while j + 1 < count {
+        while j + 3 < count {
             let idx0 = usize::from(*ids_ptr.add(j));
             let idx1 = usize::from(*ids_ptr.add(j + 1));
+            let idx2 = usize::from(*ids_ptr.add(j + 2));
+            let idx3 = usize::from(*ids_ptr.add(j + 3));
             let x0 = vreinterpretq_s8_u32(vld1q_dup_u32(words_ptr.add(idx0)));
             let x1 = vreinterpretq_s8_u32(vld1q_dup_u32(words_ptr.add(idx1)));
+            let x2 = vreinterpretq_s8_u32(vld1q_dup_u32(words_ptr.add(idx2)));
+            let x3 = vreinterpretq_s8_u32(vld1q_dup_u32(words_ptr.add(idx3)));
             let w0 = work.weights.as_ptr().add(idx0 * (4 * L1_OUT));
             let w1 = work.weights.as_ptr().add(idx1 * (4 * L1_OUT));
+            let w2 = work.weights.as_ptr().add(idx2 * (4 * L1_OUT));
+            let w3 = work.weights.as_ptr().add(idx3 * (4 * L1_OUT));
             for r in 0..(L1_OUT / 4) {
                 sums0[r] = dot4(sums0[r], vld1q_s8(w0.add(16 * r)), x0);
                 sums1[r] = dot4(sums1[r], vld1q_s8(w1.add(16 * r)), x1);
+                sums2[r] = dot4(sums2[r], vld1q_s8(w2.add(16 * r)), x2);
+                sums3[r] = dot4(sums3[r], vld1q_s8(w3.add(16 * r)), x3);
             }
-            j += 2;
+            j += 4;
         }
-        if j < count {
+        while j < count {
             let idx = usize::from(*ids_ptr.add(j));
             let x = vreinterpretq_s8_u32(vld1q_dup_u32(words_ptr.add(idx)));
             let w = work.weights.as_ptr().add(idx * (4 * L1_OUT));
             for r in 0..(L1_OUT / 4) {
                 sums0[r] = dot4(sums0[r], vld1q_s8(w.add(16 * r)), x);
             }
+            j += 1;
         }
 
         for r in 0..(L1_OUT / 4) {
-            sums0[r] = vaddq_s32(sums0[r], sums1[r]);
+            sums0[r] = vaddq_s32(vaddq_s32(sums0[r], sums1[r]), vaddq_s32(sums2[r], sums3[r]));
         }
 
         work.calls = work.calls.wrapping_add(1);
@@ -223,19 +259,22 @@ pub unsafe fn sparse_forward(
         let mut acc: [int32x4_t; L2_OUT / 4] =
             std::array::from_fn(|r| vld1q_s32(h.b2.as_ptr().add(4 * r)));
         for q in 0..(L2_IN / 16) {
-            let v = vreinterpretq_s32_s8(concat[q]);
+            let x = concat[q];
             let w = h.w2.as_ptr().add(q * 16 * L2_OUT);
-            let x_lanes = [
-                vreinterpretq_s8_s32(vdupq_laneq_s32::<0>(v)),
-                vreinterpretq_s8_s32(vdupq_laneq_s32::<1>(v)),
-                vreinterpretq_s8_s32(vdupq_laneq_s32::<2>(v)),
-                vreinterpretq_s8_s32(vdupq_laneq_s32::<3>(v)),
-            ];
-            for (k, &xk) in x_lanes.iter().enumerate() {
-                let wk = w.add(k * 4 * L2_OUT);
-                for r in 0..(L2_OUT / 4) {
-                    acc[r] = dot4(acc[r], vld1q_s8(wk.add(16 * r)), xk);
-                }
+            for r in 0..(L2_OUT / 4) {
+                acc[r] = dot4_lane::<0>(acc[r], vld1q_s8(w.add(16 * r)), x);
+            }
+            let w1 = w.add(4 * L2_OUT);
+            for r in 0..(L2_OUT / 4) {
+                acc[r] = dot4_lane::<1>(acc[r], vld1q_s8(w1.add(16 * r)), x);
+            }
+            let w2 = w.add(8 * L2_OUT);
+            for r in 0..(L2_OUT / 4) {
+                acc[r] = dot4_lane::<2>(acc[r], vld1q_s8(w2.add(16 * r)), x);
+            }
+            let w3 = w.add(12 * L2_OUT);
+            for r in 0..(L2_OUT / 4) {
+                acc[r] = dot4_lane::<3>(acc[r], vld1q_s8(w3.add(16 * r)), x);
             }
         }
 
