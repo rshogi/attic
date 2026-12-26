@@ -300,6 +300,14 @@ impl QSearch<'_> {
         }
     }
 
+    /// Restores an unevaluated parent only when the loop will continue to another sibling.
+    #[inline]
+    pub(super) fn restore_pending_if(&mut self, pos: &Position, needed: bool) {
+        if needed {
+            self.restore_pending(pos);
+        }
+    }
+
     // 巻き戻した親がまだ未評価なら、2番目の評価済みの子から逆算する。
     // 子や祖先を上書きせず、以降の兄弟に近い更新元を用意する。
     #[inline]

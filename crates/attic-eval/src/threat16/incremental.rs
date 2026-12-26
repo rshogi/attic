@@ -85,7 +85,18 @@ impl State {
         dst: &mut State,
         model: &Model,
         post_pos: &Position,
+        cache: Option<&mut Finny>,
+    ) {
+        Self::derive_with_diff(src, dst, model, post_pos, cache, None);
+    }
+
+    pub(super) fn derive_with_diff(
+        src: &State,
+        dst: &mut State,
+        model: &Model,
+        post_pos: &Position,
         mut cache: Option<&mut Finny>,
+        pre_diff: Option<(Bitboard, u32)>,
     ) {
         dst.status = Status::Invalid;
         let Some(kings) = kings_of(post_pos) else {
@@ -98,9 +109,14 @@ impl State {
         // 1. Evaluate parent candidate `src` directly against `cur_codes` (no snapshot copy yet).
         let mut best_dist = MAX_DIFF_CHANGED + 1;
         let mut best_changed = Bitboard::EMPTY;
-        let src_same_kings =
-            src.status == Status::Valid && src.model_id == model.id && src.kings == kings;
-        if src_same_kings {
+        let src_same_kings = pre_diff.is_some()
+            || (src.status == Status::Valid && src.model_id == model.id && src.kings == kings);
+        if let Some((diff, d)) = pre_diff {
+            if d < best_dist {
+                best_dist = d;
+                best_changed = diff;
+            }
+        } else if src_same_kings {
             let diff = src.snapshot.changed_codes(cur_codes);
             let d = diff.popcount();
             if d < best_dist {
@@ -162,6 +178,7 @@ impl State {
             );
             for p in &pieces {
                 simd::prefetch_narrow(model, p.added_slice());
+                simd::prefetch_narrow(model, p.removed_slice());
             }
             changed_threats(
                 post_pos,
@@ -173,6 +190,10 @@ impl State {
                 best_changed,
                 &mut threats,
             );
+            for t in &threats {
+                simd::prefetch_threats(model, t.added_slice());
+                simd::prefetch_threats(model, t.removed_slice());
+            }
             for side in 0..2 {
                 simd::apply_rows(
                     model,

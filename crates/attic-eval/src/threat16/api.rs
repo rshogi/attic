@@ -57,49 +57,54 @@ impl Accumulator {
         cache: &mut FinnyCache,
     ) {
         let mut source = src.state.as_ref();
+        let mut pre_diff: Option<(attic_state::Bitboard, u32)> = None;
         if dst.state.status == Status::Valid
             && dst.state.model_id == net.model.id
             && let Some(kings) = kings_of(post_pos)
             && dst.state.kings == kings
         {
-            let dist = |s: &State| {
-                s.snapshot
-                    .changed_codes(post_pos.board().threat_codes())
-                    .popcount()
-            };
-            let d = if src.state.status == Status::Valid
+            let cur_codes = post_pos.board().threat_codes();
+            let (src_diff, d) = if src.state.status == Status::Valid
                 && src.state.model_id == net.model.id
                 && src.state.kings == kings
             {
-                dist(source)
+                let diff = source.snapshot.changed_codes(cur_codes);
+                let pop = diff.popcount();
+                (Some((diff, pop)), pop)
             } else {
-                7
+                (None, 7)
             };
-            if d > 2 && dist(&dst.state) < d.min(7) {
-                if dst.state.snapshot.hands
-                    == [*post_pos.hand(Color::Black), *post_pos.hand(Color::White)]
-                    && &dst.state.snapshot.codes == post_pos.board().threat_codes()
-                {
-                    // Exact match: keep `accs` and `ek_state`, only update entering-king bucket if stm changed.
-                    if let Some(ek_b) =
-                        super::pieces::entering_bucket(kings, post_pos.side_to_move())
+            pre_diff = src_diff;
+            if d > 2 {
+                let dst_diff = dst.state.snapshot.changed_codes(cur_codes);
+                let dst_d = dst_diff.popcount();
+                if dst_d < d.min(7) {
+                    if dst_d == 0
+                        && dst.state.snapshot.hands
+                            == [*post_pos.hand(Color::Black), *post_pos.hand(Color::White)]
                     {
-                        dst.state.progress.bucket = ek_b;
-                        dst.state.progress.units = 0;
+                        if let Some(ek_b) =
+                            super::pieces::entering_bucket(kings, post_pos.side_to_move())
+                        {
+                            dst.state.progress.bucket = ek_b;
+                            dst.state.progress.units = 0;
+                        }
+                        return;
                     }
-                    return;
+                    let old = cache.1.get_or_insert_with(|| Box::new(State::EMPTY));
+                    std::mem::swap(old, &mut dst.state);
+                    source = old;
+                    pre_diff = Some((dst_diff, dst_d));
                 }
-                let old = cache.1.get_or_insert_with(|| Box::new(State::EMPTY));
-                std::mem::swap(old, &mut dst.state);
-                source = old;
             }
         }
-        State::derive_with(
+        State::derive_with_diff(
             source,
             &mut dst.state,
             &net.model,
             post_pos,
             Some(&mut cache.0),
+            pre_diff,
         );
     }
 

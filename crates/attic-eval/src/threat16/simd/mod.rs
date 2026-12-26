@@ -230,7 +230,23 @@ pub fn prefetch_narrow(net: &Model, ids: &[u32]) {
     if is_x86_feature_detected!("avx2") {
         avx2::prefetch_rows(net.narrow.as_ptr(), ids);
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    neon::prefetch_rows(net.narrow.as_ptr(), ids);
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let _ = (net, ids);
+}
+
+#[inline(always)]
+pub fn prefetch_threats(net: &Model, ids: &[u32]) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    avx2::prefetch_rows(net.threats.as_ptr(), ids);
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    if is_x86_feature_detected!("avx2") {
+        avx2::prefetch_rows(net.threats.as_ptr(), ids);
+    }
+    #[cfg(target_arch = "aarch64")]
+    neon::prefetch_rows(net.threats.as_ptr(), ids);
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let _ = (net, ids);
 }
 

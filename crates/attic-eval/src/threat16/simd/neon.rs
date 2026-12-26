@@ -1,11 +1,8 @@
 //! ARM64 NEON kernels for HalfKaHmMerged + Full Threat DenseConcat 1024x16x64.
-//!
-//! Direct port of the NEON paths in `evaluate.cpp` and `model.cpp`:
-//! - `update_rows`: 12-unit (24 Q-reg) `vaddw_s8`/`vsubw_s8` narrow/threat + `vaddq_s16` wide
-//! - `has_wide_small`: 4-register `vceqq_u32` + `vmaxvq_u32` screening when `wide_count <= 16`
-//! - `sparse_forward`: adaptive `LocalSparse` + `vqtbl1q_u8` + `vdotq_s32`/fallback L1..L3.
-
+#![allow(clippy::needless_range_loop)]
 use std::arch::aarch64::*;
+use std::arch::asm;
+use std::mem::MaybeUninit;
 
 use super::super::model::{
     AlignedRow, CONCAT_DIM, FT_WIDTH, HALF_FT, Head, L1_GROUPS, L1_OUT, L2_IN, L2_OUT, Model,
@@ -13,7 +10,26 @@ use super::super::model::{
 };
 use super::{LocalSparse, NNZ_OFFSETS, RowLists};
 
-const NARROW_UNITS: usize = 12;
+const NARROW_UNITS: usize = 8;
+
+#[inline(always)]
+unsafe fn prefetch_l1(ptr: *const i8) {
+    unsafe {
+        asm!("prfm pldl1keep, [{p}]", p = in(reg) ptr, options(nostack, readonly, preserves_flags))
+    };
+}
+
+#[inline(always)]
+pub fn prefetch_rows(table: *const i8, ids: &[u32]) {
+    for &id in ids {
+        unsafe {
+            let row = table.add(id as usize * FT_WIDTH);
+            for off in (0..512).step_by(128) {
+                prefetch_l1(row.add(off));
+            }
+        }
+    }
+}
 
 #[inline(always)]
 unsafe fn apply_narrow_neon<const UNITS: usize, const ADD: bool>(
@@ -22,9 +38,13 @@ unsafe fn apply_narrow_neon<const UNITS: usize, const ADD: bool>(
     ids: &[u32],
     offset: usize,
 ) {
+    let prefetch_next = offset + 16 * UNITS < FT_WIDTH;
     for &id in ids {
         unsafe {
             let row = table.add(id as usize * FT_WIDTH + offset);
+            if prefetch_next {
+                prefetch_l1(row.add(16 * UNITS));
+            }
             for j in 0..UNITS {
                 let w = vld1q_s8(row.add(16 * j));
                 let lo = vget_low_s8(w);
@@ -73,12 +93,9 @@ unsafe fn update_chunk_neon<const UNITS: usize>(
     start: usize,
 ) {
     unsafe {
-        let mut tile = [vdupq_n_s16(0); 24];
-        let tile = &mut tile[..2 * UNITS];
         let base_ptr = base.0.as_ptr().add(start);
-        for (j, t) in tile.iter_mut().enumerate() {
-            *t = vld1q_s16(base_ptr.add(8 * j));
-        }
+        let mut tile: [int16x8_t; 16] = std::array::from_fn(|j| vld1q_s16(base_ptr.add(8 * j)));
+        let tile = &mut tile[..2 * UNITS];
         let narrow = net.narrow.as_ptr();
         let threats = net.threats.as_ptr();
         apply_narrow_neon::<UNITS, true>(tile, narrow, d.narrow_plus, start);
@@ -97,15 +114,12 @@ unsafe fn update_chunk_neon<const UNITS: usize>(
 }
 
 pub unsafe fn update_rows(net: &Model, base: &AlignedRow, dst: &mut AlignedRow, d: &RowLists<'_>) {
-    const STEP: usize = 16 * NARROW_UNITS; // 192
-    const FULL: usize = (FT_WIDTH / STEP) * STEP; // 960
-    const REM_UNITS: usize = (FT_WIDTH - FULL) / 16; // 4
+    const STEP: usize = 16 * NARROW_UNITS; // 128
     let mut off = 0;
-    while off < FULL {
+    while off < FT_WIDTH {
         unsafe { update_chunk_neon::<NARROW_UNITS>(net, base, dst, d, off) };
         off += STEP;
     }
-    unsafe { update_chunk_neon::<REM_UNITS>(net, base, dst, d, FULL) };
 }
 
 pub unsafe fn has_wide_small(net: &Model, ids: &[u32]) -> bool {
@@ -241,16 +255,18 @@ pub unsafe fn sparse_forward(
     scale: i32,
 ) -> i32 {
     const BITS: [u16; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
-    let mut words = [0u32; L1_GROUPS];
-    let mut ids = [0u16; L1_GROUPS + 8];
+    let mut words = MaybeUninit::<[u32; L1_GROUPS]>::uninit();
+    let mut ids = MaybeUninit::<[u16; L1_GROUPS + 8]>::uninit();
     let mut count = 0usize;
 
     unsafe {
+        let words_ptr = words.as_mut_ptr().cast::<u32>();
+        let ids_ptr = ids.as_mut_ptr().cast::<u16>();
         let zero = vdupq_n_s8(0);
         let bits = vld1q_u16(BITS.as_ptr());
         let eight = vdupq_n_u16(8);
         let mut start = vdupq_n_u16(0);
-        let mut dst = words.as_mut_ptr().cast::<u8>();
+        let mut dst = words_ptr.cast::<u8>();
 
         for row in [us, them] {
             let v = row.0.as_ptr();
@@ -289,7 +305,7 @@ pub unsafe fn sparse_forward(
                 ));
                 let mask = vaddvq_u16(vandq_u16(vuzp1q_u16(n0, n1), bits)) as usize;
                 vst1q_u16(
-                    ids.as_mut_ptr().add(count),
+                    ids_ptr.add(count),
                     vaddq_u16(vld1q_u16(NNZ_OFFSETS[mask].as_ptr()), start),
                 );
                 count += mask.count_ones() as usize;
@@ -303,10 +319,10 @@ pub unsafe fn sparse_forward(
 
         let mut j = 0usize;
         while j + 1 < count {
-            let idx0 = usize::from(ids[j]);
-            let idx1 = usize::from(ids[j + 1]);
-            let x0 = vreinterpretq_s8_u32(vld1q_dup_u32(words.as_ptr().add(idx0)));
-            let x1 = vreinterpretq_s8_u32(vld1q_dup_u32(words.as_ptr().add(idx1)));
+            let idx0 = usize::from(*ids_ptr.add(j));
+            let idx1 = usize::from(*ids_ptr.add(j + 1));
+            let x0 = vreinterpretq_s8_u32(vld1q_dup_u32(words_ptr.add(idx0)));
+            let x1 = vreinterpretq_s8_u32(vld1q_dup_u32(words_ptr.add(idx1)));
             let w0 = work.weights.as_ptr().add(idx0 * (4 * L1_OUT));
             let w1 = work.weights.as_ptr().add(idx1 * (4 * L1_OUT));
             for r in 0..(L1_OUT / 4) {
@@ -316,24 +332,21 @@ pub unsafe fn sparse_forward(
             j += 2;
         }
         if j < count {
-            let idx = usize::from(ids[j]);
-            let x = vreinterpretq_s8_u32(vld1q_dup_u32(words.as_ptr().add(idx)));
+            let idx = usize::from(*ids_ptr.add(j));
+            let x = vreinterpretq_s8_u32(vld1q_dup_u32(words_ptr.add(idx)));
             let w = work.weights.as_ptr().add(idx * (4 * L1_OUT));
             for r in 0..(L1_OUT / 4) {
                 sums0[r] = dot4(sums0[r], vld1q_s8(w.add(16 * r)), x);
             }
         }
 
-        let mut a = [0i32; L1_OUT];
         for r in 0..(L1_OUT / 4) {
-            let v = vaddq_s32(sums0[r], sums1[r]);
-            vst1q_s32(a.as_mut_ptr().add(4 * r), v);
-            sums0[r] = v;
+            sums0[r] = vaddq_s32(sums0[r], sums1[r]);
         }
 
         work.calls = work.calls.wrapping_add(1);
         if work.calls.is_multiple_of(32) {
-            observe_sparse(h, work, &words);
+            observe_sparse(h, work, words.assume_init_ref());
         }
 
         // Fused L1 activation -> L2 -> L2 activation -> L3.
@@ -372,10 +385,16 @@ pub unsafe fn sparse_forward(
         for (i, &c) in concat.iter().enumerate() {
             dots[i & 1] = dot4(dots[i & 1], vld1q_s8(h.w3.as_ptr().add(16 * i)), c);
         }
-        let skip = (a[L1_OUT - 2] as u32).wrapping_sub(a[L1_OUT - 1] as u32);
+        let skip = (vgetq_lane_s32::<2>(sums0[3]) as u32)
+            .wrapping_sub(vgetq_lane_s32::<3>(sums0[3]) as u32);
         let score = (h.b3 as u32)
             .wrapping_add(skip)
-            .wrapping_add(vaddvq_s32(vaddq_s32(dots[0], dots[1])) as u32);
-        (score as i32) / scale
+            .wrapping_add(vaddvq_s32(vaddq_s32(dots[0], dots[1])) as u32)
+            as i32;
+        if scale == 28 {
+            score / 28
+        } else {
+            score / scale
+        }
     }
 }

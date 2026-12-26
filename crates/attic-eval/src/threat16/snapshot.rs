@@ -1,7 +1,10 @@
 //! Board snapshot (piece codes, occupancy, hands, and entering-king counts)
 //! used for position-to-position incremental feature differencing.
 
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    target_arch = "aarch64"
+)))]
 use attic_state::Square;
 use attic_state::board::pat;
 use attic_state::{Bitboard, Color, Hand, Position};
@@ -91,7 +94,36 @@ impl Snapshot {
     }
 
     #[inline]
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(target_arch = "aarch64")]
+    pub fn changed_codes(&self, other: &[u8; CODES]) -> Bitboard {
+        use std::arch::aarch64::*;
+        const BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        unsafe {
+            let bits = vld1q_u8(BITS.as_ptr());
+            let sp = self.codes.as_ptr();
+            let op = other.as_ptr();
+            let diff16 = |i: usize| -> u128 {
+                let a = vld1q_u8(sp.add(i));
+                let b = vld1q_u8(op.add(i));
+                let m = vandq_u8(vmvnq_u8(vceqq_u8(a, b)), bits);
+                u128::from(vaddv_u8(vget_low_u8(m))) | (u128::from(vaddv_u8(vget_high_u8(m))) << 8)
+            };
+            Bitboard::from_raw(
+                diff16(0)
+                    | (diff16(16) << 16)
+                    | (diff16(32) << 32)
+                    | (diff16(48) << 48)
+                    | (diff16(64) << 64)
+                    | (diff16(72) << 72),
+            )
+        }
+    }
+
+    #[inline]
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        target_arch = "aarch64"
+    )))]
     pub fn changed_codes(&self, other: &[u8; CODES]) -> Bitboard {
         const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
         const HIGH: u64 = 0x8080_8080_8080_8080;

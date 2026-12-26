@@ -1627,7 +1627,7 @@ impl<'a> QSearch<'a> {
             self.push_accumulator(pos, &acc_delta);
             let value = -self.qsearch(pos, ply + 1, -beta, -alpha);
             pos.undo_move(mv, undo);
-            self.restore_pending(pos);
+            self.restore_pending_if(pos, value < beta && !self.stopped);
             self.pop_accumulator();
 
             // An abort inside this child's subtree makes `value` untrustworthy,
@@ -3589,7 +3589,7 @@ impl QSearch<'_> {
                         );
                     }
                     pos.undo_move(mv, undo);
-                    self.restore_pending(pos);
+                    self.restore_pending_if(pos, value < prob_cut_beta || is_decisive(value));
                     self.pop_accumulator();
                     if value >= prob_cut_beta {
                         self.tt_store(
@@ -4065,7 +4065,7 @@ impl QSearch<'_> {
 
             // Step 19. Undo move.
             pos.undo_move(mv, undo);
-            self.restore_pending(pos);
+            self.restore_pending_if(pos, value < beta && !self.stopped);
             self.pop_accumulator();
 
             // A stop inside this move's subtree makes the returned value

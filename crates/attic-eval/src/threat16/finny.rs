@@ -77,7 +77,25 @@ impl Directory {
             m0 | (m1 << 4) | (m2 << 8) | (m3 << 12)
         };
 
-        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+        #[cfg(target_arch = "aarch64")]
+        let mut hit = unsafe {
+            use std::arch::aarch64::*;
+            const BITS: [u32; 4] = [1, 2, 4, 8];
+            let tag = vdupq_n_u64(key);
+            let bits = vld1q_u32(BITS.as_ptr());
+            let kp = self.keys.as_ptr();
+            let grp = |i: usize| -> u32 {
+                let c0 = vreinterpretq_u32_u64(vceqq_u64(tag, vld1q_u64(kp.add(i))));
+                let c1 = vreinterpretq_u32_u64(vceqq_u64(tag, vld1q_u64(kp.add(i + 2))));
+                vaddvq_u32(vandq_u32(vuzp1q_u32(c0, c1), bits))
+            };
+            grp(0) | (grp(4) << 4) | (grp(8) << 8) | (grp(12) << 12)
+        };
+
+        #[cfg(not(any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            target_arch = "aarch64"
+        )))]
         let mut hit = {
             let mut m = 0u32;
             for (i, &k) in self.keys.iter().enumerate() {
