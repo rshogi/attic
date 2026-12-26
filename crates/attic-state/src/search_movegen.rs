@@ -268,14 +268,21 @@ impl Group {
         all: bool,
         out: &mut Vec<ExtMove>,
     ) {
-        match self {
-            Group::Pawn => emit_pawn(from, targets, piece, all, out),
-            Group::Lance => emit_lance(from, targets, piece, all, out),
-            Group::Knight => emit_knight(from, targets, piece, out),
-            Group::Silver => emit_silver(from, targets, piece, out),
-            Group::BishopRook => emit_bishop_rook(from, targets, piece, all, out),
-            Group::GoldHdk { .. } => emit_plain_only(from, targets, piece, out),
+        if matches!(self, Group::Pawn) {
+            emit_pawn(from, targets, piece, all, out);
+            return;
         }
+        let room = 2 * targets.popcount() as usize;
+        append_with(out, room, |dst| unsafe {
+            match self {
+                Group::Pawn => unreachable!(),
+                Group::Lance => emit_lance(from, targets, piece, all, dst),
+                Group::Knight => emit_knight(from, targets, piece, dst),
+                Group::Silver => emit_silver(from, targets, piece, dst),
+                Group::BishopRook => emit_bishop_rook(from, targets, piece, all, dst),
+                Group::GoldHdk { .. } => emit_plain_only(from, targets, piece, dst),
+            }
+        });
     }
 }
 
@@ -306,8 +313,17 @@ trait GroupSpec {
         attacks_bb(from, piece, occ)
     }
 
-    /// The static counterpart of `Group::emit`.
-    fn emit(from: Square, targets: Bitboard, piece: Piece, all: bool, out: &mut Vec<ExtMove>);
+    /// The static counterpart of `Group::emit`, writing directly into `dst`.
+    ///
+    /// # Safety
+    /// `dst` must have writable capacity for at least `2 * targets.popcount()` moves.
+    unsafe fn emit(
+        from: Square,
+        targets: Bitboard,
+        piece: Piece,
+        all: bool,
+        dst: *mut ExtMove,
+    ) -> *mut ExtMove;
 }
 
 /// Zero-sized group markers, one per emission group. `GoldHdk` is const-generic
@@ -331,8 +347,15 @@ impl GroupSpec for LanceG {
     fn attacks(from: Square, piece: Piece, occ: Bitboard) -> Bitboard {
         crate::bitboard::lance_attacks(piece.color, from, occ)
     }
-    fn emit(from: Square, targets: Bitboard, piece: Piece, all: bool, out: &mut Vec<ExtMove>) {
-        emit_lance(from, targets, piece, all, out);
+    #[inline(always)]
+    unsafe fn emit(
+        from: Square,
+        targets: Bitboard,
+        piece: Piece,
+        all: bool,
+        dst: *mut ExtMove,
+    ) -> *mut ExtMove {
+        unsafe { emit_lance(from, targets, piece, all, dst) }
     }
 }
 
@@ -348,8 +371,15 @@ impl GroupSpec for KnightG {
     fn attacks(from: Square, piece: Piece, _occ: Bitboard) -> Bitboard {
         crate::bitboard::knight_attacks(piece.color, from)
     }
-    fn emit(from: Square, targets: Bitboard, piece: Piece, _all: bool, out: &mut Vec<ExtMove>) {
-        emit_knight(from, targets, piece, out);
+    #[inline(always)]
+    unsafe fn emit(
+        from: Square,
+        targets: Bitboard,
+        piece: Piece,
+        _all: bool,
+        dst: *mut ExtMove,
+    ) -> *mut ExtMove {
+        unsafe { emit_knight(from, targets, piece, dst) }
     }
 }
 
@@ -365,8 +395,15 @@ impl GroupSpec for SilverG {
     fn attacks(from: Square, piece: Piece, _occ: Bitboard) -> Bitboard {
         crate::bitboard::silver_attacks(piece.color, from)
     }
-    fn emit(from: Square, targets: Bitboard, piece: Piece, _all: bool, out: &mut Vec<ExtMove>) {
-        emit_silver(from, targets, piece, out);
+    #[inline(always)]
+    unsafe fn emit(
+        from: Square,
+        targets: Bitboard,
+        piece: Piece,
+        _all: bool,
+        dst: *mut ExtMove,
+    ) -> *mut ExtMove {
+        unsafe { emit_silver(from, targets, piece, dst) }
     }
 }
 
@@ -383,8 +420,15 @@ impl GroupSpec for BishopRookG {
             crate::bitboard::rook_attacks(from, occ)
         }
     }
-    fn emit(from: Square, targets: Bitboard, piece: Piece, all: bool, out: &mut Vec<ExtMove>) {
-        emit_bishop_rook(from, targets, piece, all, out);
+    #[inline(always)]
+    unsafe fn emit(
+        from: Square,
+        targets: Bitboard,
+        piece: Piece,
+        all: bool,
+        dst: *mut ExtMove,
+    ) -> *mut ExtMove {
+        unsafe { emit_bishop_rook(from, targets, piece, all, dst) }
     }
 }
 
@@ -412,41 +456,29 @@ impl<const KING: bool> GroupSpec for GoldHdkG<KING> {
         }
         bb
     }
-    fn emit(from: Square, targets: Bitboard, piece: Piece, _all: bool, out: &mut Vec<ExtMove>) {
-        emit_plain_only(from, targets, piece, out);
+    #[inline(always)]
+    unsafe fn emit(
+        from: Square,
+        targets: Bitboard,
+        piece: Piece,
+        _all: bool,
+        dst: *mut ExtMove,
+    ) -> *mut ExtMove {
+        unsafe { emit_plain_only(from, targets, piece, dst) }
     }
 }
 
-/// Iterate the side-to-move's group-`G` pieces by ascending square and emit
-/// their pseudo-moves onto the `target` squares. `all` is the
-/// `GenerateAllLegalMoves` flag, which widens the suppressed non-promotions.
+/// Emit one piece group's moves directly into `dst`, using precomputed `occ`
+/// and destination `mask`.
 #[inline(always)]
-fn emit_group<G: GroupSpec>(
+unsafe fn emit_group_into<G: GroupSpec>(
     board: &Board,
     stm: Color,
-    target: Target,
+    occ: Bitboard,
+    mask: Bitboard,
     all: bool,
-    out: &mut Vec<ExtMove>,
-) {
-    emit_group_masked::<G>(board, stm, target, ALL_SQUARES, all, out);
-}
-
-/// [`emit_group`] with the destinations additionally intersected with
-/// `restrict` — the reference `target2` mask, interpose-or-capture-the-checker.
-/// Because `restrict` only removes destinations, the emitted moves stay a
-/// subsequence of the unrestricted emission.
-#[inline(always)]
-fn emit_group_masked<G: GroupSpec>(
-    board: &Board,
-    stm: Color,
-    target: Target,
-    restrict: Bitboard,
-    all: bool,
-    out: &mut Vec<ExtMove>,
-) {
-    let occ = board.occupied();
-    // The destination mask is the same for every piece of the group.
-    let mask = target_mask(board, stm, target) & restrict;
+    mut dst: *mut ExtMove,
+) -> *mut ExtMove {
     for from in G::pieces(board, stm).squares() {
         let piece = G::piece(board, stm, from);
         let targets = G::attacks(from, piece, occ) & mask;
@@ -454,33 +486,49 @@ fn emit_group_masked<G: GroupSpec>(
         if targets.is_empty() {
             continue;
         }
-        G::emit(from, targets, piece, all, out);
+        dst = unsafe { G::emit(from, targets, piece, all, dst) };
     }
+    dst
 }
 
-/// The pawn group of [`emit_group_masked`], generated in bulk: every pawn steps
-/// exactly one square, so all the destinations come out of one shift of the pawn
-/// set instead of one table lookup per pawn.
-///
-/// The emission is the same list: a pawn's destination is the only square it
-/// attacks, so the destinations and the pawns correspond one to one, and both
-/// ascend together (the pawn's index is its destination's, plus or minus one).
+/// The pawn group emitted in bulk directly into `dst`.
 #[inline(always)]
-fn emit_pawns(
+unsafe fn emit_pawns_into(
+    board: &Board,
+    stm: Color,
+    mask: Bitboard,
+    all: bool,
+    dst: *mut ExtMove,
+) -> *mut ExtMove {
+    let targets = board.pieces_pattern(stm, pat::PAWN).pawn_advance(stm) & mask;
+    if targets.is_empty() {
+        return dst;
+    }
+    unsafe { emit_pawns_bulk(targets, stm, all, dst) }
+}
+
+/// Emit all six board-piece groups with a single `Vec::reserve` and `set_len`.
+#[inline(always)]
+fn emit_piece_groups<const KING: bool>(
     board: &Board,
     stm: Color,
     target: Target,
     restrict: Bitboard,
     all: bool,
+    room: usize,
     out: &mut Vec<ExtMove>,
 ) {
+    let occ = board.occupied();
     let mask = target_mask(board, stm, target) & restrict;
-    let targets = board.pieces_pattern(stm, pat::PAWN).pawn_advance(stm) & mask;
-    // Most positions have no pawn capture, or pawn move, to make here.
-    if targets.is_empty() {
-        return;
-    }
-    emit_pawns_bulk(targets, stm, all, out);
+    append_with(out, room, |mut dst| unsafe {
+        dst = emit_pawns_into(board, stm, mask, all, dst);
+        dst = emit_group_into::<LanceG>(board, stm, occ, mask, all, dst);
+        dst = emit_group_into::<KnightG>(board, stm, occ, mask, all, dst);
+        dst = emit_group_into::<SilverG>(board, stm, occ, mask, all, dst);
+        dst = emit_group_into::<BishopRookG>(board, stm, occ, mask, all, dst);
+        dst = emit_group_into::<GoldHdkG<KING>>(board, stm, occ, mask, all, dst);
+        dst
+    });
 }
 
 /// A 0..81 scan form of [`emit_group`], sharing no code with the production
@@ -1247,12 +1295,9 @@ impl Position {
     pub fn generate_captures(&self, all: bool, out: &mut Vec<ExtMove>) {
         let board = self.board();
         let stm = self.side_to_move();
-        emit_pawns(board, stm, Target::Captures, ALL_SQUARES, all, out);
-        emit_group::<LanceG>(board, stm, Target::Captures, all, out);
-        emit_group::<KnightG>(board, stm, Target::Captures, all, out);
-        emit_group::<SilverG>(board, stm, Target::Captures, all, out);
-        emit_group::<BishopRookG>(board, stm, Target::Captures, all, out);
-        emit_group::<GoldHdkG<true>>(board, stm, Target::Captures, all, out);
+        // Each piece attacks at most 8 enemy squares (x2 for promo+plain).
+        let room = 16 * board.pieces_color(stm).popcount() as usize;
+        emit_piece_groups::<true>(board, stm, Target::Captures, ALL_SQUARES, all, room, out);
     }
 
     /// Append the pseudo-legal `QUIETS` candidates to `out`: non-capturing
@@ -1265,12 +1310,9 @@ impl Position {
     pub fn generate_quiets(&self, all: bool, out: &mut Vec<ExtMove>) {
         let board = self.board();
         let stm = self.side_to_move();
-        emit_pawns(board, stm, Target::Quiets, ALL_SQUARES, all, out);
-        emit_group::<LanceG>(board, stm, Target::Quiets, all, out);
-        emit_group::<KnightG>(board, stm, Target::Quiets, all, out);
-        emit_group::<SilverG>(board, stm, Target::Quiets, all, out);
-        emit_group::<BishopRookG>(board, stm, Target::Quiets, all, out);
-        emit_group::<GoldHdkG<true>>(board, stm, Target::Quiets, all, out);
+        // Each piece reaches at most 16 destinations (x2 for promo+plain).
+        let room = 32 * board.pieces_color(stm).popcount() as usize;
+        emit_piece_groups::<true>(board, stm, Target::Quiets, ALL_SQUARES, all, room, out);
         self.emit_drops(out);
     }
 
@@ -1314,7 +1356,9 @@ impl Position {
         // King moves first.
         let king_targets = reachable(board, ksq, king, Target::BlockOrCapture) & !slider_attacks;
         if !king_targets.is_empty() {
-            emit_plain_only(ksq, king_targets, king, out);
+            append_with(out, 8, |dst| unsafe {
+                emit_plain_only(ksq, king_targets, king, dst)
+            });
         }
 
         // Under double check only king moves evade.
@@ -1331,12 +1375,8 @@ impl Position {
         let target2 = target1 | Bitboard::from_square(checksq); // + capture the checker
 
         // The gold-group excludes the king, already emitted above.
-        emit_pawns(board, stm, Target::BlockOrCapture, target2, all, out);
-        emit_group_masked::<LanceG>(board, stm, Target::BlockOrCapture, target2, all, out);
-        emit_group_masked::<KnightG>(board, stm, Target::BlockOrCapture, target2, all, out);
-        emit_group_masked::<SilverG>(board, stm, Target::BlockOrCapture, target2, all, out);
-        emit_group_masked::<BishopRookG>(board, stm, Target::BlockOrCapture, target2, all, out);
-        emit_group_masked::<GoldHdkG<false>>(board, stm, Target::BlockOrCapture, target2, all, out);
+        let room = 2 * target2.popcount() as usize * board.pieces_color(stm).popcount() as usize;
+        emit_piece_groups::<false>(board, stm, Target::BlockOrCapture, target2, all, room, out);
 
         // Interposition drops last.
         self.emit_drops_masked(target1, out);
@@ -1352,12 +1392,16 @@ impl Position {
     pub fn generate_non_evasions(&self, all: bool, out: &mut Vec<ExtMove>) {
         let board = self.board();
         let stm = self.side_to_move();
-        emit_pawns(board, stm, Target::BlockOrCapture, ALL_SQUARES, all, out);
-        emit_group::<LanceG>(board, stm, Target::BlockOrCapture, all, out);
-        emit_group::<KnightG>(board, stm, Target::BlockOrCapture, all, out);
-        emit_group::<SilverG>(board, stm, Target::BlockOrCapture, all, out);
-        emit_group::<BishopRookG>(board, stm, Target::BlockOrCapture, all, out);
-        emit_group::<GoldHdkG<true>>(board, stm, Target::BlockOrCapture, all, out);
+        let room = 32 * board.pieces_color(stm).popcount() as usize;
+        emit_piece_groups::<true>(
+            board,
+            stm,
+            Target::BlockOrCapture,
+            ALL_SQUARES,
+            all,
+            room,
+            out,
+        );
         self.emit_drops(out);
     }
 
