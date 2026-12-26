@@ -19,6 +19,7 @@
     { "feature": "sfnn_halfkahm2txd_768_15_32_k3k3",         "ci": "sfnn-txd768",        "release": "txd768",     "wasm": "txd768" },
     { "feature": "p2nnue_halfkahm_1024_15_32_opn_kh",        "ci": "p2nnue-1024-opn-kh", "release": "opnkh1024",  "wasm": "opnkh1024" },
     { "feature": "sfnn_halfkahm2_threat_1024_32_32_progress8", "ci": "threat32",         "release": "threat32",   "wasm": "threat32" },
+    { "feature": "sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3", "ci": "threat16", "release": null,         "wasm": null },
     { "feature": "aonly_1024_i8_progress8",                  "ci": "aonly-1024",         "release": "aonly1024",  "wasm": "aonly1024" }
   ],
   "parity": { "name": "yaneuraou-parity", "network": "nnue-kp", "extra_feature": "ref_check_time", "test_profile": "parity" },

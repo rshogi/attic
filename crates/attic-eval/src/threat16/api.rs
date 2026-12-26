@@ -1,0 +1,172 @@
+//! Search-facing accumulator, cache, and no-op move delta types for the merged-threat
+//! 1024x16x64 evaluator.
+//!
+//! Uses the same deferred position-diff accumulator interface as `threat32` and `HalfKPE9`:
+//! `do_move` records only the nearest materialized ancestor, and `derive_into_cached` computes
+//! the accumulator on demand when a node evaluates.
+
+use attic_state::{Color, Move, Position};
+
+use super::Threat16Network;
+use super::finny::Finny;
+use super::incremental::{State, Status};
+use super::snapshot::kings_of;
+
+#[derive(Debug, Clone)]
+pub struct Accumulator {
+    state: Box<State>,
+}
+
+impl Default for Accumulator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Accumulator {
+    pub fn new() -> Self {
+        Self {
+            state: Box::new(State::EMPTY),
+        }
+    }
+
+    pub(super) fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn refresh(&mut self, net: &Threat16Network, pos: &Position) {
+        self.state.refresh(&net.model, pos);
+    }
+
+    pub fn update_after_move(&self, net: &Threat16Network, pos: &mut Position, mv: Move) -> Self {
+        let undo = pos.do_move(mv);
+        let mut next = Accumulator::new();
+        State::derive_with(&self.state, &mut next.state, &net.model, pos, None);
+        pos.undo_move(mv, undo);
+        next
+    }
+
+    /// Derives `dst` for `post_pos` from `src`, also checking any residual same-ply state in
+    /// `dst` and the 16-way king-pair directory + per-side cache inside `cache`.
+    pub fn derive_into_cached(
+        src: &Accumulator,
+        dst: &mut Accumulator,
+        net: &Threat16Network,
+        post_pos: &Position,
+        _delta: &MoveDelta,
+        cache: &mut FinnyCache,
+    ) {
+        let mut source = src.state.as_ref();
+        if dst.state.status == Status::Valid
+            && dst.state.model_id == net.model.id
+            && let Some(kings) = kings_of(post_pos)
+            && dst.state.kings == kings
+        {
+            let dist = |s: &State| {
+                s.snapshot
+                    .changed_codes(post_pos.board().threat_codes())
+                    .popcount()
+            };
+            let d = if src.state.status == Status::Valid
+                && src.state.model_id == net.model.id
+                && src.state.kings == kings
+            {
+                dist(source)
+            } else {
+                7
+            };
+            if d > 2 && dist(&dst.state) < d.min(7) {
+                if dst.state.snapshot.hands
+                    == [*post_pos.hand(Color::Black), *post_pos.hand(Color::White)]
+                    && &dst.state.snapshot.codes == post_pos.board().threat_codes()
+                {
+                    // Exact match: keep `accs` and `ek_state`, only update entering-king bucket if stm changed.
+                    if let Some(ek_b) =
+                        super::pieces::entering_bucket(kings, post_pos.side_to_move())
+                    {
+                        dst.state.progress.bucket = ek_b;
+                        dst.state.progress.units = 0;
+                    }
+                    return;
+                }
+                let old = cache.1.get_or_insert_with(|| Box::new(State::EMPTY));
+                std::mem::swap(old, &mut dst.state);
+                source = old;
+            }
+        }
+        State::derive_with(
+            source,
+            &mut dst.state,
+            &net.model,
+            post_pos,
+            Some(&mut cache.0),
+        );
+    }
+
+    /// Whether this child accumulator can be used to restore an unevaluated parent at `pos`.
+    pub fn can_restore(&self, pos: &Position, net: &Threat16Network) -> bool {
+        self.state.model_id == net.model.id
+            && self.state.status == Status::Valid
+            && Some(self.state.kings) == kings_of(pos)
+    }
+
+    #[inline]
+    pub fn derive_incremental(
+        _src: &Accumulator,
+        _dst: &mut Accumulator,
+        _net: &Threat16Network,
+        _delta: &MoveDelta,
+    ) {
+        unreachable!("threat16 never queues a lazy accumulator delta");
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct FinnyCache(Finny, Option<Box<State>>);
+
+impl std::fmt::Debug for FinnyCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FinnyCache").finish_non_exhaustive()
+    }
+}
+
+impl FinnyCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PerspectiveDelta;
+
+impl PerspectiveDelta {
+    pub fn removed(&self) -> &[u32] {
+        &[]
+    }
+
+    pub fn added(&self) -> &[u32] {
+        &[]
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MoveDelta;
+
+impl MoveDelta {
+    pub const EMPTY: Self = Self;
+
+    #[inline]
+    pub fn is_both_incremental(&self) -> bool {
+        false
+    }
+
+    #[inline]
+    pub fn half(&self, _perspective: Color) -> Option<&PerspectiveDelta> {
+        None
+    }
+
+    #[inline]
+    pub fn from_move(_pos: &Position, _mv: Move) -> Self {
+        Self
+    }
+}

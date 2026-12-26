@@ -23,7 +23,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
     feature = "sfnn_threat",
     feature = "sfnn_txd",
     feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "threat16"
 )))]
 pub const FV_SCALE_DEFAULT: i32 = 16;
 
@@ -42,9 +43,11 @@ pub const FV_SCALE_DEFAULT: i32 = 26;
 #[cfg(feature = "p2nnue")]
 pub const FV_SCALE_DEFAULT: i32 = 28;
 
-/// Threat32's. Its evaluator divides by a fixed 28 (`crate::threat32::OUTPUT_SCALE`) and,
-/// like the reference, never reads this; the option is still accepted.
-#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+/// Threat32 and merged-threat 1024x16x64 default (`FV_SCALE = 28`).
+#[cfg(any(
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "threat16"
+))]
 pub const FV_SCALE_DEFAULT: i32 = 28;
 
 static FV_SCALE: AtomicI32 = AtomicI32::new(FV_SCALE_DEFAULT);

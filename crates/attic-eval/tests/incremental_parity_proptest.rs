@@ -32,13 +32,7 @@
 // container, not YaneuraOu's `eval/nn.bin`; `sym_network.rs` is their test. The hand-crafted shapes have no
 // accumulator to keep in step and no file at all; `hce_golden.rs` is theirs.
 // The A-only shape has its own package file too; `aonly_incremental.rs` is its test.
-#![cfg(not(any(
-    feature = "sym",
-    feature = "hce",
-    feature = "p2nnue",
-    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
-    feature = "aonly"
-)))]
+#![cfg(not(feature = "standalone_eval"))]
 
 use std::path::PathBuf;
 use std::sync::OnceLock;

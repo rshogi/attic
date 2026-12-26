@@ -44,6 +44,7 @@ sfnn_halfkahm2_threat_1024_32_32_progress8 = [
     "attic-eval/sfnn_halfkahm2_threat_1024_32_32_progress8",
     "attic-state/sfnn_halfkahm2_threat_1024_32_32_progress8",
     "attic-storage/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "lazy_diff_acc",
     "yo10",
     "quick-draw",
     "ref_check_time",
@@ -52,6 +53,14 @@ sfnn_halfkahm2_threat_1024_32_32_progress8 = [
 # The A-only network (1024 lanes, i8 weights, eight progress buckets), one `EvalDir/nn.bin`
 # package. Its own evaluator (attic-eval `aonly`) under the standard 10.00beta search.
 aonly_1024_i8_progress8 = ["attic-eval/aonly_1024_i8_progress8", "aonly", "yo10"]
+# HalfKaHmMerged + Full Threat DenseConcat 1024x16x64 (11 buckets: 8 progress + 3 entering-king)
+# under the standard 10.00beta search with generic deferred position-diff accumulators.
+sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3 = [
+    "attic-eval/sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3",
+    "lazy_diff_acc",
+    "no_synthetic_net",
+    "yo10",
+]
 nnue_kp_256x2_32_32 = ["attic-eval/nnue_kp_256x2_32_32", "yo10"]
 nnue_kp_128x2_32_32 = ["attic-eval/nnue_kp_128x2_32_32", "yo10"]
 nnue_halfkp_256x2_32_32 = ["attic-eval/nnue_halfkp_256x2_32_32", "yo10"]
@@ -59,7 +68,7 @@ nnue_halfkp_128x2_32_32 = ["attic-eval/nnue_halfkp_128x2_32_32", "yo10"]
 nnue_halfkp_768x2_16_64 = ["attic-eval/nnue_halfkp_768x2_16_64", "yo10"]
 nnue_halfkp_1024x2_8_32 = ["attic-eval/nnue_halfkp_1024x2_8_32", "yo10"]
 nnue_halfkp_512x2_8_64 = ["attic-eval/nnue_halfkp_512x2_8_64", "yo10"]
-nnue_halfkpe9_256x2_32_32 = ["attic-eval/nnue_halfkpe9_256x2_32_32", "nnue_halfkpe9", "yo10"]
+nnue_halfkpe9_256x2_32_32 = ["attic-eval/nnue_halfkpe9_256x2_32_32", "nnue_halfkpe9", "lazy_diff_acc", "yo10"]
 synn_token_128x2_32_32 = ["attic-eval/synn_token_128x2_32_32", "sym", "yo10"]
 synn_kp_128x2_32_32 = ["attic-eval/synn_kp_128x2_32_32", "sym", "yo10"]
 synn_kp_256x2_32_32 = ["attic-eval/synn_kp_256x2_32_32", "sym", "yo10"]
@@ -105,6 +114,9 @@ rijin = ["attic-state/rijin"]
 p2nnue = ["attic-storage/tt-v940", "no_synthetic_net"]
 #   aonly           the A-only shape: its accumulator tracks its own lazy state
 aonly = ["no_synthetic_net"]
+#   lazy_diff_acc   evaluators whose accumulator is derived lazily from the nearest
+#                   materialized ancestor by position difference (no per-move delta queue)
+lazy_diff_acc = []
 sym = ["no_synthetic_net"]
 hce = ["no_synthetic_net"]
 #   no_synthetic_net  every shape `NnueNetworkBuilder` cannot build a network for; the

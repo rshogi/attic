@@ -39,6 +39,10 @@ sfnn_halfkahm2_threat_1024_32_32_progress8 = [
     "ref_check_time",
 ]
 aonly_1024_i8_progress8 = ["attic-search/aonly_1024_i8_progress8", "yo10"]
+sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3 = [
+    "attic-search/sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3",
+    "yo10",
+]
 nnue_kp_256x2_32_32 = ["attic-search/nnue_kp_256x2_32_32", "yo10"]
 nnue_kp_128x2_32_32 = ["attic-search/nnue_kp_128x2_32_32", "yo10"]
 nnue_halfkp_256x2_32_32 = ["attic-search/nnue_halfkp_256x2_32_32", "yo10"]

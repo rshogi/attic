@@ -60,7 +60,7 @@ pub(crate) fn pattern_of(piece: Piece) -> usize {
     PATTERN_OF_CODE[piece.code()] as usize
 }
 
-#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+#[cfg(feature = "board_piece_codes")]
 static YO_CODE: [u8; Piece::CODES] = {
     let mut table = [0u8; Piece::CODES];
     let mut code = 0;
@@ -101,7 +101,7 @@ static YO_CODE: [u8; Piece::CODES] = {
 pub struct Board {
     squares: [Option<Piece>; Square::COUNT],
     /// 駒を置き換えるときだけ更新する。末尾7バイトは常にゼロ。
-    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[cfg(feature = "board_piece_codes")]
     threat_codes: [u8; 88],
     /// Every occupied square.
     occupied: Bitboard,
@@ -125,7 +125,7 @@ impl Board {
     pub const fn empty() -> Self {
         Self {
             squares: [None; Square::COUNT],
-            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            #[cfg(feature = "board_piece_codes")]
             threat_codes: [0; 88],
             occupied: Bitboard::EMPTY,
             by_color: [Bitboard::EMPTY; Color::COUNT],
@@ -137,7 +137,7 @@ impl Board {
         self.squares[sq.index() as usize]
     }
 
-    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[cfg(feature = "board_piece_codes")]
     #[inline]
     pub fn threat_codes(&self) -> &[u8; 88] {
         &self.threat_codes
@@ -149,7 +149,7 @@ impl Board {
             self.toggle_sets(old, sq);
         }
         self.squares[i] = piece;
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        #[cfg(feature = "board_piece_codes")]
         {
             self.threat_codes[i] = piece.map_or(0, |pc| YO_CODE[pc.code()]);
         }

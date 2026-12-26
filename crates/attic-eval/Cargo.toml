@@ -81,10 +81,20 @@ p2nnue_halfkahm_1024_15_32_opn_kh = ["p2nnue"]
 sfnn_halfkahm2_threat_1024_32_32_progress8 = [
     "dep:sha2",
     "dep:serde_json",
+    "standalone_eval",
     "yo10",
     "quick-draw",
     "attic-state/sfnn_halfkahm2_threat_1024_32_32_progress8",
     "attic-storage/sfnn_halfkahm2_threat_1024_32_32_progress8",
+]
+# HalfKaHmMerged (102,504 piece + entering-king state rows) + Full Threat (216,720 i8 rows)
+# + DenseConcat 1024 -> 16 -> 64 -> 1 with 11 buckets (8 progress + 3 entering-king).
+# Reads `EvalDir/nn.bin` (version 0x7AF32F21) and `EvalDir/progress.bin` (125,388 f64s).
+# See `src/threat16/`.
+sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3 = [
+    "threat16",
+    "yo10",
+    "attic-state/board_piece_codes",
 ]
 # The A-only network (`aonly1024_i8_progress8_v1`, the format of rsshogi-nnue-mini):
 # 2,344 piece-square rows that no king position enters, 1024 lanes of `i8` weights a
@@ -152,23 +162,28 @@ sfnn_progress_ek = ["sfnn_progress"]
 # K-A2 progress-only shapes used by TuyouraOu 11 Micro and Mini.
 sfnn_ka2 = ["sfnn_progress"]
 sfnn_threat = ["sfnn"]
+# Internal: evaluators that supply their own `NnueNetwork` / `Accumulator` outside the
+# shared SFNN/NNUE arena (`sym`, `hce`, `p2nnue`, `threat32`, `aonly`, `threat16`).
+standalone_eval = []
 # Internal: the p2shogi shape. Not an SFNN shape: its own reader, accumulator and
 # forward pass, behind the names the search binds to (like `sym` and `hce`).
-p2nnue = ["attic-state/p2-repetition"]
+p2nnue = ["attic-state/p2-repetition", "standalone_eval"]
 sfnn_txd = ["sfnn"]
 # Internal: the A-only shape. Not an SFNN shape: its own reader, accumulator and forward
 # pass, behind the names the search binds to (like `p2nnue`).
-aonly = []
+aonly = ["standalone_eval"]
+# Internal: HalfKaHmMerged + Full Threat DenseConcat 1024x16x64 (11-bucket) evaluator.
+threat16 = ["standalone_eval"]
 nnue_standard = []
 nnue_kp = []
 nnue_halfkp = []
 nnue_halfkpe9 = []
-sym = []
+sym = ["standalone_eval"]
 sym_kp = ["sym"]
 sym_halfkp = ["sym"]
 sym_hm = []
 sym_token = ["sym"]
-hce = []
+hce = ["standalone_eval"]
 # Manaka's own shapes: `SYNN`, SYM's sums behind NNUE's arithmetic. They read the
 # `nn.bin` container, with an architecture string that leads with `Features=` and
 # says `ClipScaled` and `ClippedReLU` where a SYM net says `RmsNormScaled` and `ReLU`:
