@@ -10,6 +10,8 @@ mod avx2;
 mod avx2_update;
 #[cfg(target_arch = "aarch64")]
 mod neon;
+#[cfg(target_arch = "aarch64")]
+mod neon_update;
 pub mod scalar;
 
 use std::cell::UnsafeCell;

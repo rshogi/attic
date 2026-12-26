@@ -1,5 +1,7 @@
 //! HalfKaHmMerged piece + entering-king state feature extraction and incremental diffing.
 
+use std::mem::MaybeUninit;
+
 use attic_state::{Bitboard, Hand, PieceKind, Position};
 
 use super::model::{
@@ -12,12 +14,12 @@ use super::progress::{
 pub use super::progress::{EkCounts, ProgressState, count_ek, entering_bucket};
 use super::snapshot::{Snapshot, inv, mir};
 
-const MIRROR_TABLE: [[usize; SQ_NB]; 2] = {
-    let mut t = [[0usize; SQ_NB]; 2];
+const MIRROR_TABLE: [[u8; SQ_NB]; 2] = {
+    let mut t = [[0u8; SQ_NB]; 2];
     let mut i = 0;
     while i < SQ_NB {
-        t[0][i] = i;
-        t[1][i] = mir(i);
+        t[0][i] = i as u8;
+        t[1][i] = mir(i) as u8;
         i += 1;
     }
     t
@@ -31,6 +33,20 @@ const fn split_offset(code: u8) -> usize {
         810 + 162 * (pt - 9)
     } else {
         0
+    }
+}
+
+#[inline]
+fn append_mask_uninit(
+    rows: &mut [MaybeUninit<u32>; MAX_PIECE_FEATURES],
+    count: &mut usize,
+    mut mask: u64,
+) {
+    while mask != 0 {
+        let bit = mask.trailing_zeros();
+        mask &= mask - 1;
+        rows[*count].write(EK_STATE_BASE as u32 + bit);
+        *count += 1;
     }
 }
 
@@ -62,8 +78,8 @@ pub fn piece_features(
     let wk_inv = inv(kings[1]);
     let map_b = &MIRROR_TABLE[usize::from(bk >= 45)];
     let map_w = &MIRROR_TABLE[usize::from(wk_inv >= 45)];
-    let base_b = (map_b[bk] * KING_STRIDE) as u32;
-    let base_w = (map_w[wk_inv] * KING_STRIDE) as u32;
+    let base_b = (usize::from(map_b[bk]) * KING_STRIDE) as u32;
+    let base_w = (usize::from(map_w[wk_inv]) * KING_STRIDE) as u32;
 
     let ek_bucket = entering_bucket_from(bk, wk_inv, pos.side_to_move());
     let use_units = ek_bucket.is_none() && !net.progress_units.is_empty();
@@ -84,15 +100,15 @@ pub fn piece_features(
         let s = usize::from(sq.index());
         let code = snapshot.codes[s];
         if (code & 15) == 8 {
-            rows[0][count] = base_b + (KING_STRIDE - 81 + map_b[s]) as u32;
-            rows[1][count] = base_w + (KING_STRIDE - 81 + map_w[inv(s)]) as u32;
+            rows[0][count] = base_b + (KING_STRIDE - 81 + usize::from(map_b[s])) as u32;
+            rows[1][count] = base_w + (KING_STRIDE - 81 + usize::from(map_w[inv(s)])) as u32;
             count += 1;
         } else {
             let (fb, fw) = BOARD_INDEX[usize::from(code)];
             let (fb, fw) = (usize::from(fb), usize::from(fw));
             let off = split_offset(code);
-            rows[0][count] = base_b + (fb + off + map_b[s]) as u32;
-            rows[1][count] = base_w + (fw + off + map_w[inv(s)]) as u32;
+            rows[0][count] = base_b + (fb + off + usize::from(map_b[s])) as u32;
+            rows[1][count] = base_w + (fw + off + usize::from(map_w[inv(s)])) as u32;
             count += 1;
             if use_units {
                 units = units.wrapping_add(bu[fb + s]).wrapping_add(wu[fw + inv(s)]);
@@ -152,30 +168,34 @@ pub fn piece_features(
     }
 }
 
-#[derive(Clone, Copy)]
 pub struct PieceChanges {
-    pub plus: [u32; MAX_PIECE_FEATURES],
-    pub minus: [u32; MAX_PIECE_FEATURES],
+    pub plus: [MaybeUninit<u32>; MAX_PIECE_FEATURES],
+    pub minus: [MaybeUninit<u32>; MAX_PIECE_FEATURES],
     pub added: usize,
     pub removed: usize,
 }
 
 impl PieceChanges {
-    pub const EMPTY: Self = Self {
-        plus: [0; MAX_PIECE_FEATURES],
-        minus: [0; MAX_PIECE_FEATURES],
-        added: 0,
-        removed: 0,
-    };
+    #[inline]
+    pub const fn uninit() -> Self {
+        Self {
+            plus: [MaybeUninit::uninit(); MAX_PIECE_FEATURES],
+            minus: [MaybeUninit::uninit(); MAX_PIECE_FEATURES],
+            added: 0,
+            removed: 0,
+        }
+    }
 
     #[inline]
     pub fn added_slice(&self) -> &[u32] {
-        &self.plus[..self.added]
+        // SAFETY: `plus[..added]` is initialized before slicing.
+        unsafe { std::slice::from_raw_parts(self.plus.as_ptr().cast::<u32>(), self.added) }
     }
 
     #[inline]
     pub fn removed_slice(&self) -> &[u32] {
-        &self.minus[..self.removed]
+        // SAFETY: `minus[..removed]` is initialized before slicing.
+        unsafe { std::slice::from_raw_parts(self.minus.as_ptr().cast::<u32>(), self.removed) }
     }
 }
 
@@ -195,8 +215,8 @@ pub fn changed_pieces<const ROWS_ONLY: bool>(
     let wk_inv = inv(kings[1]);
     let map_b = &MIRROR_TABLE[usize::from(bk >= 45)];
     let map_w = &MIRROR_TABLE[usize::from(wk_inv >= 45)];
-    let base_b = (map_b[bk] * KING_STRIDE) as u32;
-    let base_w = (map_w[wk_inv] * KING_STRIDE) as u32;
+    let base_b = (usize::from(map_b[bk]) * KING_STRIDE) as u32;
+    let base_w = (usize::from(map_w[wk_inv]) * KING_STRIDE) as u32;
 
     let ek_bucket = entering_bucket_from(bk, wk_inv, pos.side_to_move());
     let fast = !ROWS_ONLY && ek_bucket.is_none() && !net.progress_units.is_empty();
@@ -222,13 +242,13 @@ pub fn changed_pieces<const ROWS_ONLY: bool>(
                 0
             };
             if $add {
-                diff[0].plus[added] = base_b + ($b) as u32;
-                diff[1].plus[added] = base_w + ($w) as u32;
+                diff[0].plus[added].write(base_b + ($b) as u32);
+                diff[1].plus[added].write(base_w + ($w) as u32);
                 added += 1;
                 units = units.wrapping_add(val);
             } else {
-                diff[0].minus[removed] = base_b + ($b) as u32;
-                diff[1].minus[removed] = base_w + ($w) as u32;
+                diff[0].minus[removed].write(base_b + ($b) as u32);
+                diff[1].minus[removed].write(base_w + ($w) as u32);
                 removed += 1;
                 units = units.wrapping_sub(val);
             }
@@ -248,8 +268,8 @@ pub fn changed_pieces<const ROWS_ONLY: bool>(
             if ROWS_ONLY && (old_pc & 15) == 8 {
                 update_row!(
                     false,
-                    KING_STRIDE - 81 + map_b[s],
-                    KING_STRIDE - 81 + map_w[inv(s)],
+                    KING_STRIDE - 81 + usize::from(map_b[s]),
+                    KING_STRIDE - 81 + usize::from(map_w[inv(s)]),
                     0,
                     0
                 );
@@ -259,8 +279,8 @@ pub fn changed_pieces<const ROWS_ONLY: bool>(
                 let off = split_offset(old_pc);
                 update_row!(
                     false,
-                    fb + off + map_b[s],
-                    fw + off + map_w[inv(s)],
+                    fb + off + usize::from(map_b[s]),
+                    fw + off + usize::from(map_w[inv(s)]),
                     fb + s,
                     fw + inv(s)
                 );
@@ -270,8 +290,8 @@ pub fn changed_pieces<const ROWS_ONLY: bool>(
             if ROWS_ONLY && (new_pc & 15) == 8 {
                 update_row!(
                     true,
-                    KING_STRIDE - 81 + map_b[s],
-                    KING_STRIDE - 81 + map_w[inv(s)],
+                    KING_STRIDE - 81 + usize::from(map_b[s]),
+                    KING_STRIDE - 81 + usize::from(map_w[inv(s)]),
                     0,
                     0
                 );
@@ -281,8 +301,8 @@ pub fn changed_pieces<const ROWS_ONLY: bool>(
                 let off = split_offset(new_pc);
                 update_row!(
                     true,
-                    fb + off + map_b[s],
-                    fw + off + map_w[inv(s)],
+                    fb + off + usize::from(map_b[s]),
+                    fw + off + usize::from(map_w[inv(s)]),
                     fb + s,
                     fw + inv(s)
                 );
@@ -331,8 +351,8 @@ pub fn changed_pieces<const ROWS_ONLY: bool>(
         for (c, side) in diff.iter_mut().enumerate() {
             let before = ek_mask(old.ek_state, c);
             let after = ek_mask(ek, c);
-            append_mask(&mut side.minus, &mut side.removed, before & !after);
-            append_mask(&mut side.plus, &mut side.added, after & !before);
+            append_mask_uninit(&mut side.minus, &mut side.removed, before & !after);
+            append_mask_uninit(&mut side.plus, &mut side.added, after & !before);
         }
     }
 

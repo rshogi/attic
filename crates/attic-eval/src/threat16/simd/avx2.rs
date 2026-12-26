@@ -1,12 +1,51 @@
-//! AVX2 forward-pass kernels for DenseConcat 1024x16x64:
+//! AVX2 / AVX-VNNI forward-pass kernels for DenseConcat 1024x16x64:
 //! runtime-adaptive 16-input block permutation (`LocalSparse`), sparse 4-byte group
 //! L1 accumulation, and register-resident fused L1 activation -> L2 -> L2 activation -> L3.
 
 use std::arch::x86_64::*;
+use std::mem::MaybeUninit;
 
 use super::super::model::{AlignedRow, HALF_FT, Head, L1_GROUPS, L1_OUT, L2_OUT, SPARSE_BLOCKS};
 pub use super::avx2_update::{has_wide_small, prefetch_rows, update_rows};
 use super::{LocalSparse, NNZ_OFFSETS};
+
+/// Multiply-accumulate 32 unsigned-by-signed `u8*i8` lanes into 8 `i32` accumulators.
+///
+/// Exact match with `vpmaddubsw + vpmaddwd + vpaddd` because `x` is in `0..=127` so
+/// pairwise products `x0*w0 + x1*w1` stay in `[-32512, 32258]` and never saturate `i16`.
+#[inline]
+#[target_feature(enable = "avx2")]
+#[cfg_attr(target_feature = "avxvnni", target_feature(enable = "avxvnni"))]
+#[cfg_attr(
+    all(target_feature = "avx512vnni", target_feature = "avx512vl"),
+    target_feature(enable = "avx512vnni,avx512vl")
+)]
+unsafe fn dpbusd(mut acc: __m256i, x: __m256i, w: __m256i, ones: __m256i) -> __m256i {
+    #[cfg(any(
+        target_feature = "avxvnni",
+        all(target_feature = "avx512vnni", target_feature = "avx512vl")
+    ))]
+    {
+        let _ = ones;
+        unsafe {
+            std::arch::asm!(
+                "{{vex}} vpdpbusd {acc}, {x}, {w}",
+                acc = inout(ymm_reg) acc,
+                x = in(ymm_reg) x,
+                w = in(ymm_reg) w,
+                options(pure, nomem, nostack, preserves_flags),
+            );
+        }
+        acc
+    }
+    #[cfg(not(any(
+        target_feature = "avxvnni",
+        all(target_feature = "avx512vnni", target_feature = "avx512vl")
+    )))]
+    {
+        unsafe { _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(x, w), ones)) }
+    }
+}
 
 /// Runtime-adaptive frequency observation and block-local column reordering.
 #[cold]
@@ -79,28 +118,37 @@ unsafe fn observe_sparse(h: &Head, work: &mut LocalSparse, words: &[i32; L1_GROU
     }
 }
 
-#[inline(never)]
+/// # Safety
+/// Caller must ensure AVX2 is available.
 #[target_feature(enable = "avx2")]
-unsafe fn first_sparse(
+#[cfg_attr(target_feature = "avxvnni", target_feature(enable = "avxvnni"))]
+#[cfg_attr(
+    all(target_feature = "avx512vnni", target_feature = "avx512vl"),
+    target_feature(enable = "avx512vnni,avx512vl")
+)]
+pub unsafe fn sparse_forward(
     h: &Head,
+    work: &mut LocalSparse,
     us: &AlignedRow,
     them: &AlignedRow,
-    out: &mut [i32; L1_OUT],
-    work: &mut LocalSparse,
-) {
+    scale: i32,
+) -> i32 {
     const REGS: usize = L1_OUT / 8;
     const SIDE_GROUPS: usize = HALF_FT / 4;
+    const OUT_REGS: usize = L2_OUT / 8;
 
     #[repr(C, align(64))]
-    struct AlignedWords([i32; L1_GROUPS]);
+    struct AlignedWords(MaybeUninit<[i32; L1_GROUPS]>);
     #[repr(C, align(64))]
-    struct AlignedIds([u16; L1_GROUPS + 8]);
+    struct AlignedIds(MaybeUninit<[u16; L1_GROUPS + 8]>);
 
-    let mut words = AlignedWords([0; L1_GROUPS]);
-    let mut ids = AlignedIds([0; L1_GROUPS + 8]);
+    let mut words = AlignedWords(MaybeUninit::uninit());
+    let mut ids = AlignedIds(MaybeUninit::uninit());
     let mut count = 0usize;
 
     unsafe {
+        let words_ptr = words.0.as_mut_ptr().cast::<i32>();
+        let ids_ptr = ids.0.as_mut_ptr().cast::<u16>();
         let zero = _mm256_setzero_si256();
         let cap = _mm256_set1_epi16(127);
         let ones = _mm256_set1_epi16(1);
@@ -128,12 +176,12 @@ unsafe fn first_sparse(
                 let start = SIDE_GROUPS * side + off / 4;
                 let perm = _mm256_load_si256(work.index.as_ptr().add(off).cast());
                 let x = _mm256_shuffle_epi8(raw, perm);
-                _mm256_store_si256(words.0.as_mut_ptr().add(start).cast(), x);
+                _mm256_store_si256(words_ptr.add(start).cast(), x);
                 let mask =
                     _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(x, zero))) as usize;
                 let off8 = _mm_load_si128(NNZ_OFFSETS[mask].as_ptr().cast());
                 _mm_storeu_si128(
-                    ids.0.as_mut_ptr().add(count).cast(),
+                    ids_ptr.add(count).cast(),
                     _mm_add_epi16(off8, _mm_set1_epi16(start as i16)),
                 );
                 count += mask.count_ones() as usize;
@@ -144,70 +192,36 @@ unsafe fn first_sparse(
         let w_base = work.weights.as_ptr();
         let mut j = 0usize;
         while j + 1 < count {
-            let idx0 = usize::from(ids.0[j]);
-            let idx1 = usize::from(ids.0[j + 1]);
-            let x0 = _mm256_set1_epi32(words.0[idx0]);
+            let idx0 = usize::from(*ids_ptr.add(j));
+            let idx1 = usize::from(*ids_ptr.add(j + 1));
+            let x0 = _mm256_set1_epi32(*words_ptr.add(idx0));
             let w0 = w_base.add(idx0 * (4 * L1_OUT)).cast::<__m256i>();
-            sums0[0] = _mm256_add_epi32(
-                sums0[0],
-                _mm256_madd_epi16(_mm256_maddubs_epi16(x0, _mm256_load_si256(w0)), ones),
-            );
-            sums0[1] = _mm256_add_epi32(
-                sums0[1],
-                _mm256_madd_epi16(_mm256_maddubs_epi16(x0, _mm256_load_si256(w0.add(1))), ones),
-            );
+            sums0[0] = dpbusd(sums0[0], x0, _mm256_load_si256(w0), ones);
+            sums0[1] = dpbusd(sums0[1], x0, _mm256_load_si256(w0.add(1)), ones);
 
-            let x1 = _mm256_set1_epi32(words.0[idx1]);
+            let x1 = _mm256_set1_epi32(*words_ptr.add(idx1));
             let w1 = w_base.add(idx1 * (4 * L1_OUT)).cast::<__m256i>();
-            sums1[0] = _mm256_add_epi32(
-                sums1[0],
-                _mm256_madd_epi16(_mm256_maddubs_epi16(x1, _mm256_load_si256(w1)), ones),
-            );
-            sums1[1] = _mm256_add_epi32(
-                sums1[1],
-                _mm256_madd_epi16(_mm256_maddubs_epi16(x1, _mm256_load_si256(w1.add(1))), ones),
-            );
+            sums1[0] = dpbusd(sums1[0], x1, _mm256_load_si256(w1), ones);
+            sums1[1] = dpbusd(sums1[1], x1, _mm256_load_si256(w1.add(1)), ones);
             j += 2;
         }
         if j < count {
-            let idx = usize::from(ids.0[j]);
-            let x = _mm256_set1_epi32(words.0[idx]);
+            let idx = usize::from(*ids_ptr.add(j));
+            let x = _mm256_set1_epi32(*words_ptr.add(idx));
             let w = w_base.add(idx * (4 * L1_OUT)).cast::<__m256i>();
-            sums0[0] = _mm256_add_epi32(
-                sums0[0],
-                _mm256_madd_epi16(_mm256_maddubs_epi16(x, _mm256_load_si256(w)), ones),
-            );
-            sums0[1] = _mm256_add_epi32(
-                sums0[1],
-                _mm256_madd_epi16(_mm256_maddubs_epi16(x, _mm256_load_si256(w.add(1))), ones),
-            );
+            sums0[0] = dpbusd(sums0[0], x, _mm256_load_si256(w), ones);
+            sums0[1] = dpbusd(sums0[1], x, _mm256_load_si256(w.add(1)), ones);
         }
 
-        _mm256_store_si256(
-            out.as_mut_ptr().cast(),
-            _mm256_add_epi32(sums0[0], sums1[0]),
-        );
-        _mm256_store_si256(
-            out.as_mut_ptr().add(8).cast(),
-            _mm256_add_epi32(sums0[1], sums1[1]),
-        );
+        let first_lo = _mm256_add_epi32(sums0[0], sums1[0]);
+        let first_hi = _mm256_add_epi32(sums0[1], sums1[1]);
 
         work.calls = work.calls.wrapping_add(1);
         if work.calls.is_multiple_of(32) {
-            observe_sparse(h, work, &words.0);
+            observe_sparse(h, work, words.0.assume_init_ref());
         }
-    }
-}
 
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn finish_sparse(h: &Head, a: &[i32; L1_OUT], scale: i32) -> i32 {
-    const OUT_REGS: usize = L2_OUT / 8;
-
-    unsafe {
-        let zero = _mm256_setzero_si256();
-        let ones = _mm256_set1_epi16(1);
-
+        // Fused L1 activation -> L2 -> L2 activation -> L3 directly in registers.
         let pack16 = |lo: __m256i, hi: __m256i| {
             _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packs_epi32(lo, hi))
         };
@@ -220,8 +234,6 @@ unsafe fn finish_sparse(h: &Head, a: &[i32; L1_OUT], scale: i32) -> i32 {
             ))
         };
 
-        let first_lo = _mm256_load_si256(a.as_ptr().cast());
-        let first_hi = _mm256_load_si256(a.as_ptr().add(8).cast());
         let last_high = _mm256_extracti128_si256::<1>(first_hi);
         let skip = (_mm_extract_epi32::<2>(last_high) as u32)
             .wrapping_sub(_mm_extract_epi32::<3>(last_high) as u32);
@@ -233,8 +245,7 @@ unsafe fn finish_sparse(h: &Head, a: &[i32; L1_OUT], scale: i32) -> i32 {
         let mut step = |group: usize, inp: __m256i| {
             let w = h.w2.as_ptr().add(group * 4 * L2_OUT).cast::<__m256i>();
             for (r, a_reg) in acc.iter_mut().enumerate() {
-                let p = _mm256_maddubs_epi16(inp, _mm256_load_si256(w.add(r)));
-                *a_reg = _mm256_add_epi32(*a_reg, _mm256_madd_epi16(p, ones));
+                *a_reg = dpbusd(*a_reg, inp, _mm256_load_si256(w.add(r)), ones);
             }
         };
         let in0 = _mm256_permute2x128_si256::<0x00>(c0, c0);
@@ -263,8 +274,7 @@ unsafe fn finish_sparse(h: &Head, a: &[i32; L1_OUT], scale: i32) -> i32 {
         let w3 = h.w3.as_ptr().cast::<__m256i>();
         let mut dots = [zero, zero];
         for (i, &c_reg) in concat.iter().enumerate() {
-            let p = _mm256_maddubs_epi16(c_reg, _mm256_load_si256(w3.add(i)));
-            dots[i & 1] = _mm256_add_epi32(dots[i & 1], _mm256_madd_epi16(p, ones));
+            dots[i & 1] = dpbusd(dots[i & 1], c_reg, _mm256_load_si256(w3.add(i)), ones);
         }
         let total = _mm256_add_epi32(dots[0], dots[1]);
         let lo = _mm256_castsi256_si128(total);
@@ -274,26 +284,11 @@ unsafe fn finish_sparse(h: &Head, a: &[i32; L1_OUT], scale: i32) -> i32 {
         sum128 = _mm_add_epi32(sum128, _mm_shuffle_epi32::<0b10_11_00_01>(sum128));
         let score = (h.b3 as u32)
             .wrapping_add(skip)
-            .wrapping_add(_mm_cvtsi128_si32(sum128) as u32);
-        (score as i32) / scale
-    }
-}
-
-/// # Safety
-/// Caller must ensure AVX2 is available.
-#[target_feature(enable = "avx2")]
-pub unsafe fn sparse_forward(
-    h: &Head,
-    work: &mut LocalSparse,
-    us: &AlignedRow,
-    them: &AlignedRow,
-    scale: i32,
-) -> i32 {
-    #[repr(C, align(64))]
-    struct AlignedL1([i32; L1_OUT]);
-    let mut a = AlignedL1([0; L1_OUT]);
-    unsafe {
-        first_sparse(h, us, them, &mut a.0, work);
-        finish_sparse(h, &a.0, scale)
+            .wrapping_add(_mm_cvtsi128_si32(sum128) as u32) as i32;
+        if scale == 28 {
+            score / 28
+        } else {
+            score / scale
+        }
     }
 }

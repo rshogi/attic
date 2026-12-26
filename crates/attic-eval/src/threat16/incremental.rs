@@ -163,7 +163,7 @@ impl State {
                 return;
             }
 
-            let mut pieces = [PieceChanges::EMPTY; 2];
+            let mut pieces = [PieceChanges::uninit(), PieceChanges::uninit()];
             let mut threats = [ThreatChanges::new(), ThreatChanges::new()];
             let mut progress = base.progress;
             let ek = changed_pieces::<false>(
@@ -267,7 +267,7 @@ impl State {
                         .unwrap();
                     (&e.acc, &e.snapshot)
                 };
-                let mut pieces = [PieceChanges::EMPTY; 2];
+                let mut pieces = [PieceChanges::uninit(), PieceChanges::uninit()];
                 let mut threats = [ThreatChanges::new(), ThreatChanges::new()];
                 let mut unused = ProgressState::default();
                 changed_pieces::<true>(
