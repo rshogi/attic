@@ -3,6 +3,7 @@ pub mod board;
 pub mod color;
 pub mod hand;
 pub mod key;
+mod key_after;
 #[cfg(test)]
 mod key_verify;
 pub mod mate;

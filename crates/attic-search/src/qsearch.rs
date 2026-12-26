@@ -1609,6 +1609,8 @@ impl<'a> QSearch<'a> {
             }
 
             // Step 7. Make and search.
+            let moved = mv.moved_piece_after();
+            self.prefetch_child(pos, mv, Self::si(ply), moved);
             let acc_delta = MoveDelta::from_move(pos, mv);
             self.nodes += 1;
             let undo = pos.do_move_with_check(mv, gives_check);
@@ -1617,8 +1619,6 @@ impl<'a> QSearch<'a> {
             // `(ss-4)`, so a qsearch ply that left them stale would feed a wrong
             // corrected eval once the tables warm up — a divergence that only
             // surfaces from depth 6.
-            let moved = mv.moved_piece_after();
-            self.prefetch_cont_corr(Self::si(ply), moved, mv.to_sq());
             self.stack[Self::si(ply)].current_move = mv; // ss->currentMove.
             self.stack[Self::si(ply)].cont_hist =
                 ContinuationHistory::plane_index(in_check, capture, moved, mv.to_sq());
@@ -3557,6 +3557,8 @@ impl QSearch<'_> {
                     if mv == excluded_move || !pos.is_legal(mv) {
                         continue;
                     }
+                    let moved = mv.moved_piece_after();
+                    self.prefetch_child(pos, mv, s, moved);
                     let acc_delta = MoveDelta::from_move(pos, mv);
                     self.nodes += 1;
                     if crate::tune::RIJIN_OR_V10 {
@@ -3564,8 +3566,6 @@ impl QSearch<'_> {
                         self.stack[s].capture_to_attacked = threats.all(pos).test(mv.to_sq());
                     }
                     let undo = pos.do_move(mv);
-                    let moved = mv.moved_piece_after();
-                    self.prefetch_cont_corr(s, moved, mv.to_sq());
                     self.stack[s].current_move = mv;
                     self.stack[s].cont_hist =
                         ContinuationHistory::plane_index(in_check, true, moved, mv.to_sq());
@@ -3892,8 +3892,8 @@ impl QSearch<'_> {
                 // `ss->captureToAttacked` (`ENG_YP2`): taken before the move is made.
                 self.stack[s].capture_to_attacked = capture && threats.all(pos).test(mv.to_sq());
             }
+            self.prefetch_child(pos, mv, s, moved_piece);
             let undo = pos.do_move_with_check(mv, gives_check);
-            self.prefetch_cont_corr(s, moved_piece, mv.to_sq());
             self.stack[s].current_move = mv;
             self.stack[s].cont_hist =
                 ContinuationHistory::plane_index(in_check, capture, moved_piece, mv.to_sq());

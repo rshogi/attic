@@ -279,6 +279,18 @@ impl<'a> QuietScorer<'a> {
     }
 
     #[inline(always)]
+    fn prefetch_at(&self, _mv: Move) {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            let idx = piece_to_index(_mv);
+            _mm_prefetch(self.pawn.as_ptr().add(idx).cast(), _MM_HINT_T0);
+            _mm_prefetch(self.cont[0].as_ptr().add(idx).cast(), _MM_HINT_T0);
+            _mm_prefetch(self.cont[1].as_ptr().add(idx).cast(), _MM_HINT_T0);
+        }
+    }
+
+    #[inline(always)]
     fn score_base(&self, pos: &Position, m: Move, check_squares: &CheckSquares, raw: usize) -> i32 {
         const EXACT_INT_WEIGHTS: bool =
             T.mp_quiet_main_q8 % 256 == 0 && T.mp_quiet_pawn_q8 % 256 == 0;
@@ -759,45 +771,33 @@ impl MovePicker {
         hist: &WorkerHistories,
         threats: &mut NodeThreats,
     ) {
-        // The board is fixed for the picker's lifetime, so one snapshot serves
-        // the whole quiet region.
+        // Board is fixed for the picker's lifetime, so one snapshot serves the quiet region.
         let check_squares = pos.check_squares();
         let scorer = QuietScorer::new(pos, self.ply, hist, self.cont_planes, threats);
         let slice = &mut self.scratch.buf[self.end_captures..self.end_generated];
         let len = slice.len();
         if let Some(low_ply) = scorer.low_ply {
-            let div = 256 * (1 + scorer.ply);
-            #[allow(clippy::needless_range_loop)]
             for i in 0..len {
-                #[cfg(target_arch = "x86_64")]
                 if i + 2 < len {
-                    let next_pc_to = piece_to_index(slice[i + 2].mv);
-                    // SAFETY: `next_pc_to < PIECE_TO_LEN` is guaranteed by `piece_to_index`.
-                    unsafe {
-                        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-                        _mm_prefetch(scorer.pawn.as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
-                        _mm_prefetch(scorer.cont[0].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
-                        _mm_prefetch(scorer.cont[1].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
-                    }
+                    scorer.prefetch_at(slice[i + 2].mv);
                 }
                 let mv = slice[i].mv;
                 let raw = move16_index(mv);
+                let lp = T.mp_lowply_q8 * low_ply[raw] as i32;
                 slice[i].value = scorer.score_base(pos, mv, &check_squares, raw)
-                    + T.mp_lowply_q8 * low_ply[raw] as i32 / div;
+                    + match scorer.ply {
+                        0 => lp / 256,
+                        1 => lp / 512,
+                        2 => lp / 768,
+                        3 => lp / 1024,
+                        4 => lp / 1280,
+                        p => lp / (256 * (1 + p)),
+                    };
             }
         } else {
-            #[allow(clippy::needless_range_loop)]
             for i in 0..len {
-                #[cfg(target_arch = "x86_64")]
                 if i + 2 < len {
-                    let next_pc_to = piece_to_index(slice[i + 2].mv);
-                    // SAFETY: `next_pc_to < PIECE_TO_LEN` is guaranteed by `piece_to_index`.
-                    unsafe {
-                        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-                        _mm_prefetch(scorer.pawn.as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
-                        _mm_prefetch(scorer.cont[0].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
-                        _mm_prefetch(scorer.cont[1].as_ptr().add(next_pc_to).cast(), _MM_HINT_T0);
-                    }
+                    scorer.prefetch_at(slice[i + 2].mv);
                 }
                 let mv = slice[i].mv;
                 let raw = move16_index(mv);

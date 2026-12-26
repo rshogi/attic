@@ -748,29 +748,29 @@ impl TranspositionTable {
     /// prefetch having no architectural semantics.
     #[inline]
     pub fn prefetch(&self, key: u64, side_to_move: u8) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {
-            // On an unsized table `cluster_index` would form an out-of-bounds
-            // pointer: bit 0 can be set with zero clusters.
             if self.table.is_empty() {
                 return;
             }
             let ci = self.cluster_index(key, side_to_move);
-            // SAFETY: `_mm_prefetch` is a pure hardware hint — it neither reads
-            // nor writes the pointed-to memory in any observable way and cannot
-            // fault. `ci` is in `0..table.len()`, guaranteed by
-            // `cluster_index`, so the pointer is a live, in-bounds address of an
-            // allocated `Cluster`.
             unsafe {
-                use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
                 let ptr = self.table.as_ptr().add(ci) as *const i8;
-                _mm_prefetch::<_MM_HINT_T0>(ptr);
+                #[cfg(target_arch = "x86_64")]
+                {
+                    use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+                    _mm_prefetch::<_MM_HINT_T0>(ptr);
+                }
+                #[cfg(target_arch = "aarch64")]
+                core::arch::asm!(
+                    "prfm pldl1keep, [{p}]",
+                    p = in(reg) ptr,
+                    options(nostack, readonly, preserves_flags),
+                );
             }
         }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            let _ = (key, side_to_move);
-        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let _ = (key, side_to_move);
     }
 
     /// Look up `key` (`TranspositionTable::probe`).

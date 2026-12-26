@@ -166,6 +166,7 @@ impl QSearch<'_> {
         // port's `Position` cannot reach the TT, so the hint is issued from this
         // seam instead — every real-search `do_move` funnels through it, a few
         // nanoseconds later but well before the child probes.
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         threat32::prefetch(self.tt, self.tt_key(post_pos), post_pos);
 
         // The child reads four correction slots in `correction_value`, after
@@ -334,6 +335,21 @@ impl QSearch<'_> {
                 }
             }
         }
+    }
+
+    /// Prefetch the child TT entry and continuation-correction tables before `do_move`.
+    #[inline(always)]
+    pub(super) fn prefetch_child(
+        &self,
+        pos: &Position,
+        mv: attic_state::Move,
+        s: usize,
+        moved: attic_state::Piece,
+    ) {
+        #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+        self.tt
+            .prefetch(pos.key_after(mv), pos.side_to_move().flip().index() as u8);
+        self.prefetch_cont_corr(s, moved, mv.to_sq());
     }
 
     /// Pop the child accumulator, mirroring an `undo_move`.
