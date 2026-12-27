@@ -264,15 +264,15 @@ impl Emit<'_> {
         changed: Bitboard,
     ) -> Result<(), Fail> {
         let fixed = b.non_king.and_not(changed);
-        let (mut diag, mut cross, mut lb, mut lw) = (
-            Bitboard::EMPTY,
-            Bitboard::EMPTY,
-            Bitboard::EMPTY,
-            Bitboard::EMPTY,
-        );
+        let both =
+            |k| board.pieces_pattern(Color::Black, k) | board.pieces_pattern(Color::White, k);
+        let (both_horse, both_dragon) = (both(pat::HORSE), both(pat::DRAGON));
+        let [mut diag, mut cross, mut lb, mut lw] = [Bitboard::EMPTY; 4];
         for sq in changed.squares() {
-            diag |= bishop_step_effect(sq);
-            cross |= rook_step_effect(sq);
+            let b_step = bishop_step_effect(sq);
+            let r_step = rook_step_effect(sq);
+            diag |= b_step;
+            cross |= r_step;
             lb |= lance_step_effect(Color::White, sq);
             lw |= lance_step_effect(Color::Black, sq);
             let i = usize::from(sq.index());
@@ -296,7 +296,8 @@ impl Emit<'_> {
                 continue;
             }
             // 変化升に届く短い利きは不動の駒だけを一度列挙する。
-            for s in (short_attackers(board, sq) & fixed).squares() {
+            let short = short_attackers(board, sq, r_step, b_step, both_horse, both_dragon);
+            for s in (short & fixed).squares() {
                 let j = usize::from(s.index());
                 let pc = b.codes[j];
                 let (rel_row, ac_base) = self.origin(pc, j);
@@ -309,10 +310,8 @@ impl Emit<'_> {
                 }
             }
         }
-        let both =
-            |k| board.pieces_pattern(Color::Black, k) | board.pieces_pattern(Color::White, k);
-        let sliders = (diag & (both(pat::BISHOP) | both(pat::HORSE)))
-            | (cross & (both(pat::ROOK) | both(pat::DRAGON)))
+        let sliders = (diag & (both(pat::BISHOP) | both_horse))
+            | (cross & (both(pat::ROOK) | both_dragon))
             | (lb & board.pieces_pattern(Color::Black, pat::LANCE))
             | (lw & board.pieces_pattern(Color::White, pat::LANCE));
         for s in (sliders & fixed).squares() {
@@ -377,9 +376,16 @@ pub(super) fn attacks_by_code(code: u8, sq: Square, occ: Bitboard) -> Bitboard {
 }
 
 #[inline]
-fn short_attackers(board: &Board, sq: Square) -> Bitboard {
-    let mut out = Bitboard::EMPTY;
+fn short_attackers(
+    board: &Board,
+    sq: Square,
+    r_step: Bitboard,
+    b_step: Bitboard,
+    both_horse: Bitboard,
+    both_dragon: Bitboard,
+) -> Bitboard {
     let ring = king_attacks(Color::Black, sq);
+    let mut out = ring & ((r_step & both_horse) | (b_step & both_dragon));
     for c in [Color::Black, Color::White] {
         let opp = c.flip();
         let of = |k| board.pieces_pattern(c, k);
@@ -387,10 +393,7 @@ fn short_attackers(board: &Board, sq: Square) -> Bitboard {
             | (pawn_attacks(opp, sq) & of(pat::PAWN))
             | (knight_attacks(opp, sq) & of(pat::KNIGHT))
             | (silver_attacks(opp, sq) & of(pat::SILVER))
-            | (gold_attacks(opp, sq) & of(pat::GOLD))
-            | (ring
-                & ((rook_step_effect(sq) & of(pat::HORSE))
-                    | (bishop_step_effect(sq) & of(pat::DRAGON))));
+            | (gold_attacks(opp, sq) & of(pat::GOLD));
     }
     out
 }
