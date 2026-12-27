@@ -253,24 +253,17 @@ impl State {
         model: &Model,
         post_pos: &Position,
     ) -> Stats {
-        State::derive_with(src, dst, model, post_pos, None)
+        State::derive_with(src, dst, model, post_pos, None, None)
     }
 
-    /// [`Self::derive`], a perspective whose own king moved (or whose parent is not
-    /// valid) going through `cache` when there is one instead of being rebuilt from
-    /// the bias. The sums come out the same either way.
-    ///
-    /// Whether `post_pos` is valid (every auxiliary row in range) is settled first.
-    /// When `src` is valid and neither king changed the half of the board that picks
-    /// its perspective's relation bits, every attack `post_pos` shares with `src`
-    /// names the rows it named there, which were in range, so checking the attacks the
-    /// difference adds settles it. Otherwise every attack is listed and checked.
+    /// [`Self::derive`], using `cache` for moved-king perspectives and optional `pre_changed`.
     pub(super) fn derive_with(
         src: &State,
         dst: &mut State,
         model: &Model,
         post_pos: &Position,
         mut cache: Option<&mut Finny>,
+        pre_changed: Option<&attic_state::Bitboard>,
     ) -> Stats {
         let mut stats = Stats::default();
         dst.status = Status::Invalid;
@@ -292,6 +285,7 @@ impl State {
                 dst.kings,
                 keep,
                 MAX_CHANGED,
+                pre_changed,
             ) {
                 Ok(changed) => {
                     // Side 0 aux rows were prefetched during `between`; prefetch

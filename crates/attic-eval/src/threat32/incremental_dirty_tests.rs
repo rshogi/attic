@@ -42,7 +42,7 @@ fn check_pair(net: &super::super::Threat32Network, a: &Position, b: &Position) -
     }
     let mut dirty = Dirty::new();
     if dirty
-        .between(model, b.board(), &sa, &sb, ka, kb, keep, 81)
+        .between(model, b.board(), &sa, &sb, ka, kb, keep, 81, None)
         .is_err()
     {
         return false;

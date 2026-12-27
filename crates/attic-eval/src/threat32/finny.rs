@@ -319,6 +319,7 @@ impl Finny {
             state.kings,
             keep,
             MAX_CHANGED,
+            None,
         );
         if moved.is_err() {
             return false;

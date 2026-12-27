@@ -88,13 +88,18 @@ impl Accumulator {
         // 通常の親が近いときは追加の比較を避ける。
         let mut source = src.state.as_ref();
         let mut src_dist = u32::MAX;
+        let mut pre_changed = attic_state::Bitboard::EMPTY;
+        let mut has_changed = false;
         if let Some(kings) = kings_of(post_pos) {
             let cur_codes = post_pos.board().threat_codes();
             let src_same = src.state.status == Status::Valid
                 && src.state.model_id == net.model.id
                 && src.state.kings == kings;
             let mut best_d = if src_same {
-                let d = source.snapshot.changed_codes(cur_codes).popcount();
+                let c = source.snapshot.changed_codes(cur_codes);
+                pre_changed = c;
+                has_changed = true;
+                let d = c.popcount();
                 src_dist = d;
                 d
             } else {
@@ -105,7 +110,8 @@ impl Accumulator {
                     && dst.state.model_id == net.model.id
                     && dst.state.kings == kings
                 {
-                    let dst_d = dst.state.snapshot.changed_codes(cur_codes).popcount();
+                    let dst_c = dst.state.snapshot.changed_codes(cur_codes);
+                    let dst_d = dst_c.popcount();
                     if dst_d < best_d.min(11) {
                         if dst_d == 0
                             && dst.state.snapshot.hands
@@ -117,6 +123,8 @@ impl Accumulator {
                         let old = cache.1.get_or_insert_with(|| Box::new(State::EMPTY));
                         std::mem::swap(old, &mut dst.state);
                         source = old;
+                        pre_changed = dst_c;
+                        has_changed = true;
                         best_d = dst_d;
                     }
                 }
@@ -124,7 +132,8 @@ impl Accumulator {
                     && let Some(idx) = cache.0.nearest_saved_idx(net.model.id, post_pos, kings)
                 {
                     let saved = cache.0.saved_at(idx);
-                    let dir_d = saved.snapshot.changed_codes(cur_codes).popcount();
+                    let dir_c = saved.snapshot.changed_codes(cur_codes);
+                    let dir_d = dir_c.popcount();
                     if dir_d < best_d.min(11) {
                         if dir_d == 0
                             && saved.snapshot.hands
@@ -133,8 +142,14 @@ impl Accumulator {
                             *dst.state = saved.clone();
                             return;
                         }
-                        let _ =
-                            State::derive_with(saved, &mut dst.state, &net.model, post_pos, None);
+                        let _ = State::derive_with(
+                            saved,
+                            &mut dst.state,
+                            &net.model,
+                            post_pos,
+                            None,
+                            Some(&dir_c),
+                        );
                         if dst.state.status == Status::Valid {
                             cache.0.store_saved(net.model.id, post_pos, &dst.state);
                         }
@@ -149,6 +164,7 @@ impl Accumulator {
             &net.model,
             post_pos,
             Some(&mut cache.0),
+            has_changed.then_some(&pre_changed),
         );
         if dst.state.status == Status::Valid
             && (stats.rebuilt[0] || stats.rebuilt[1] || src_dist > 4)

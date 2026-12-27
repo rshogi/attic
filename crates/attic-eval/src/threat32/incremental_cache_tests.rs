@@ -27,7 +27,8 @@ fn king_moves_through_the_cache_match_a_rebuild() {
         let _ = pos.do_move(mv);
         prime(&mut net, &pos);
         let mut child = Box::new(State::EMPTY);
-        let stats = State::derive_with(&state, &mut child, &net.model, &pos, Some(&mut cache));
+        let stats =
+            State::derive_with(&state, &mut child, &net.model, &pos, Some(&mut cache), None);
         through_cache += stats.rebuilt.iter().filter(|&&r| r).count();
         assert_same(&child, refreshed(&net, &pos).state(), &format_sfen(&pos));
         assert_eq!(child.evaluate(&net.model, &pos), evaluate(&net, &pos));
@@ -47,6 +48,7 @@ fn king_moves_through_the_cache_match_a_rebuild() {
         &other.model,
         &pos,
         Some(&mut cache),
+        None,
     );
     assert_same(&child, refreshed(&other, &pos).state(), "another model");
 }
@@ -66,13 +68,20 @@ fn replacing_the_model_invalidates_the_cache() {
         let _ = pos.do_move(mv);
         prime(&mut net, &pos);
         let mut child = Box::new(State::EMPTY);
-        State::derive_with(&state, &mut child, &net.model, &pos, Some(&mut cache));
+        State::derive_with(&state, &mut child, &net.model, &pos, Some(&mut cache), None);
     }
     let mut other = synthetic();
     other.model.id = net.model.id + 1000;
     prime(&mut other, &pos);
     let mut child = Box::new(State::EMPTY);
-    State::derive_with(&state, &mut child, &other.model, &pos, Some(&mut cache));
+    State::derive_with(
+        &state,
+        &mut child,
+        &other.model,
+        &pos,
+        Some(&mut cache),
+        None,
+    );
     assert_same(&child, refreshed(&other, &pos).state(), "replaced model");
     assert_eq!(child.evaluate(&other.model, &pos), evaluate(&other, &pos));
 }

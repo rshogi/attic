@@ -111,8 +111,10 @@ impl Dirty {
         b_kings: [usize; 2],
         keep: [bool; 2],
         max_changed: u32,
+        pre_changed: Option<&Bitboard>,
     ) -> Result<Bitboard, Fail> {
-        let changed = a.changed(b);
+        let changed = pre_changed.copied().unwrap_or_else(|| a.changed(b));
+        debug_assert_eq!(changed, a.changed(b));
         if changed.popcount() > max_changed {
             return Err(Fail::Overflow);
         }
