@@ -23,26 +23,16 @@ use super::model::{ATTACK_CLASSES, AUX_ROWS, Model, SQ_NB};
 use super::simd::Delta;
 use super::snapshot::{Snapshot, counted, king_bona, own_king};
 
-/// Changed squares past which a derive does not take the difference (the perspectives
-/// are rebuilt, through the king-square cache when there is one).
 pub(super) const MAX_CHANGED: u32 = 16;
-/// Transformer rows one perspective may subtract, or add, before the difference gives up.
 const PRIMARY_CAP: usize = 64;
-/// Auxiliary rows likewise.
 const AUX_CAP: usize = 192;
 
-/// A list of rows that is never read past what was written.
 struct List<const N: usize> {
     len: usize,
     rows: [MaybeUninit<u32>; N],
 }
 
 impl<const N: usize> List<N> {
-    const NEW: List<N> = List {
-        len: 0,
-        rows: [const { MaybeUninit::uninit() }; N],
-    };
-
     #[inline(always)]
     fn push(&mut self, row: u32) -> bool {
         if self.len >= N {
@@ -75,10 +65,19 @@ const SUB: usize = 0;
 const ADD: usize = 1;
 
 impl Dirty {
+    #[inline(always)]
     pub(super) fn new() -> Dirty {
-        Dirty {
-            primary: [[List::NEW, List::NEW], [List::NEW, List::NEW]],
-            aux: [[List::NEW, List::NEW], [List::NEW, List::NEW]],
+        let mut d = MaybeUninit::<Dirty>::uninit();
+        let ptr = d.as_mut_ptr();
+        // SAFETY: `rows[..len]` is written before read; avoids `memset(0, 4160)`.
+        unsafe {
+            for p in 0..2 {
+                for s in 0..2 {
+                    core::ptr::addr_of_mut!((*ptr).primary[p][s].len).write(0);
+                    core::ptr::addr_of_mut!((*ptr).aux[p][s].len).write(0);
+                }
+            }
+            d.assume_init()
         }
     }
 
