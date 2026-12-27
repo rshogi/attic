@@ -131,7 +131,10 @@ impl Finny {
         if moved.is_err() {
             return false;
         }
-        super::simd::update(&mut state.accs[p], &entry.acc, model, &dirty.delta(p));
+        // SAFETY: `Dirty::between` produces valid in-bounds row indices.
+        unsafe {
+            super::simd::update_unchecked(&mut state.accs[p], &entry.acc, model, &dirty.delta(p))
+        };
         self.hits += 1;
         true
     }

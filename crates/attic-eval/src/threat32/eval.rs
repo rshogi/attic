@@ -307,7 +307,8 @@ pub(super) fn evaluate_parts(model: &Model, pos: &Position) -> Option<(usize, i3
             add_aux: &aux[p][..attacks],
             ..Delta::default()
         };
-        simd::update(acc, bias, model, &rows);
+        // SAFETY: `primary` and `aux` indices were bounds-checked above.
+        unsafe { simd::update_unchecked(acc, bias, model, &rows) };
     }
     Some(score(model, &accs, progress, pos.side_to_move()))
 }
@@ -322,8 +323,14 @@ pub(super) fn score(
     first: Color,
 ) -> (usize, i32) {
     let bucket = THRESHOLDS.iter().filter(|&&t| progress >= t).count();
-    let input = simd::transform(&accs[first.index()], &accs[first.flip().index()]);
-    (bucket, simd::propagate(&model.networks[bucket], &input))
+    (
+        bucket,
+        simd::evaluate(
+            &model.networks[bucket],
+            &accs[first.index()],
+            &accs[first.flip().index()],
+        ),
+    )
 }
 
 /// `activate`: each output twice, squared (`x^2 >> 19`) and linear (`x / 64`), both

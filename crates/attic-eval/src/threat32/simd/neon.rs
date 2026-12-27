@@ -5,7 +5,7 @@
 use std::arch::aarch64::*;
 use std::mem::MaybeUninit;
 
-use super::super::model::WIDTH;
+use super::super::model::{Dense, WIDTH};
 use super::{Delta, NNZ_LUT};
 
 /// `i16` columns an update keeps in registers at once: sixteen `q` accumulators.
@@ -254,4 +254,87 @@ pub(super) unsafe fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
         sum[k % 2] = vdotq_s32(sum[k % 2], vreinterpretq_s8_u8(xs), ws);
     }
     vaddvq_s32(vaddq_s32(sum[0], sum[1]))
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn activate_regs(v: [int32x4_t; 8]) -> [int8x16_t; 4] {
+    let (zero, top) = (vdupq_n_s32(0), vdupq_n_s32(127));
+    let (lo, hi) = (vdupq_n_s32(-8192), vdupq_n_s32(8192));
+    let mut sq16 = [vdupq_n_u16(0); 4];
+    let mut lin16 = [vdupq_n_u16(0); 4];
+    for k in 0..4 {
+        let half = |x: int32x4_t| {
+            let c = vminq_s32(vmaxq_s32(x, lo), hi);
+            let sq = vminq_s32(
+                vreinterpretq_s32_u32(vshrq_n_u32::<19>(vreinterpretq_u32_s32(vmulq_s32(c, c)))),
+                top,
+            );
+            let lin = vminq_s32(vshrq_n_s32::<6>(vmaxq_s32(c, zero)), top);
+            (
+                vmovn_u32(vreinterpretq_u32_s32(sq)),
+                vmovn_u32(vreinterpretq_u32_s32(lin)),
+            )
+        };
+        let ((s0, l0), (s1, l1)) = (half(v[2 * k]), half(v[2 * k + 1]));
+        sq16[k] = vcombine_u16(s0, s1);
+        lin16[k] = vcombine_u16(l0, l1);
+    }
+    [
+        vreinterpretq_s8_u8(vcombine_u8(vmovn_u16(sq16[0]), vmovn_u16(sq16[1]))),
+        vreinterpretq_s8_u8(vcombine_u8(vmovn_u16(sq16[2]), vmovn_u16(sq16[3]))),
+        vreinterpretq_s8_u8(vcombine_u8(vmovn_u16(lin16[0]), vmovn_u16(lin16[1]))),
+        vreinterpretq_s8_u8(vcombine_u8(vmovn_u16(lin16[2]), vmovn_u16(lin16[3]))),
+    ]
+}
+
+/// Fused `L1 -> activate -> L2 (vdotq_laneq_s32) -> activate -> L3` in NEON registers.
+///
+/// # Safety
+/// The CPU must have NEON and dotprod; `net.w0.len() >= 32768`, `net.w1.len() >= 2048`;
+/// every group in `groups` is `< WIDTH / 4`, and every byte of `input` is `<= 127`.
+#[target_feature(enable = "neon,dotprod")]
+pub(super) unsafe fn propagate(net: &Dense, input: &[u8; WIDTH], groups: &[u16]) -> i32 {
+    unsafe {
+        let (x0, w0, b0) = (input.as_ptr(), net.w0.as_ptr(), net.b0.as_ptr());
+        let mut first: [int32x4_t; 8] = std::array::from_fn(|k| vld1q_s32(b0.add(4 * k)));
+        for &g in groups {
+            let g = usize::from(g);
+            let xs =
+                vreinterpretq_s8_u32(vdupq_n_u32(x0.add(4 * g).cast::<u32>().read_unaligned()));
+            let block = w0.add(128 * g);
+            for (k, a) in first.iter_mut().enumerate() {
+                *a = vdotq_s32(*a, vld1q_s8(block.add(16 * k)), xs);
+            }
+        }
+        let shortcut = vgetq_lane_s32::<2>(first[7]).wrapping_sub(vgetq_lane_s32::<3>(first[7]));
+        let front = activate_regs(first);
+
+        let w2 = net.w2.as_ptr();
+        let mut s0 = vdotq_s32(vdupq_n_s32(0), front[0], vld1q_s8(w2));
+        let mut s1 = vdotq_s32(vdupq_n_s32(0), front[1], vld1q_s8(w2.add(16)));
+        s0 = vdotq_s32(s0, front[2], vld1q_s8(w2.add(32)));
+        s1 = vdotq_s32(s1, front[3], vld1q_s8(w2.add(48)));
+
+        let (w1, b1) = (net.w1.as_ptr(), net.b1.as_ptr());
+        let mut second: [int32x4_t; 8] = std::array::from_fn(|k| vld1q_s32(b1.add(4 * k)));
+        for (q, &fv) in front.iter().enumerate() {
+            let base = w1.add(q * 512);
+            for (k, a) in second.iter_mut().enumerate() {
+                let mut acc = vdotq_laneq_s32::<0>(*a, vld1q_s8(base.add(16 * k)), fv);
+                acc = vdotq_laneq_s32::<1>(acc, vld1q_s8(base.add(128 + 16 * k)), fv);
+                acc = vdotq_laneq_s32::<2>(acc, vld1q_s8(base.add(256 + 16 * k)), fv);
+                *a = vdotq_laneq_s32::<3>(acc, vld1q_s8(base.add(384 + 16 * k)), fv);
+            }
+        }
+        let back = activate_regs(second);
+        s0 = vdotq_s32(s0, back[0], vld1q_s8(w2.add(64)));
+        s1 = vdotq_s32(s1, back[1], vld1q_s8(w2.add(80)));
+        s0 = vdotq_s32(s0, back[2], vld1q_s8(w2.add(96)));
+        s1 = vdotq_s32(s1, back[3], vld1q_s8(w2.add(112)));
+
+        let dot = vaddvq_s32(vaddq_s32(s0, s1));
+        let out = net.b2.wrapping_add(shortcut).wrapping_add(dot);
+        (out / 28).clamp(-31_753, 31_753)
+    }
 }

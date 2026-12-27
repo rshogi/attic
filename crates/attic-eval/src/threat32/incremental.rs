@@ -183,7 +183,7 @@ impl Rows {
             add_aux: self.attacks(p),
             ..Delta::default()
         };
-        simd::update(acc, bias, model, &rows);
+        unsafe { simd::update_unchecked(acc, bias, model, &rows) }; // sorted_rows in-bounds
     }
 }
 
@@ -316,7 +316,10 @@ impl State {
                         simd::prefetch(model, &dirty.delta(1));
                     }
                     for p in (0..2).filter(|&p| keep[p]) {
-                        simd::update(&mut dst.accs[p], &src.accs[p], model, &dirty.delta(p));
+                        let delta = dirty.delta(p);
+                        unsafe {
+                            simd::update_unchecked(&mut dst.accs[p], &src.accs[p], model, &delta)
+                        };
                         (stats.primary[p], stats.attacks[p]) = dirty.counts(p);
                     }
                     checked = true;

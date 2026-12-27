@@ -4,7 +4,7 @@
 use std::arch::x86_64::*;
 use std::mem::MaybeUninit;
 
-use super::super::model::WIDTH;
+use super::super::model::{Dense, WIDTH};
 use super::{Delta, NNZ_LUT};
 
 /// `i16` columns an update keeps in registers at once: eight `ymm` accumulators.
@@ -150,6 +150,53 @@ pub(super) unsafe fn transform(
     len
 }
 
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn dpbusd_acc(acc: __m256i, xs: __m256i, ws: __m256i) -> __m256i {
+    #[cfg(target_feature = "avxvnni")]
+    {
+        unsafe { dpbusd_vex(acc, xs, ws) }
+    }
+    #[cfg(not(target_feature = "avxvnni"))]
+    {
+        let ones = _mm256_set1_epi16(1);
+        _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(xs, ws), ones))
+    }
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn activate_regs(v: [__m256i; 4]) -> (__m256i, __m256i) {
+    let a = _mm256_packs_epi32(v[0], v[1]);
+    let b = _mm256_packs_epi32(v[2], v[3]);
+    let perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+    let zero = _mm256_setzero_si256();
+    let pack = |x, y| {
+        let bytes = _mm256_max_epi8(zero, _mm256_packs_epi16(x, y));
+        _mm256_permutevar8x32_epi32(bytes, perm)
+    };
+    let sq = pack(
+        _mm256_srli_epi16::<3>(_mm256_mulhi_epi16(a, a)),
+        _mm256_srli_epi16::<3>(_mm256_mulhi_epi16(b, b)),
+    );
+    let lin = pack(_mm256_srai_epi16::<6>(a), _mm256_srai_epi16::<6>(b));
+    (sq, lin)
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn hsum_epi32(sum: __m256i) -> i32 {
+    let half = _mm_add_epi32(
+        _mm256_castsi256_si128(sum),
+        _mm256_extracti128_si256::<1>(sum),
+    );
+    let quarter = _mm_add_epi32(half, _mm_shuffle_epi32::<0b01_00_11_10>(half));
+    _mm_cvtsi128_si32(_mm_add_epi32(
+        quarter,
+        _mm_shuffle_epi32::<0b10_11_00_01>(quarter),
+    ))
+}
+
 /// `biases + W x` over the listed four-byte groups of `input`.
 ///
 /// # Safety
@@ -164,35 +211,15 @@ pub(super) unsafe fn dense(
 ) -> [i32; 32] {
     let (x, w, b) = (input.as_ptr(), weights.as_ptr(), biases.as_ptr());
     let mut out = MaybeUninit::<[i32; 32]>::uninit();
-    // SAFETY: the biases and `out` are 32 `i32`s, four `ymm`s; each group's four input
-    // bytes and 128 weights are inside `input` and `weights` by the caller's bounds.
     unsafe {
         let mut acc: [__m256i; 4] =
             std::array::from_fn(|k| _mm256_loadu_si256(b.add(8 * k).cast()));
-        #[cfg(target_feature = "avxvnni")]
-        {
-            for &g in groups {
-                let g = usize::from(g);
-                let xs = _mm256_set1_epi32(x.add(4 * g).cast::<i32>().read_unaligned());
-                let block = w.add(128 * g);
-                for (k, a) in acc.iter_mut().enumerate() {
-                    let ws = _mm256_loadu_si256(block.add(32 * k).cast());
-                    *a = dpbusd_vex(*a, xs, ws);
-                }
-            }
-        }
-        #[cfg(not(target_feature = "avxvnni"))]
-        {
-            let ones = _mm256_set1_epi16(1);
-            for &g in groups {
-                let g = usize::from(g);
-                let xs = _mm256_set1_epi32(x.add(4 * g).cast::<i32>().read_unaligned());
-                let block = w.add(128 * g);
-                for (k, a) in acc.iter_mut().enumerate() {
-                    let ws = _mm256_loadu_si256(block.add(32 * k).cast());
-                    let pairs = _mm256_maddubs_epi16(xs, ws);
-                    *a = _mm256_add_epi32(*a, _mm256_madd_epi16(pairs, ones));
-                }
+        for &g in groups {
+            let g = usize::from(g);
+            let xs = _mm256_set1_epi32(x.add(4 * g).cast::<i32>().read_unaligned());
+            let block = w.add(128 * g);
+            for (k, a) in acc.iter_mut().enumerate() {
+                *a = dpbusd_acc(*a, xs, _mm256_loadu_si256(block.add(32 * k).cast()));
             }
         }
         let dst = out.as_mut_ptr().cast::<i32>();
@@ -209,24 +236,13 @@ pub(super) unsafe fn dense(
 /// The CPU must have AVX2.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn activate(input: &[i32; 32], out: &mut [u8; 64]) {
-    // 飽和が起きる領域では、二乗は既に上限、線形も符号で確定する。
-    // 32個の入力と64個の出力の範囲内で、16ビット上位積を使う。
     unsafe {
         let src = input.as_ptr().cast::<__m256i>();
-        let a = _mm256_packs_epi32(_mm256_loadu_si256(src), _mm256_loadu_si256(src.add(1)));
-        let b = _mm256_packs_epi32(
-            _mm256_loadu_si256(src.add(2)),
-            _mm256_loadu_si256(src.add(3)),
-        );
-        let square = |v| _mm256_srli_epi16::<3>(_mm256_mulhi_epi16(v, v));
-        let linear = |v| _mm256_srai_epi16::<6>(v);
-        let pack = |x, y| {
-            let bytes = _mm256_max_epi8(_mm256_setzero_si256(), _mm256_packs_epi16(x, y));
-            _mm256_permutevar8x32_epi32(bytes, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7))
-        };
+        let v = std::array::from_fn(|k| _mm256_loadu_si256(src.add(k)));
+        let (sq, lin) = activate_regs(v);
         let dst = out.as_mut_ptr().cast::<__m256i>();
-        _mm256_storeu_si256(dst, pack(square(a), square(b)));
-        _mm256_storeu_si256(dst.add(1), pack(linear(a), linear(b)));
+        _mm256_storeu_si256(dst, sq);
+        _mm256_storeu_si256(dst.add(1), lin);
     }
 }
 
@@ -236,40 +252,77 @@ pub(super) unsafe fn activate(input: &[i32; 32], out: &mut [u8; 64]) {
 /// The CPU must have AVX2, and every byte of `x` must be at most 127.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
-    let sum = unsafe {
-        #[cfg(target_feature = "avxvnni")]
-        {
-            let mut s0 = _mm256_setzero_si256();
-            let mut s1 = _mm256_setzero_si256();
-            for k in 0..2 {
-                let xs0 = _mm256_loadu_si256(x.as_ptr().add(64 * k).cast());
-                let ws0 = _mm256_loadu_si256(w.as_ptr().add(64 * k).cast());
-                let xs1 = _mm256_loadu_si256(x.as_ptr().add(64 * k + 32).cast());
-                let ws1 = _mm256_loadu_si256(w.as_ptr().add(64 * k + 32).cast());
-                s0 = dpbusd_vex(s0, xs0, ws0);
-                s1 = dpbusd_vex(s1, xs1, ws1);
-            }
-            _mm256_add_epi32(s0, s1)
+    unsafe {
+        let (mut s0, mut s1) = (_mm256_setzero_si256(), _mm256_setzero_si256());
+        for k in 0..2 {
+            s0 = dpbusd_acc(
+                s0,
+                _mm256_loadu_si256(x.as_ptr().add(64 * k).cast()),
+                _mm256_loadu_si256(w.as_ptr().add(64 * k).cast()),
+            );
+            s1 = dpbusd_acc(
+                s1,
+                _mm256_loadu_si256(x.as_ptr().add(64 * k + 32).cast()),
+                _mm256_loadu_si256(w.as_ptr().add(64 * k + 32).cast()),
+            );
         }
-        #[cfg(not(target_feature = "avxvnni"))]
-        {
-            let ones = _mm256_set1_epi16(1);
-            let mut sum = _mm256_setzero_si256();
-            for k in 0..4 {
-                let xs = _mm256_loadu_si256(x.as_ptr().add(32 * k).cast());
-                let ws = _mm256_loadu_si256(w.as_ptr().add(32 * k).cast());
-                sum = _mm256_add_epi32(sum, _mm256_madd_epi16(_mm256_maddubs_epi16(xs, ws), ones));
+        hsum_epi32(_mm256_add_epi32(s0, s1))
+    }
+}
+
+/// Fused `L1 -> activate -> L2 -> activate -> L3` keeping activations and hidden outputs
+/// in YMM registers (eliminating intermediate stack round-trips and `ALL_HIDDEN` loads).
+///
+/// # Safety
+/// The CPU must have AVX2; `net.w0.len() >= 32768`, `net.w1.len() >= 2048`; every group
+/// in `groups` is `< WIDTH / 4`, and every byte of `input` is `<= 127`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn propagate(net: &Dense, input: &[u8; WIDTH], groups: &[u16]) -> i32 {
+    unsafe {
+        let (x0, w0, b0) = (input.as_ptr(), net.w0.as_ptr(), net.b0.as_ptr());
+        let mut first: [__m256i; 4] =
+            std::array::from_fn(|k| _mm256_loadu_si256(b0.add(8 * k).cast()));
+        for &g in groups {
+            let g = usize::from(g);
+            let xs = _mm256_set1_epi32(x0.add(4 * g).cast::<i32>().read_unaligned());
+            let block = w0.add(128 * g);
+            for (k, a) in first.iter_mut().enumerate() {
+                *a = dpbusd_acc(*a, xs, _mm256_loadu_si256(block.add(32 * k).cast()));
             }
-            sum
         }
-    };
-    let half = _mm_add_epi32(
-        _mm256_castsi256_si128(sum),
-        _mm256_extracti128_si256::<1>(sum),
-    );
-    let quarter = _mm_add_epi32(half, _mm_shuffle_epi32::<0b01_00_11_10>(half));
-    _mm_cvtsi128_si32(_mm_add_epi32(
-        quarter,
-        _mm_shuffle_epi32::<0b10_11_00_01>(quarter),
-    ))
+        let hi3 = _mm256_extracti128_si256::<1>(first[3]);
+        let shortcut = _mm_extract_epi32::<2>(hi3).wrapping_sub(_mm_extract_epi32::<3>(hi3));
+        let (f_sq, f_lin) = activate_regs(first);
+
+        let w2 = net.w2.as_ptr();
+        let mut s0 = dpbusd_acc(_mm256_setzero_si256(), f_sq, _mm256_loadu_si256(w2.cast()));
+        let mut s1 = dpbusd_acc(
+            _mm256_setzero_si256(),
+            f_lin,
+            _mm256_loadu_si256(w2.add(32).cast()),
+        );
+
+        let mut front = MaybeUninit::<[u8; 64]>::uninit();
+        let fp = front.as_mut_ptr().cast::<u8>();
+        _mm256_storeu_si256(fp.cast(), f_sq);
+        _mm256_storeu_si256(fp.add(32).cast(), f_lin);
+
+        let (w1, b1) = (net.w1.as_ptr(), net.b1.as_ptr());
+        let mut second: [__m256i; 4] =
+            std::array::from_fn(|k| _mm256_loadu_si256(b1.add(8 * k).cast()));
+        for g in 0..16usize {
+            let xs = _mm256_set1_epi32(fp.add(4 * g).cast::<i32>().read_unaligned());
+            let block = w1.add(128 * g);
+            for (k, a) in second.iter_mut().enumerate() {
+                *a = dpbusd_acc(*a, xs, _mm256_loadu_si256(block.add(32 * k).cast()));
+            }
+        }
+        let (b_sq, b_lin) = activate_regs(second);
+        s0 = dpbusd_acc(s0, b_sq, _mm256_loadu_si256(w2.add(64).cast()));
+        s1 = dpbusd_acc(s1, b_lin, _mm256_loadu_si256(w2.add(96).cast()));
+
+        let dot = hsum_epi32(_mm256_add_epi32(s0, s1));
+        let out = net.b2.wrapping_add(shortcut).wrapping_add(dot);
+        (out / 28).clamp(-31_753, 31_753)
+    }
 }
