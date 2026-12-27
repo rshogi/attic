@@ -111,7 +111,7 @@ pub(super) fn prefetch_chunk(p16: *const i16, p8: *const i8, d: &Delta, c: usize
 /// The CPU must have AVX2, and `len + 128 <= nnz.len()` (eight indices are written
 /// for every eight groups, however many of them count).
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn transform(
+unsafe fn transform_impl<const PERMUTE: bool>(
     acc: &[i16; WIDTH],
     out: &mut [u8; WIDTH / 2],
     nnz: &mut [MaybeUninit<u16>],
@@ -133,11 +133,13 @@ pub(super) unsafe fn transform(
             let p0 = _mm256_srli_epi16::<7>(_mm256_mullo_epi16(load(i), load(i + WIDTH / 2)));
             let p1 =
                 _mm256_srli_epi16::<7>(_mm256_mullo_epi16(load(i + 16), load(i + 16 + WIDTH / 2)));
-            // `packus` interleaves the two inputs by 128-bit lane; put them back.
-            let bytes = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi16(p0, p1));
+            let packed = _mm256_packus_epi16(p0, p1);
+            let bytes = if PERMUTE {
+                _mm256_permute4x64_epi64::<0b11_01_10_00>(packed)
+            } else {
+                packed
+            };
             _mm256_storeu_si256(o.add(i).cast(), bytes);
-            // A group's bytes are at most 127, so as an `i32` it is positive exactly
-            // when it is not zero.
             let nonzero = _mm256_cmpgt_epi32(bytes, zero);
             let mask = _mm256_movemask_ps(_mm256_castsi256_ps(nonzero)) as usize;
             let slots = _mm_loadu_si128(NNZ_LUT.get_unchecked(mask).as_ptr().cast());
@@ -148,6 +150,17 @@ pub(super) unsafe fn transform(
         }
     }
     len
+}
+
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn transform(
+    acc: &[i16; WIDTH],
+    out: &mut [u8; WIDTH / 2],
+    nnz: &mut [MaybeUninit<u16>],
+    len: usize,
+    base: u16,
+) -> usize {
+    unsafe { transform_impl::<true>(acc, out, nnz, len, base) }
 }
 
 #[target_feature(enable = "avx2")]
@@ -166,14 +179,17 @@ unsafe fn dpbusd_acc(acc: __m256i, xs: __m256i, ws: __m256i) -> __m256i {
 
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn activate_regs(v: [__m256i; 4]) -> (__m256i, __m256i) {
+unsafe fn activate_regs<const PERMUTE: bool>(v: [__m256i; 4]) -> (__m256i, __m256i) {
     let a = _mm256_packs_epi32(v[0], v[1]);
     let b = _mm256_packs_epi32(v[2], v[3]);
-    let perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
     let zero = _mm256_setzero_si256();
     let pack = |x, y| {
         let bytes = _mm256_max_epi8(zero, _mm256_packs_epi16(x, y));
-        _mm256_permutevar8x32_epi32(bytes, perm)
+        if PERMUTE {
+            _mm256_permutevar8x32_epi32(bytes, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7))
+        } else {
+            bytes
+        }
     };
     let sq = pack(
         _mm256_srli_epi16::<3>(_mm256_mulhi_epi16(a, a)),
@@ -239,7 +255,7 @@ pub(super) unsafe fn activate(input: &[i32; 32], out: &mut [u8; 64]) {
     unsafe {
         let src = input.as_ptr().cast::<__m256i>();
         let v = std::array::from_fn(|k| _mm256_loadu_si256(src.add(k)));
-        let (sq, lin) = activate_regs(v);
+        let (sq, lin) = activate_regs::<true>(v);
         let dst = out.as_mut_ptr().cast::<__m256i>();
         _mm256_storeu_si256(dst, sq);
         _mm256_storeu_si256(dst.add(1), lin);
@@ -277,7 +293,11 @@ pub(super) unsafe fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
 /// The CPU must have AVX2; `net.w0.len() >= 32768`, `net.w1.len() >= 2048`; every group
 /// in `groups` is `< WIDTH / 4`, and every byte of `input` is `<= 127`.
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn propagate(net: &Dense, input: &[u8; WIDTH], groups: &[u16]) -> i32 {
+unsafe fn propagate_impl<const PERMUTE: bool>(
+    net: &Dense,
+    input: &[u8; WIDTH],
+    groups: &[u16],
+) -> i32 {
     unsafe {
         let (x0, w0, b0) = (input.as_ptr(), net.w0.as_ptr(), net.b0.as_ptr());
         let mut first: [__m256i; 4] =
@@ -292,7 +312,7 @@ pub(super) unsafe fn propagate(net: &Dense, input: &[u8; WIDTH], groups: &[u16])
         }
         let hi3 = _mm256_extracti128_si256::<1>(first[3]);
         let shortcut = _mm_extract_epi32::<2>(hi3).wrapping_sub(_mm_extract_epi32::<3>(hi3));
-        let (f_sq, f_lin) = activate_regs(first);
+        let (f_sq, f_lin) = activate_regs::<PERMUTE>(first);
 
         let w2 = net.w2.as_ptr();
         let mut s0 = dpbusd_acc(_mm256_setzero_si256(), f_sq, _mm256_loadu_si256(w2.cast()));
@@ -317,12 +337,59 @@ pub(super) unsafe fn propagate(net: &Dense, input: &[u8; WIDTH], groups: &[u16])
                 *a = dpbusd_acc(*a, xs, _mm256_loadu_si256(block.add(32 * k).cast()));
             }
         }
-        let (b_sq, b_lin) = activate_regs(second);
+        let (b_sq, b_lin) = activate_regs::<PERMUTE>(second);
         s0 = dpbusd_acc(s0, b_sq, _mm256_loadu_si256(w2.add(64).cast()));
         s1 = dpbusd_acc(s1, b_lin, _mm256_loadu_si256(w2.add(96).cast()));
 
         let dot = hsum_epi32(_mm256_add_epi32(s0, s1));
         let out = net.b2.wrapping_add(shortcut).wrapping_add(dot);
         (out / 28).clamp(-31_753, 31_753)
+    }
+}
+
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn propagate(net: &Dense, input: &[u8; WIDTH], groups: &[u16]) -> i32 {
+    unsafe { propagate_impl::<true>(net, input, groups) }
+}
+
+/// Fused transform + propagate with pre-permuted `Dense` weights (zero `vpermq`/`vpermd`).
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn evaluate_permuted(
+    net: &Dense,
+    first: &[i16; WIDTH],
+    second: &[i16; WIDTH],
+) -> i32 {
+    let mut bytes = MaybeUninit::<[u8; WIDTH]>::uninit();
+    let mut nnz = [const { MaybeUninit::uninit() }; WIDTH / 4];
+    unsafe {
+        let base_ptr = bytes.as_mut_ptr().cast::<u8>();
+        let lo = &mut *base_ptr.cast::<[u8; WIDTH / 2]>();
+        let len = transform_impl::<false>(first, lo, &mut nnz, 0, 0);
+        let hi = &mut *base_ptr.add(WIDTH / 2).cast::<[u8; WIDTH / 2]>();
+        let len = transform_impl::<false>(second, hi, &mut nnz, len, (WIDTH / 8) as u16);
+        let nnz = std::slice::from_raw_parts(nnz.as_ptr().cast::<u16>(), len);
+        propagate_impl::<false>(net, bytes.assume_init_ref(), nnz)
+    }
+}
+
+pub(crate) fn permute_dense(d: &mut Dense, p: [usize; 8]) {
+    for blk in d.w0.as_chunks_mut::<{ 8 * 128 }>().0 {
+        let (lo, hi) = blk.split_at_mut(4 * 128);
+        lo[2 * 128..4 * 128].swap_with_slice(&mut hi[..2 * 128]);
+    }
+    let (w1, w2) = (d.w1, d.w2);
+    for half in 0..2 {
+        let base = half * 8 * 128;
+        for (dst, &src) in p.iter().enumerate() {
+            d.w1[base + dst * 128..base + (dst + 1) * 128]
+                .copy_from_slice(&w1[base + src * 128..base + (src + 1) * 128]);
+        }
+    }
+    for blk in 0..4 {
+        let base = blk * 32;
+        for (dst, &src) in p.iter().enumerate() {
+            d.w2[base + dst * 4..base + (dst + 1) * 4]
+                .copy_from_slice(&w2[base + src * 4..base + (src + 1) * 4]);
+        }
     }
 }

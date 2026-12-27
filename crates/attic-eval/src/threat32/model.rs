@@ -58,6 +58,54 @@ pub(super) struct Dense {
 }
 
 impl Dense {
+    /// Builds a [`Dense`] stack, applying any compile-time SIMD weight permutation.
+    pub(super) fn new(
+        b0: [i32; 32],
+        w0: [i8; 32 * WIDTH],
+        b1: [i32; 32],
+        w1: [i8; 32 * 64],
+        w2: [i8; 128],
+        b2: i32,
+    ) -> Dense {
+        #[allow(unused_mut)]
+        let mut d = Dense {
+            b0,
+            w0,
+            b1,
+            w1,
+            w2,
+            b2,
+        };
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            not(all(
+                target_feature = "avx512f",
+                target_feature = "avx512bw",
+                target_feature = "avx512vnni"
+            ))
+        ))]
+        super::simd::avx2::permute_dense(&mut d, [0, 2, 4, 6, 1, 3, 5, 7]);
+        d
+    }
+
+    #[cfg(test)]
+    pub(super) fn unpermuted(&self) -> Dense {
+        #[allow(unused_mut)]
+        let mut d = self.clone();
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            not(all(
+                target_feature = "avx512f",
+                target_feature = "avx512bw",
+                target_feature = "avx512vnni"
+            ))
+        ))]
+        super::simd::avx2::permute_dense(&mut d, [0, 4, 1, 5, 2, 6, 3, 7]);
+        d
+    }
+
     fn parse(net: &[u8]) -> Dense {
         debug_assert_eq!(net.len(), NETWORK_BYTES);
         let biases = |b: &[u8]| -> [i32; 32] { std::array::from_fn(|o| i32_at(b, 4 * o)) };
@@ -66,14 +114,14 @@ impl Dense {
         let w1_at = b1_at + 128;
         let b2_at = w1_at + 2_048;
         let w2_at = b2_at + 4;
-        Dense {
-            b0: biases(&net[..128]),
-            w0: std::array::from_fn(|i| net[w0_at + i] as i8),
-            b1: biases(&net[b1_at..w1_at]),
-            w1: std::array::from_fn(|i| net[w1_at + i] as i8),
-            w2: std::array::from_fn(|i| net[w2_at + i] as i8),
-            b2: i32_at(net, b2_at),
-        }
+        Dense::new(
+            biases(&net[..128]),
+            std::array::from_fn(|i| net[w0_at + i] as i8),
+            biases(&net[b1_at..w1_at]),
+            std::array::from_fn(|i| net[w1_at + i] as i8),
+            std::array::from_fn(|i| net[w2_at + i] as i8),
+            i32_at(net, b2_at),
+        )
     }
 }
 

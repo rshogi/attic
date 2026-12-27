@@ -14,7 +14,7 @@ use super::model::{Dense, Model, WIDTH};
 
 #[cfg(target_arch = "x86_64")]
 #[allow(dead_code)]
-mod avx2;
+pub(super) mod avx2;
 #[cfg(target_arch = "x86_64")]
 #[allow(dead_code)]
 mod avx512;
@@ -28,7 +28,7 @@ mod tests;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm;
 
-/// Four-byte input groups of the first dense layer.
+#[allow(dead_code)]
 pub(super) const GROUPS: usize = WIDTH / 4;
 /// Input groups of the second dense layer (`activate`'s 64 bytes).
 const HIDDEN_GROUPS: usize = 64 / 4;
@@ -206,6 +206,7 @@ pub(super) fn prefetch_primary(model: &Model, d: &Delta) {
     prefetch(model, &only_primary);
 }
 
+#[allow(dead_code)]
 #[inline(always)]
 fn transform_into(
     first: &[i16; WIDTH],
@@ -261,19 +262,15 @@ fn dense(input: &[u8], groups: &[u16], biases: &[i32; 32], weights: &[i8]) -> [i
             target_feature = "avx512bw",
             target_feature = "avx512vnni"
         ) => {
-
             unsafe { avx512::dense(input, groups, biases, weights) }
         }
         all(target_arch = "x86_64", target_feature = "avx2") => {
-
             unsafe { avx2::dense(input, groups, biases, weights) }
         }
         all(target_arch = "aarch64", target_feature = "neon", target_feature = "dotprod") => {
-
             unsafe { neon::dense(input, groups, biases, weights) }
         }
         all(target_arch = "wasm32", target_feature = "simd128") => {
-
             unsafe { wasm::dense(input, groups, biases, weights) }
         }
         _ => { scalar::dense(input, groups, biases, weights) }
@@ -315,11 +312,9 @@ fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
     debug_assert!(x.iter().all(|&b| b <= 127));
     cfg_select! {
         all(target_arch = "x86_64", target_feature = "avx2") => {
-
             unsafe { avx2::dot128(x, w) }
         }
         all(target_arch = "aarch64", target_feature = "neon", target_feature = "dotprod") => {
-
             unsafe { neon::dot128(x, w) }
         }
         all(target_arch = "wasm32", target_feature = "simd128") => {
@@ -330,6 +325,7 @@ fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
     }
 }
 
+#[allow(dead_code)]
 #[inline]
 fn propagate_raw(net: &Dense, bytes: &[u8; WIDTH], nnz: &[u16]) -> i32 {
     debug_assert_eq!(net.w0.len(), WIDTH * 32);
@@ -344,11 +340,9 @@ fn propagate_raw(net: &Dense, bytes: &[u8; WIDTH], nnz: &[u16]) -> i32 {
                 target_feature = "avx512vnni"
             ))
         ) => {
-
             unsafe { avx2::propagate(net, bytes, nnz) }
         }
         all(target_arch = "aarch64", target_feature = "neon", target_feature = "dotprod") => {
-
             unsafe { neon::propagate(net, bytes, nnz) }
         }
         _ => {
@@ -382,11 +376,23 @@ pub(super) fn propagate(net: &Dense, input: &Input) -> i32 {
 /// Runs `transform` + `propagate` in place without returning a 1.5 KiB `Input` by value.
 #[inline]
 pub(super) fn evaluate(net: &Dense, first: &[i16; WIDTH], second: &[i16; WIDTH]) -> i32 {
-    let mut bytes = MaybeUninit::<[u8; WIDTH]>::uninit();
-    let mut nnz = [const { MaybeUninit::uninit() }; GROUPS];
-    let len = transform_into(first, second, &mut bytes, &mut nnz);
-    // SAFETY: both halves of `bytes` and `nnz[..len]` were initialized by `transform_into`.
-    let bytes = unsafe { bytes.assume_init_ref() };
-    let nnz = unsafe { std::slice::from_raw_parts(nnz.as_ptr().cast::<u16>(), len) };
-    propagate_raw(net, bytes, nnz)
+    cfg_select! {
+        all(
+            target_arch = "x86_64",
+            target_feature = "avx2",
+            not(all(
+                target_feature = "avx512f",
+                target_feature = "avx512bw",
+                target_feature = "avx512vnni"
+            ))
+        ) => { unsafe { avx2::evaluate_permuted(net, first, second) } }
+        _ => {
+            let mut bytes = MaybeUninit::<[u8; WIDTH]>::uninit();
+            let mut nnz = [const { MaybeUninit::uninit() }; GROUPS];
+            let len = transform_into(first, second, &mut bytes, &mut nnz);
+            let bytes = unsafe { bytes.assume_init_ref() };
+            let nnz = unsafe { std::slice::from_raw_parts(nnz.as_ptr().cast::<u16>(), len) };
+            propagate_raw(net, bytes, nnz)
+        }
+    }
 }

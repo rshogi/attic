@@ -47,7 +47,7 @@ fn scalar_score(model: &Model, state: &State, pos: &Position, bucket: usize) -> 
     );
     // SAFETY: `scalar::transform` initialized `nnz[..len]`.
     let nnz_slice = unsafe { std::slice::from_raw_parts(nnz.as_ptr().cast::<u16>(), len) };
-    let net = &model.networks[bucket];
+    let net = model.networks[bucket].unpermuted();
     let first = scalar::dense(&input, nnz_slice, &net.b0, &net.w0);
     let mut act = [0u8; 128];
     let mut half = [0u8; 64];
