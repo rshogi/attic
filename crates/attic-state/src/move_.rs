@@ -231,24 +231,19 @@ impl Move {
         (self.0 >> 7) != (self.0 & 0x7f)
     }
 
-    /// Destination square.
-    ///
-    /// # Panics
-    /// Panics if the encoded `to` index is out of range; this cannot happen
-    /// for a `Move` produced by the constructors in this module.
+    /// Destination square (encoded in `0..81` for every well-formed `Move`).
+    #[inline(always)]
     pub fn to_sq(self) -> Square {
-        Square::from_index((self.0 & 0x7f) as u8).expect("Move::to_sq: malformed move data")
+        // SAFETY: well-formed moves encode `to` in `0..81` (checked in `Position::to_move`).
+        unsafe { Square::from_index_unchecked((self.0 & 0x7f) as u8) }
     }
 
-    /// Origin square. Only valid for non-drop moves.
-    ///
-    /// # Panics
-    /// Panics if `self.is_drop()` (the bits hold a `PieceType` code, not a
-    /// square) or if the encoded `from` index is out of range.
+    /// Origin square for non-drop moves (encoded in `0..81` for well-formed moves).
+    #[inline(always)]
     pub fn from_sq(self) -> Square {
         debug_assert!(!self.is_drop(), "Move::from_sq called on a drop");
-        Square::from_index(((self.0 >> 7) & 0x7f) as u8)
-            .expect("Move::from_sq: malformed move data")
+        // SAFETY: well-formed non-drop moves encode `from` in `0..81`.
+        unsafe { Square::from_index_unchecked(((self.0 >> 7) & 0x7f) as u8) }
     }
 
     /// Piece kind being dropped if `self` is a well-formed drop whose piece
