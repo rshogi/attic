@@ -18,10 +18,10 @@ use attic_state::bitboard::{
 use attic_state::board::pat;
 use attic_state::{Bitboard, Color, Square};
 
-use super::eval::{HAND_INDEX, mir, primary_board_index, primary_index};
+use super::eval::{mir, primary_board_index, primary_index};
 use super::model::{ATTACK_CLASSES, AUX_ROWS, Model, SQ_NB};
 use super::simd::Delta;
-use super::snapshot::{Snapshot, counted, king_bona, own_king};
+use super::snapshot::{HAND_BY_KIND, Snapshot, counted, king_bona, own_king};
 
 pub(super) const MAX_CHANGED: u32 = 16;
 const PRIMARY_CAP: usize = 64;
@@ -164,26 +164,26 @@ impl Dirty {
                 ok &= add.push(primary_board_index(k_base, mirror, is, sq, p) as u32);
             }
         }
-        let mut row = |list: &mut List<PRIMARY_CAP>, bona: usize| {
-            ok &= list.push(primary_index(king, bona) as u32);
-        };
         let other = 1 - p;
         if a_kings[other] != b_kings[other] {
-            row(sub, king_bona(other, a_kings[other], p));
-            row(add, king_bona(other, b_kings[other], p));
+            ok &= sub.push(primary_index(king, king_bona(other, a_kings[other], p)) as u32);
+            ok &= add.push(primary_index(king, king_bona(other, b_kings[other], p)) as u32);
         }
         for c in 0..2 {
-            if a.hands[c] == b.hands[c] {
-                continue;
-            }
-            for &(kind, f, e) in &HAND_INDEX {
-                let base = usize::from(if c == p { f } else { e });
-                let (was, is) = (a.hands[c].count(kind), b.hands[c].count(kind));
+            let (ra, rb) = (a.hands[c].raw(), b.hands[c].raw());
+            let mut diff = ra ^ rb;
+            while diff != 0 {
+                let k = (diff.trailing_zeros() >> 3) as usize;
+                diff &= !(0xffu64 << (k * 8));
+                let (f, e) = unsafe { *HAND_BY_KIND.get_unchecked(k) };
+                let base = k_base + usize::from(if c == p { f } else { e });
+                let was = ((ra >> (k * 8)) & 0xff) as usize;
+                let is = ((rb >> (k * 8)) & 0xff) as usize;
                 for i in is..was {
-                    row(sub, base + usize::from(i));
+                    ok &= sub.push((base + i) as u32);
                 }
                 for i in was..is {
-                    row(add, base + usize::from(i));
+                    ok &= add.push((base + i) as u32);
                 }
             }
         }

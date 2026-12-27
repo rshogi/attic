@@ -14,6 +14,16 @@ use super::eval::{BOARD_INDEX, HAND_INDEX, inv};
 use super::model::{Model, PIECE_DIMS, SQ_NB};
 
 const CODES: usize = 88;
+/// `(friend_base, enemy_base)` indexed by `PieceKind::index()` (Pawn..=Rook).
+pub(super) const HAND_BY_KIND: [(u16, u16); 7] = [
+    (1, 20),
+    (39, 44),
+    (49, 54),
+    (59, 64),
+    (69, 74),
+    (79, 82),
+    (85, 88),
+];
 
 #[cfg(not(any(
     all(target_arch = "x86_64", target_feature = "avx2"),
@@ -242,16 +252,6 @@ impl Snapshot {
         mut sw: i32,
         changed: Bitboard,
     ) -> [i32; 2] {
-        // Indexed by `PieceKind::index()` (Pawn..=Rook).
-        const HAND_BY_KIND: [(u16, u16); 7] = [
-            (1, 20),  // Pawn
-            (39, 44), // Lance
-            (49, 54), // Knight
-            (59, 64), // Silver
-            (69, 74), // Gold
-            (79, 82), // Bishop
-            (85, 88), // Rook
-        ];
         for sq in changed.squares() {
             let i = sq.index() as usize;
             let was = a.codes[i];
