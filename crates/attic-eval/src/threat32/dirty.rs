@@ -1,34 +1,19 @@
-//! The rows that move one position's sums to another's, read off the two positions'
-//! [`Snapshot`]s alone: no row list is kept, sorted or diffed.
+//! Rows moving one position's sums to another's, read off two [`Snapshot`]s alone.
 //!
-//! Let `D` be the squares whose piece differs between the old position `A` and the new
-//! one `B` (empty counts as a piece). A perspective whose own king stands on the same
-//! square in both keys every row the same way in both, so its sum moves by:
+//! For changed squares `D`, a perspective whose king stayed fixed updates:
+//! * primary rows: old/new pieces on `D`, moved other king, and hand count diffs;
+//! * auxiliary rows: attacks `s -> t` between non-king pieces where `s`, `t`, or an
+//!   intervening square is in `D` (変化升からの利き、不動駒からの短い利き、長い利き).
 //!
-//! * transformer rows: the old piece's row off every square of `D`, the new one's on;
-//!   the other king's row when it moved; and each hand count's change, the held pieces
-//!   past the smaller count (a held piece's BonaPiece is its kind's base plus how many
-//!   of that kind came before it);
-//! * auxiliary rows: every attack `s -> t` between two non-king pieces such that
-//!   `s` is in `D`, or `t` is, or a square strictly between them is. Any other attack
-//!   is in `A` exactly when it is in `B`, with the same two pieces: its ends hold the
-//!   same pieces, and a slider's way between them is equally clear. So `A`'s attacks of
-//!   that kind come off and `B`'s go on. No attack is on both lists (`D` names only
-//!   squares that changed, and an attack through a square needs it empty while an
-//!   attack from or onto it needs it occupied), so nothing cancels.
-//!
-//! 変化升からの利き、不動の駒から変化升への短い利き、不動の駒からの
-//! 長い利きの3群を処理する。長い利きは端点の変更と遮蔽の変更を同時に扱う。
-//!
-//! The position is a whole, not a move: `A` may be any number of plies up. A sum is
-//! wrapping `i16` arithmetic, so the order of the rows does not matter.
+//! Wrapping `i16` arithmetic makes row order irrelevant.
 
 use std::mem::MaybeUninit;
 
 use attic_state::Board;
 use attic_state::bitboard::{
     bishop_attacks, bishop_step_effect, dragon_attacks, gold_attacks, horse_attacks, king_attacks,
-    knight_attacks, lance_attacks, pawn_attacks, rook_attacks, rook_step_effect, silver_attacks,
+    knight_attacks, lance_attacks, lance_step_effect, pawn_attacks, rook_attacks, rook_step_effect,
+    silver_attacks,
 };
 use attic_state::board::pat;
 use attic_state::{Bitboard, Color, Square};
@@ -279,10 +264,17 @@ impl Emit<'_> {
         changed: Bitboard,
     ) -> Result<(), Fail> {
         let fixed = b.non_king.and_not(changed);
-        let (mut diag, mut cross) = (Bitboard::EMPTY, Bitboard::EMPTY);
+        let (mut diag, mut cross, mut lb, mut lw) = (
+            Bitboard::EMPTY,
+            Bitboard::EMPTY,
+            Bitboard::EMPTY,
+            Bitboard::EMPTY,
+        );
         for sq in changed.squares() {
             diag |= bishop_step_effect(sq);
             cross |= rook_step_effect(sq);
+            lb |= lance_step_effect(Color::White, sq);
+            lw |= lance_step_effect(Color::Black, sq);
             let i = usize::from(sq.index());
             let (old, new) = (a.codes[i], b.codes[i]);
             // 変化升から出る利きはそのまま旧新で引き直す。玉は遮蔽にだけ使う。
@@ -320,7 +312,9 @@ impl Emit<'_> {
         let both =
             |k| board.pieces_pattern(Color::Black, k) | board.pieces_pattern(Color::White, k);
         let sliders = (diag & (both(pat::BISHOP) | both(pat::HORSE)))
-            | (cross & (both(pat::ROOK) | both(pat::DRAGON) | both(pat::LANCE)));
+            | (cross & (both(pat::ROOK) | both(pat::DRAGON)))
+            | (lb & board.pieces_pattern(Color::Black, pat::LANCE))
+            | (lw & board.pieces_pattern(Color::White, pat::LANCE));
         for s in (sliders & fixed).squares() {
             let i = usize::from(s.index());
             let pc = b.codes[i];
@@ -337,14 +331,20 @@ impl Emit<'_> {
                 };
                 ray & x.non_king
             };
-            let old = view(a);
-            let new = view(b);
+            let (old, new) = (view(a), view(b));
+            let (sub, add) = (
+                old.and_not(new.and_not(changed)),
+                new.and_not(old.and_not(changed)),
+            );
+            if (sub | add).is_empty() {
+                continue;
+            }
             let (rel_row, ac_base) = self.origin(pc, i);
-            for t in old.and_not(new.and_not(changed)).squares() {
+            for t in sub.squares() {
                 let j = usize::from(t.index());
                 self.emit_target::<false>(rel_row, ac_base, a.codes[j], j)?;
             }
-            for t in new.and_not(old.and_not(changed)).squares() {
+            for t in add.squares() {
                 let j = usize::from(t.index());
                 self.emit_target::<true>(rel_row, ac_base, b.codes[j], j)?;
             }
