@@ -552,7 +552,6 @@ pub struct TranspositionTable {
     /// Allocated clusters, empty until [`Self::resize`].
     table: ClusterArray,
     // 1クラスタに1ビット。全枠が初期値とわかる場合だけ参照を省く。
-    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     touched: Box<[AtomicU8]>,
     /// Generation counter, bumped once per [`Self::new_search`]. Only the low
     /// [`GENERATION_BITS`] bits are significant.
@@ -570,7 +569,6 @@ impl TranspositionTable {
     pub fn new() -> Self {
         TranspositionTable {
             table: ClusterArray::empty(),
-            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             touched: Box::default(),
             generation8: AtomicU8::new(0),
         }
@@ -626,18 +624,14 @@ impl TranspositionTable {
         // Drop the old region first so the two never coexist in memory.
         self.table = ClusterArray::empty();
         self.table = ClusterArray::alloc(new_cluster_count);
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
-        {
-            self.touched = (0..new_cluster_count.div_ceil(8))
-                .map(|_| AtomicU8::new(0))
-                .collect();
-        }
+        self.touched = (0..new_cluster_count.div_ceil(8))
+            .map(|_| AtomicU8::new(0))
+            .collect();
     }
 
     /// Zero every entry and reset the generation on the calling thread.
     pub fn clear(&mut self) {
         *self.generation8.get_mut() = 0;
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         for mark in &mut self.touched {
             *mark.get_mut() = 0;
         }
@@ -665,7 +659,6 @@ impl TranspositionTable {
             return;
         }
         let thread_count = thread_count.max(1);
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         for mark in &mut self.touched {
             *mark.get_mut() = if thread_count == 1 { 0 } else { u8::MAX };
         }
@@ -806,7 +799,6 @@ impl TranspositionTable {
         TTWriter {
             cluster: &self.table[slot.cluster],
             index: slot.entry,
-            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
             mark: (&self.touched[slot.cluster >> 3], 1 << (slot.cluster & 7)),
         }
     }
@@ -846,12 +838,22 @@ impl TranspositionTable {
         );
 
         let ci = self.cluster_index(index_key, side_to_move);
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         if self.touched[ci >> 3].load(REL) & (1 << (ci & 7)) == 0 {
-            // 初期状態では照合キー0でも空き。4枠の置換優先度は同点。
+            #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+            let data = if (signature & KEY_MASK) == 0 {
+                TTData {
+                    value: 0,
+                    eval: 0,
+                    ..TTData::none()
+                }
+            } else {
+                TTData::none()
+            };
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            let data = TTData::none();
             return (
                 false,
-                TTData::none(),
+                data,
                 TtSlot {
                     cluster: ci,
                     entry: 0,
@@ -919,12 +921,10 @@ pub struct TtSlot {
 pub struct TTWriter<'a> {
     cluster: &'a Cluster,
     index: usize,
-    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     mark: (&'a AtomicU8, u8),
 }
 
 impl TTWriter<'_> {
-    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     #[inline]
     fn mark_written(&self) {
         // 保持中の書き手からの遅延書き込みも含む。隣のビットを上書きしない。
@@ -952,12 +952,11 @@ impl TTWriter<'_> {
         eval: Value,
         generation: u8,
     ) {
+        self.mark_written();
         #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
         self.cluster.save(
             self.index, key, value, pv, bound, depth, mv, eval, generation,
         );
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
-        self.mark_written();
         #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
         self.cluster.save(
             self.index, key, value, pv, bound, depth, mv, eval, generation, false,
