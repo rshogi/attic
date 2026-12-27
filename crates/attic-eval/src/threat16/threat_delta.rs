@@ -46,7 +46,14 @@ impl ThreatChanges {
 }
 
 #[inline(always)]
-fn short_attackers(board: &Board, sq: Square) -> Bitboard {
+fn short_attackers(
+    board: &Board,
+    sq: Square,
+    r_step: Bitboard,
+    b_step: Bitboard,
+    both_horse: Bitboard,
+    both_dragon: Bitboard,
+) -> Bitboard {
     let ring = king_attacks(Color::Black, sq);
     let b = |k| board.pieces_pattern(Color::Black, k);
     let w = |k| board.pieces_pattern(Color::White, k);
@@ -58,9 +65,7 @@ fn short_attackers(board: &Board, sq: Square) -> Bitboard {
         | (silver_attacks(Color::Black, sq) & w(pat::SILVER))
         | (gold_attacks(Color::White, sq) & b(pat::GOLD))
         | (gold_attacks(Color::Black, sq) & w(pat::GOLD))
-        | (ring
-            & ((rook_step_effect(sq) & (b(pat::HORSE) | w(pat::HORSE)))
-                | (bishop_step_effect(sq) & (b(pat::DRAGON) | w(pat::DRAGON)))))
+        | (ring & ((r_step & both_horse) | (b_step & both_dragon)))
 }
 
 /// Fast fixed-lance pruning matching `threat.cpp::lances` using 128-bit bitboard carry
@@ -157,12 +162,18 @@ pub fn changed_threats(
         }};
     }
 
+    let both = |k| board.pieces_pattern(Color::Black, k) | board.pieces_pattern(Color::White, k);
+    let both_horse = both(pat::HORSE);
+    let both_dragon = both(pat::DRAGON);
+
     let mut diag = Bitboard::EMPTY;
     let mut straight = Bitboard::EMPTY;
 
     for sq in changed.squares() {
-        diag |= bishop_step_effect(sq);
-        straight |= rook_step_effect(sq);
+        let b_step = bishop_step_effect(sq);
+        let r_step = rook_step_effect(sq);
+        diag |= b_step;
+        straight |= r_step;
         let i = usize::from(sq.index());
         let mut before = old.codes[i];
         let mut after = cur_codes[i];
@@ -194,7 +205,7 @@ pub fn changed_threats(
             }
         }
 
-        let attackers = short_attackers(board, sq) & fixed;
+        let attackers = short_attackers(board, sq, r_step, b_step, both_horse, both_dragon) & fixed;
         for from_sq in attackers.squares() {
             let from = usize::from(from_sq.index());
             let pc = usize::from(cur_codes[from]);
@@ -220,10 +231,9 @@ pub fn changed_threats(
         }
     }
 
-    let both = |k| board.pieces_pattern(Color::Black, k) | board.pieces_pattern(Color::White, k);
     let sliders = (fixed
-        & ((diag & (both(pat::BISHOP) | both(pat::HORSE)))
-            | (straight & (both(pat::ROOK) | both(pat::DRAGON)))))
+        & ((diag & (both(pat::BISHOP) | both_horse))
+            | (straight & (both(pat::ROOK) | both_dragon))))
         | affected_lances(board, changed, fixed_occ);
     for from_sq in sliders.squares() {
         let from = usize::from(from_sq.index());
