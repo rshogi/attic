@@ -44,15 +44,11 @@ fn small(x: u64, span: u64) -> i64 {
 fn synthetic() -> Threat32Network {
     let dense = |b: u64| Dense {
         b0: std::array::from_fn(|o| small(b << 20 | o as u64, 2000) as i32),
-        w0: (0..32 * WIDTH)
-            .map(|k| small(b << 40 | k as u64, 5) as i8)
-            .collect(),
+        w0: std::array::from_fn(|k| small(b << 40 | k as u64, 5) as i8),
         b1: std::array::from_fn(|o| small(b << 24 | o as u64, 2000) as i32),
-        w1: (0..32 * 64)
-            .map(|k| small(b << 44 | k as u64, 20) as i8)
-            .collect(),
-        b2: small(b, 5000) as i32,
+        w1: std::array::from_fn(|k| small(b << 44 | k as u64, 20) as i8),
         w2: std::array::from_fn(|i| small(b << 48 | i as u64, 30) as i8),
+        b2: small(b, 5000) as i32,
     };
     let mut model = Model {
         id: super::model::next_model_id(),

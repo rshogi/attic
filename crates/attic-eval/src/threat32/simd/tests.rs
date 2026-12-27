@@ -370,11 +370,11 @@ fn propagate_matches_the_scalar_network() {
         for _ in 0..20 {
             let net = Dense {
                 b0: std::array::from_fn(|_| (rng.next() % 40_000) as i32 - 20_000),
-                w0: weights(&mut rng, 32 * WIDTH),
+                w0: weights(&mut rng, 32 * WIDTH).try_into().unwrap(),
                 b1: std::array::from_fn(|_| (rng.next() % 40_000) as i32 - 20_000),
-                w1: weights(&mut rng, 32 * 64),
-                b2: (rng.next() % 2_000_000) as i32 - 1_000_000,
+                w1: weights(&mut rng, 32 * 64).try_into().unwrap(),
                 w2: std::array::from_fn(|_| i8_value(&mut rng)),
+                b2: (rng.next() % 2_000_000) as i32 - 1_000_000,
             };
             let bytes = input(&mut rng, sparsity);
             let all: Vec<u16> = (0..GROUPS as u16).collect();

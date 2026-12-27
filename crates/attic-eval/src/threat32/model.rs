@@ -47,13 +47,14 @@ const FILES: [(&str, usize); 8] = [
 /// `1024 -> 32` (weights in groups of four inputs, 128 bytes a group), the doubled
 /// activation, `64 -> 32`, the doubled activation again, then `128 -> 1`.
 #[derive(Clone)]
+#[repr(C, align(64))]
 pub(super) struct Dense {
     pub(super) b0: [i32; 32],
-    pub(super) w0: Vec<i8>,
+    pub(super) w0: [i8; 32 * WIDTH],
     pub(super) b1: [i32; 32],
-    pub(super) w1: Vec<i8>,
-    pub(super) b2: i32,
+    pub(super) w1: [i8; 32 * 64],
     pub(super) w2: [i8; 128],
+    pub(super) b2: i32,
 }
 
 impl Dense {
@@ -67,11 +68,11 @@ impl Dense {
         let w2_at = b2_at + 4;
         Dense {
             b0: biases(&net[..128]),
-            w0: net[w0_at..b1_at].iter().map(|&b| b as i8).collect(),
+            w0: std::array::from_fn(|i| net[w0_at + i] as i8),
             b1: biases(&net[b1_at..w1_at]),
-            w1: net[w1_at..b2_at].iter().map(|&b| b as i8).collect(),
-            b2: i32_at(net, b2_at),
+            w1: std::array::from_fn(|i| net[w1_at + i] as i8),
             w2: std::array::from_fn(|i| net[w2_at + i] as i8),
+            b2: i32_at(net, b2_at),
         }
     }
 }

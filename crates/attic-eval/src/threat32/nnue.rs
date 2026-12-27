@@ -230,11 +230,11 @@ fn read_stack<R: Read>(r: &mut Le<R>, index: usize) -> Result<Dense, NnueError> 
     let w2 = r.array(128, &what("w2"), |[b]: [u8; 1]| b as i8)?;
     Ok(Dense {
         b0,
-        w0: pack_output_major(&w0, WIDTH),
+        w0: pack_output_major(&w0, WIDTH).try_into().expect("32*WIDTH"),
         b1,
-        w1: pack_output_major(&w1, 64),
-        b2,
+        w1: pack_output_major(&w1, 64).try_into().expect("32*64"),
         w2: w2.try_into().expect("128"),
+        b2,
     })
 }
 

@@ -58,11 +58,11 @@ fn activation_is_squared_and_linear() {
 fn zero_dense() -> Dense {
     Dense {
         b0: [0; 32],
-        w0: vec![0; WIDTH * 32],
+        w0: [0; WIDTH * 32],
         b1: [0; 32],
-        w1: vec![0; 64 * 32],
-        b2: 0,
+        w1: [0; 64 * 32],
         w2: [0; 128],
+        b2: 0,
     }
 }
 
