@@ -1,5 +1,5 @@
 //! Nearest-ancestor caches for incremental evaluation:
-//! - 16-set x 16-way king-pair `Directory` + saved full accumulators (port of
+//! - 16-set x 32-way king-pair `Directory` + saved full accumulators (port of
 //!   `evaluate.cpp::Directory`), keyed by `black_king * 81 + white_king`.
 //! - Per-perspective `last[2][81]` single-king fallback cache for partial recovery
 //!   when only one king moves.
@@ -12,7 +12,7 @@ use super::incremental::State;
 use super::model::{AlignedRow, SQ_NB};
 use super::snapshot::{Snapshot, king_pair_id};
 
-const WAYS: usize = 16;
+const WAYS: usize = 32;
 const SETS: usize = 16;
 
 #[inline(always)]
@@ -23,11 +23,25 @@ fn bitboard_signature(bb: attic_state::Bitboard) -> u64 {
     lo ^ (hi << 25)
 }
 
+#[inline(always)]
+fn pair_popcnt(a: u64, b: u64) -> u32 {
+    #[cfg(all(target_arch = "x86_64", target_feature = "popcnt"))]
+    // SAFETY: `popcnt` is enabled at compile time; prevents SLP vectorization into vpshufb+vpsadbw.
+    unsafe {
+        use std::arch::x86_64::_popcnt64;
+        (_popcnt64(a as i64) + _popcnt64(b as i64)) as u32
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "popcnt")))]
+    {
+        a.count_ones() + b.count_ones()
+    }
+}
+
 #[derive(Clone)]
 #[repr(C, align(64))]
 struct Directory {
-    keys: [u64; WAYS],
-    pieces: [[u64; WAYS]; 2],
+    keys: [u16; WAYS],
+    pieces: [[u64; 2]; WAYS],
     latest: usize,
 }
 
@@ -35,7 +49,7 @@ impl Default for Directory {
     fn default() -> Self {
         Self {
             keys: [0; WAYS],
-            pieces: [[0; WAYS]; 2],
+            pieces: [[0; 2]; WAYS],
             latest: 0,
         }
     }
@@ -44,54 +58,44 @@ impl Default for Directory {
 impl Directory {
     #[inline]
     fn store(&mut self, pos: &Position, kings_id: u16, slot: usize) {
-        self.keys[slot] = u64::from(kings_id) + 1;
+        self.keys[slot] = kings_id + 1;
         let board = pos.board();
-        self.pieces[0][slot] = bitboard_signature(board.pieces_color(Color::Black));
-        self.pieces[1][slot] = bitboard_signature(board.pieces_color(Color::White));
+        self.pieces[slot] = [
+            bitboard_signature(board.pieces_color(Color::Black)),
+            bitboard_signature(board.pieces_color(Color::White)),
+        ];
         self.latest = slot;
     }
 
     #[inline]
     fn nearest(&self, pos: &Position, kings_id: u16) -> Option<usize> {
-        let key = u64::from(kings_id) + 1;
+        let key = kings_id + 1;
 
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
         let mut hit = unsafe {
             use std::arch::x86_64::*;
-            let tag = _mm256_set1_epi64x(key as i64);
+            let tag = _mm256_set1_epi16(key as i16);
             let kp = self.keys.as_ptr().cast::<__m256i>();
-            let m0 = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(
-                tag,
-                _mm256_load_si256(kp),
-            ))) as u32;
-            let m1 = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(
-                tag,
-                _mm256_load_si256(kp.add(1)),
-            ))) as u32;
-            let m2 = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(
-                tag,
-                _mm256_load_si256(kp.add(2)),
-            ))) as u32;
-            let m3 = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(
-                tag,
-                _mm256_load_si256(kp.add(3)),
-            ))) as u32;
-            m0 | (m1 << 4) | (m2 << 8) | (m3 << 12)
+            let c0 = _mm256_cmpeq_epi16(tag, _mm256_load_si256(kp));
+            let c1 = _mm256_cmpeq_epi16(tag, _mm256_load_si256(kp.add(1)));
+            let packed = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packs_epi16(c0, c1));
+            _mm256_movemask_epi8(packed) as u32
         };
 
         #[cfg(target_arch = "aarch64")]
         let mut hit = unsafe {
             use std::arch::aarch64::*;
-            const BITS: [u32; 4] = [1, 2, 4, 8];
-            let tag = vdupq_n_u64(key);
-            let bits = vld1q_u32(BITS.as_ptr());
+            const BITS: [u16; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+            let tag = vdupq_n_u16(key);
+            let bits = vld1q_u16(BITS.as_ptr());
             let kp = self.keys.as_ptr();
             let grp = |i: usize| -> u32 {
-                let c0 = vreinterpretq_u32_u64(vceqq_u64(tag, vld1q_u64(kp.add(i))));
-                let c1 = vreinterpretq_u32_u64(vceqq_u64(tag, vld1q_u64(kp.add(i + 2))));
-                vaddvq_u32(vandq_u32(vuzp1q_u32(c0, c1), bits))
+                u32::from(vaddvq_u16(vandq_u16(
+                    vceqq_u16(tag, vld1q_u16(kp.add(i))),
+                    bits,
+                )))
             };
-            grp(0) | (grp(4) << 4) | (grp(8) << 8) | (grp(12) << 12)
+            grp(0) | (grp(8) << 8) | (grp(16) << 16) | (grp(24) << 24)
         };
 
         #[cfg(not(any(
@@ -121,8 +125,9 @@ impl Directory {
         while hit != 0 {
             let i = hit.trailing_zeros() as usize;
             hit &= hit - 1;
-            let d =
-                (self.pieces[0][i] ^ black).count_ones() + (self.pieces[1][i] ^ white).count_ones();
+            // SAFETY: `i < 32 == WAYS` because `hit` is a `u32`.
+            let [p0, p1] = unsafe { *self.pieces.get_unchecked(i) };
+            let d = pair_popcnt(p0 ^ black, p1 ^ white);
             let age = (self.latest.wrapping_sub(i) & (WAYS - 1)) as u32;
             let rank = d * (WAYS as u32) + age;
             if rank < best_rank {
