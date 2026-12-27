@@ -45,10 +45,10 @@ impl<const N: usize> List<N> {
 
     #[inline(always)]
     fn push(&mut self, row: u32) -> bool {
-        if self.len == N {
+        if self.len >= N {
             return false;
         }
-        self.rows[self.len] = MaybeUninit::new(row);
+        unsafe { *self.rows.get_unchecked_mut(self.len) = MaybeUninit::new(row) };
         self.len += 1;
         true
     }
@@ -117,11 +117,10 @@ impl Dirty {
         if changed.popcount() > max_changed {
             return Err(Fail::Overflow);
         }
-        assert!(
-            model.attack_class.len() >= 32
-                && model.bases.len() >= 32 * 32 * 2
-                && model.relations.len() >= ATTACK_CLASSES * SQ_NB * SQ_NB
-        );
+        let kings_ok =
+            a_kings[0] < SQ_NB && a_kings[1] < SQ_NB && b_kings[0] < SQ_NB && b_kings[1] < SQ_NB;
+        debug_assert!(kings_ok && model.attack_class.len() >= 32 && model.bases.len() >= 2048);
+        unsafe { core::hint::assert_unchecked(kings_ok) };
         for p in (0..2).filter(|&p| keep[p]) {
             debug_assert_eq!(a_kings[p], b_kings[p]);
             self.primary_rows(p, a, b, a_kings, b_kings, changed)?;
@@ -205,7 +204,7 @@ impl Emit<'_> {
         let ac = usize::from(ac);
         debug_assert!(ac < 32 && s < SQ_NB);
         let class = unsafe { *self.model.attack_class.get_unchecked(ac) } as usize;
-        assert!(class < ATTACK_CLASSES);
+        debug_assert!(class < ATTACK_CLASSES);
         ((class * SQ_NB + s) * SQ_NB, ac * 64)
     }
 
