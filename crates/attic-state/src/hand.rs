@@ -20,6 +20,11 @@ impl Hand {
     }
 
     #[inline(always)]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    #[inline(always)]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }

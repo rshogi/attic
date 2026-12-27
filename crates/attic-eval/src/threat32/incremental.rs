@@ -213,7 +213,7 @@ impl State {
         true
     }
 
-    #[inline]
+    #[cold]
     fn set_progress(&mut self, model: &Model, src: Option<(&Self, attic_state::Bitboard)>) {
         if !model.units.is_empty() {
             let old = src.and_then(|(s, ch)| {
@@ -221,23 +221,10 @@ impl State {
                 (k[0] || k[1]).then_some((&s.snapshot, s.units, ch, k))
             });
             self.units = self.snapshot.units(model, self.kings, old);
-            let p = (self.units[0] + self.units[1]) as f32 * (1.0 / 32_768.0);
-            let (ap, t, eps) = (p.abs(), &super::eval::THRESHOLDS, 1.0 / 512.0);
-            if ap > eps
-                && (ap - t[4]).abs() > eps
-                && (ap - t[5]).abs() > eps
-                && (ap - t[6]).abs() > eps
-            {
-                self.progress = p;
-                #[cfg(test)]
-                {
-                    let exact = self.snapshot.progress(model, self.kings);
-                    for &th in t {
-                        assert_eq!(exact >= th, p >= th);
-                    }
-                }
-                return;
-            }
+            self.progress = self
+                .snapshot
+                .progress_from_units(model, self.kings, self.units);
+            return;
         }
         self.progress = self.snapshot.progress(model, self.kings);
     }
@@ -312,7 +299,20 @@ impl State {
                     if keep[0] {
                         simd::prefetch_primary(model, &dirty.delta(0));
                     }
-                    dst.set_progress(model, Some((src, changed)));
+                    if keep[0] && keep[1] && !model.units.is_empty() {
+                        dst.units = dst.snapshot.units_both_keep(
+                            model,
+                            dst.kings,
+                            &src.snapshot,
+                            src.units,
+                            changed,
+                        );
+                        dst.progress = dst
+                            .snapshot
+                            .progress_from_units(model, dst.kings, dst.units);
+                    } else {
+                        dst.set_progress(model, Some((src, changed)));
+                    }
                     if keep[1] {
                         simd::prefetch(model, &dirty.delta(1));
                     }

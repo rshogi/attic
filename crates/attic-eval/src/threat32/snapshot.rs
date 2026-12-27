@@ -187,8 +187,8 @@ impl Snapshot {
                 .units
                 .get_unchecked(wk * PIECE_DIMS..(wk + 1) * PIECE_DIMS)
         };
-        let (a, mut sb, mut sw, changed, keep) = match old {
-            Some((a, [sb, sw], changed, [true, true])) => (a, sb, sw, changed, [true, true]),
+        let (a, sb, sw, changed) = match old {
+            Some((a, [sb, sw], changed, [true, true])) => (a, sb, sw, changed),
             Some((a, prev, changed, keep)) => {
                 let b = if keep[0] {
                     self.units_one(black, false, a, prev[0], changed)
@@ -202,9 +202,56 @@ impl Snapshot {
                 };
                 return [b, w];
             }
-            None => (&Self::EMPTY, 0, 0, self.non_king, [false, false]),
+            None => (&Self::EMPTY, 0, 0, self.non_king),
         };
-        let _ = keep;
+        self.units_both_inner(black, white, a, sb, sw, changed)
+    }
+
+    /// Fast path when both kings are unchanged between `a` and `self`.
+    #[inline(always)]
+    pub(super) fn units_both_keep(
+        &self,
+        model: &Model,
+        kings: [usize; 2],
+        a: &Self,
+        prev: [i32; 2],
+        changed: Bitboard,
+    ) -> [i32; 2] {
+        debug_assert!(model.units.len() >= SQ_NB * PIECE_DIMS);
+        let black = unsafe {
+            model
+                .units
+                .get_unchecked(kings[0] * PIECE_DIMS..(kings[0] + 1) * PIECE_DIMS)
+        };
+        let white = unsafe {
+            let wk = inv(kings[1]);
+            model
+                .units
+                .get_unchecked(wk * PIECE_DIMS..(wk + 1) * PIECE_DIMS)
+        };
+        self.units_both_inner(black, white, a, prev[0], prev[1], changed)
+    }
+
+    #[inline(always)]
+    fn units_both_inner(
+        &self,
+        black: &[i16],
+        white: &[i16],
+        a: &Self,
+        mut sb: i32,
+        mut sw: i32,
+        changed: Bitboard,
+    ) -> [i32; 2] {
+        // Indexed by `PieceKind::index()` (Pawn..=Rook).
+        const HAND_BY_KIND: [(u16, u16); 7] = [
+            (1, 20),  // Pawn
+            (39, 44), // Lance
+            (49, 54), // Knight
+            (59, 64), // Silver
+            (69, 74), // Gold
+            (79, 82), // Bishop
+            (85, 88), // Rook
+        ];
         for sq in changed.squares() {
             let i = sq.index() as usize;
             let was = a.codes[i];
@@ -221,12 +268,16 @@ impl Snapshot {
             }
         }
         for c in 0..2 {
-            if self.hands[c] == a.hands[c] {
-                continue;
-            }
-            for &(kind, f, e) in &HAND_INDEX {
+            let ra = a.hands[c].raw();
+            let rb = self.hands[c].raw();
+            let mut diff = ra ^ rb;
+            while diff != 0 {
+                let k = (diff.trailing_zeros() >> 3) as usize;
+                diff &= !(0xffu64 << (k * 8));
+                let (f, e) = unsafe { *HAND_BY_KIND.get_unchecked(k) };
                 let (fb, fw) = if c == 0 { (f, e) } else { (e, f) };
-                let (was, is) = (a.hands[c].count(kind), self.hands[c].count(kind));
+                let was = ((ra >> (k * 8)) & 0xff) as u8;
+                let is = ((rb >> (k * 8)) & 0xff) as u8;
                 for i in is..was {
                     sb -= unsafe { i32::from(*black.get_unchecked((fb + i as u16) as usize)) };
                     sw -= unsafe { i32::from(*white.get_unchecked((fw + i as u16) as usize)) };
@@ -281,6 +332,35 @@ impl Snapshot {
             }
         }
         sum
+    }
+
+    /// Converts quantized `units` to `f32` progress when safely away from any
+    /// bucket threshold, falling back to exact `f32` summation near boundaries.
+    #[inline(always)]
+    pub(super) fn progress_from_units(
+        &self,
+        model: &Model,
+        kings: [usize; 2],
+        units: [i32; 2],
+    ) -> f32 {
+        let sum = units[0] + units[1];
+        let au = sum.abs();
+        if au > 64
+            && (au - 16_739).abs() > 65
+            && (au - 35_999).abs() > 65
+            && (au - 63_764).abs() > 65
+        {
+            let p = sum as f32 * (1.0 / 32_768.0);
+            #[cfg(test)]
+            {
+                let exact = self.progress(model, kings);
+                for &th in &super::eval::THRESHOLDS {
+                    assert_eq!(exact >= th, p >= th);
+                }
+            }
+            return p;
+        }
+        self.progress(model, kings)
     }
 
     /// The reference's progress sum for this position with the kings on `kings`.
