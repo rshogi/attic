@@ -12,9 +12,21 @@ use super::finny::Finny;
 use super::incremental::{State, Status};
 use super::snapshot::kings_of;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Accumulator {
     state: Box<State>,
+}
+
+impl Clone for Accumulator {
+    fn clone(&self) -> Self {
+        if self.state.status == Status::Empty {
+            Self::new()
+        } else {
+            Self {
+                state: self.state.clone(),
+            }
+        }
+    }
 }
 
 impl Default for Accumulator {
@@ -25,9 +37,17 @@ impl Default for Accumulator {
 
 impl Accumulator {
     pub fn new() -> Self {
-        Self {
-            state: Box::new(State::EMPTY),
-        }
+        let mut uninit = Box::<State>::new_uninit();
+        let ptr = uninit.as_mut_ptr();
+        // SAFETY: Every reader checks `status == Status::Valid` before touching `accs`, `kings`,
+        // `progress`, or `snapshot`; `refresh` and `derive_with` fully initialize them before
+        // setting `Status::Valid`.
+        let state = unsafe {
+            std::ptr::addr_of_mut!((*ptr).status).write(Status::Empty);
+            std::ptr::addr_of_mut!((*ptr).model_id).write(0);
+            uninit.assume_init()
+        };
+        Self { state }
     }
 
     pub(super) fn state(&self) -> &State {

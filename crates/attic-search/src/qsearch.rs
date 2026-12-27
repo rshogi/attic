@@ -775,9 +775,11 @@ impl<'a> QSearch<'a> {
             // `SearchStackCell` is not `Copy`, then converted without a stack
             // copy.
             stack: (0..STACK_LEN)
-                .map(|_| {
+                .map(|i| {
                     let mut cell = SearchStackCell::default();
-                    cell.pv.reserve_exact(MAX_PLY as usize + 1);
+                    if i < 32 {
+                        cell.pv.reserve_exact(32);
+                    }
                     cell
                 })
                 .collect::<Vec<_>>()
@@ -808,11 +810,14 @@ impl<'a> QSearch<'a> {
             force_refresh: false,
             histories,
             reductions: {
-                let mut r = vec![0i32; 600];
-                for (i, slot) in r.iter_mut().enumerate().skip(1) {
-                    *slot = (f64::from(T.lmr_table_coeff) / 128.0 * (i as f64).ln()) as i32;
-                }
-                r
+                static BASE: std::sync::LazyLock<[i32; 600]> = std::sync::LazyLock::new(|| {
+                    let mut r = [0i32; 600];
+                    for (i, slot) in r.iter_mut().enumerate().skip(1) {
+                        *slot = (f64::from(T.lmr_table_coeff) / 128.0 * (i as f64).ln()) as i32;
+                    }
+                    r
+                });
+                BASE.to_vec()
             },
             root_delta: 1,
             root_index: RootMoveIndex::new(),
@@ -2848,15 +2853,9 @@ impl QSearch<'_> {
                     } else {
                         0
                     };
-                    T.corr_cnt24
-                        * (cc.get_at(self.stack[s - 2].cont_corr, pc, to)
-                            + cc.get_at(self.stack[s - 4].cont_corr, pc, to))
-                        + c6
-                        + if crate::tune::YO10 {
-                            2 * cc.get_at(self.stack[s - 4].cont_corr, pc, to)
-                        } else {
-                            0
-                        }
+                    let c2 = cc.get_at(self.stack[s - 2].cont_corr, pc, to);
+                    let c4 = cc.get_at(self.stack[s - 4].cont_corr, pc, to);
+                    T.corr_cnt24 * (c2 + c4) + c6 + if crate::tune::YO10 { 2 * c4 } else { 0 }
                 }
                 None => T.corr_cnt_none,
             }
