@@ -709,14 +709,15 @@ impl ContinuationCorrectionHistory {
     }
 
     /// Issue an L1 prefetch hint for `table[plane][pc][to]` (`ENG_HISTPF`).
-    #[inline]
+    #[inline(always)]
     pub fn prefetch_at(&self, plane: usize, pc: Piece, to: Square) {
         #[cfg(target_arch = "x86_64")]
-        {
-            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-            let ptr = &self.table[plane][piece_code(pc)][to.index() as usize] as *const i16;
-            // SAFETY: non-faulting hint to a valid table element.
-            unsafe { _mm_prefetch(ptr.cast::<i8>(), _MM_HINT_T0) };
+        unsafe {
+            let (p, sq) = (piece_code(pc), to.index() as usize);
+            debug_assert!(plane < self.table.len() && p < 32 && sq < 81);
+            let row = self.table.get_unchecked(plane).get_unchecked(p);
+            let ptr = row.get_unchecked(sq) as *const i16;
+            std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(ptr.cast());
         }
         #[cfg(not(target_arch = "x86_64"))]
         let _ = (plane, pc, to);
