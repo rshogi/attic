@@ -31,11 +31,25 @@ fn bitboard_signature(bb: attic_state::Bitboard) -> u64 {
     lo ^ (hi << 25)
 }
 
+#[inline(always)]
+fn pair_popcnt(a: u64, b: u64) -> u32 {
+    #[cfg(all(target_arch = "x86_64", target_feature = "popcnt"))]
+    // SAFETY: `popcnt` is enabled at compile time; prevents SLP vectorization into vpshufb+vpsadbw.
+    unsafe {
+        use std::arch::x86_64::_popcnt64;
+        (_popcnt64(a as i64) + _popcnt64(b as i64)) as u32
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "popcnt")))]
+    {
+        a.count_ones() + b.count_ones()
+    }
+}
+
 #[derive(Clone)]
 #[repr(C, align(64))]
 struct Directory {
     keys: [u16; WAYS],
-    pieces: [[u64; WAYS]; 2],
+    pieces: [[u64; 2]; WAYS],
     latest: usize,
 }
 
@@ -43,7 +57,7 @@ impl Default for Directory {
     fn default() -> Self {
         Self {
             keys: [0; WAYS],
-            pieces: [[0; WAYS]; 2],
+            pieces: [[0; 2]; WAYS],
             latest: 0,
         }
     }
@@ -54,8 +68,10 @@ impl Directory {
     fn store(&mut self, pos: &Position, kings_id: u16, slot: usize) {
         self.keys[slot] = kings_id + 1;
         let board = pos.board();
-        self.pieces[0][slot] = bitboard_signature(board.pieces_color(Color::Black));
-        self.pieces[1][slot] = bitboard_signature(board.pieces_color(Color::White));
+        self.pieces[slot] = [
+            bitboard_signature(board.pieces_color(Color::Black)),
+            bitboard_signature(board.pieces_color(Color::White)),
+        ];
         self.latest = slot;
     }
 
@@ -117,8 +133,9 @@ impl Directory {
         while hit != 0 {
             let i = hit.trailing_zeros() as usize;
             hit &= hit - 1;
-            let d =
-                (self.pieces[0][i] ^ black).count_ones() + (self.pieces[1][i] ^ white).count_ones();
+            // SAFETY: `i < 32 == WAYS` because `hit` is a `u32`.
+            let [p0, p1] = unsafe { *self.pieces.get_unchecked(i) };
+            let d = pair_popcnt(p0 ^ black, p1 ^ white);
             let age = (self.latest.wrapping_sub(i) & (WAYS - 1)) as u32;
             let rank = d * (WAYS as u32) + age;
             if rank < best_rank {
