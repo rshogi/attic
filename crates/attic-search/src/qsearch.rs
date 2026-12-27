@@ -52,8 +52,10 @@ use attic_storage::{Bound, TranspositionTable, TtSlot, Value};
 mod accumulator;
 mod mate1;
 mod root_index;
+mod stack;
 use mate1::mate_1ply;
 use root_index::RootMoveIndex;
+use stack::UncheckedBoxArray;
 
 use crate::history::{ContinuationCorrectionHistory, ContinuationHistory, CorrChannel};
 use crate::movepick::MovePicker;
@@ -487,7 +489,7 @@ pub struct QSearch<'a> {
     /// optimizer
     /// prove `si(ply)` indexes in range and elide bounds checks in the hot
     /// search function.
-    stack: Box<[SearchStackCell; STACK_LEN]>,
+    stack: UncheckedBoxArray<SearchStackCell, STACK_LEN>,
 
     /// This worker's private differential-NNUE accumulator stack.
     /// `acc_stack[acc_depth]` is the accumulator for the position the current
@@ -501,7 +503,7 @@ pub struct QSearch<'a> {
     /// the accumulator from scratch. Preallocated so a node never allocates.
     /// A fixed-size boxed array (length [`ACC_LEN`]); the constant length lets
     /// the optimizer drop the per-access bounds check.
-    acc_stack: Box<[Accumulator; ACC_LEN]>,
+    acc_stack: UncheckedBoxArray<Accumulator, ACC_LEN>,
     /// Index of the current node's accumulator within [`Self::acc_stack`] (the
     /// live top of the do/undo stack). Incremented per `do_move`, decremented per
     /// `undo_move`; `0` at every root node.
@@ -772,27 +774,31 @@ impl<'a> QSearch<'a> {
             // the buffer on the hot path. Built as a `Vec` because
             // `SearchStackCell` is not `Copy`, then converted without a stack
             // copy.
-            stack: (0..STACK_LEN)
-                .map(|i| {
-                    let mut cell = SearchStackCell::default();
-                    if i < 32 {
-                        cell.pv.reserve_exact(32);
-                    }
-                    cell
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice()
-                .try_into()
-                .map_err(|_| ())
-                .expect("STACK_LEN cells collected"),
+            stack: UncheckedBoxArray::new(
+                (0..STACK_LEN)
+                    .map(|i| {
+                        let mut cell = SearchStackCell::default();
+                        if i < 32 {
+                            cell.pv.reserve_exact(32);
+                        }
+                        cell
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice()
+                    .try_into()
+                    .map_err(|_| ())
+                    .expect("STACK_LEN cells collected"),
+            ),
             // `Accumulator` is not `Clone`, so the slots are built individually.
-            acc_stack: (0..ACC_LEN)
-                .map(|_| Accumulator::new())
-                .collect::<Vec<_>>()
-                .into_boxed_slice()
-                .try_into()
-                .map_err(|_| ())
-                .expect("ACC_LEN slots collected"),
+            acc_stack: UncheckedBoxArray::new(
+                (0..ACC_LEN)
+                    .map(|_| Accumulator::new())
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice()
+                    .try_into()
+                    .map_err(|_| ())
+                    .expect("ACC_LEN slots collected"),
+            ),
             acc_depth: 0,
             #[cfg(not(any(feature = "lazy_diff_acc", feature = "p2nnue", feature = "aonly")))]
             acc_nearest_valid: [[0; Color::COUNT]; ACC_LEN],
