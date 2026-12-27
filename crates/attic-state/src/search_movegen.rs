@@ -765,8 +765,12 @@ pub struct CheckSquares {
 impl CheckSquares {
     /// True iff `m` gives a **direct** check by the moved piece — as
     /// [`Position::gives_direct_check`], but read off the snapshot.
+    #[inline(always)]
     pub fn gives_direct_check(&self, m: Move) -> bool {
-        self.table[m.moved_pattern()].test(m.to_sq())
+        let pat = m.moved_pattern();
+        debug_assert!(pat < CHECK_PATTERN_COUNT);
+        // SAFETY: `m` is a well-formed move whose moved piece has a valid pattern `< CHECK_PATTERN_COUNT`.
+        unsafe { self.table.get_unchecked(pat) }.test(m.to_sq())
     }
 }
 
@@ -926,7 +930,10 @@ impl Position {
         let board = self.board();
         let to = m.to_sq();
 
-        let mut checkers = if parent.check_squares[m.moved_pattern()].test(to) {
+        let pat = m.moved_pattern();
+        debug_assert!(pat < CHECK_PATTERN_COUNT);
+        // SAFETY: `m` is a well-formed move whose moved piece has a valid pattern `< CHECK_PATTERN_COUNT`.
+        let mut checkers = if unsafe { parent.check_squares.get_unchecked(pat) }.test(to) {
             Bitboard::from_square(to)
         } else {
             Bitboard::EMPTY
@@ -992,7 +999,10 @@ impl Position {
             return false;
         }
 
-        if ci.check_squares[m.moved_pattern()].test(to) {
+        let pat = m.moved_pattern();
+        debug_assert!(pat < CHECK_PATTERN_COUNT);
+        // SAFETY: `m` is a well-formed move whose moved piece has a valid pattern `< CHECK_PATTERN_COUNT`.
+        if unsafe { ci.check_squares.get_unchecked(pat) }.test(to) {
             return true;
         }
 
@@ -1019,7 +1029,10 @@ impl Position {
     /// approximation.
     pub fn gives_direct_check(&self, m: Move) -> bool {
         let ci = self.check_info();
-        ci.check_squares[m.moved_pattern()].test(m.to_sq())
+        let pat = m.moved_pattern();
+        debug_assert!(pat < CHECK_PATTERN_COUNT);
+        // SAFETY: `m` is a well-formed move whose moved piece has a valid pattern `< CHECK_PATTERN_COUNT`.
+        unsafe { ci.check_squares.get_unchecked(pat) }.test(m.to_sq())
     }
 
     /// Snapshot the cached `checkSquares` table by value, so that the per-quiet

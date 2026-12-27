@@ -81,7 +81,7 @@ pub const MOVE16_NB: usize = 1 << 16;
 /// [`Move::moved_piece_after`] rejects. The sentinel puts the index
 /// [`piece_to_index`] forms out of range, so that a malformed move still
 /// panics there rather than reading a wrong entry.
-static PIECE_BASE_OF_FIELD: [u16; 32] = {
+pub(crate) static PIECE_BASE_OF_FIELD: [u16; 32] = {
     // Reference `PieceType` code (the field's low 4 bits) to this port's
     // `(PieceKind::index, promoted)`; the move encoding documents the codes.
     const REF_KIND: [Option<(usize, bool)>; 16] = [

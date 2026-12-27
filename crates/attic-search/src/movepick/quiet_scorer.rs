@@ -6,7 +6,25 @@ use std::sync::atomic::{AtomicI16, Ordering};
 use attic_state::board::{PATTERN_COUNT, pat};
 use attic_state::{Bitboard, CheckSquares, ExtMove, Move, Position};
 
-use crate::history::{LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_TO_LEN, move16_index, piece_to_index};
+#[cfg(test)]
+use crate::history::piece_to_index;
+use crate::history::{
+    LOW_PLY_HISTORY_SIZE, MOVE16_NB, PIECE_BASE_OF_FIELD, PIECE_TO_LEN, move16_index,
+};
+
+/// Unchecked `[pc][to]` index for well-formed generated moves, dropping the
+/// per-move runtime assert in `piece_to_index`.
+#[inline(always)]
+unsafe fn piece_to_index_unchecked(m: Move) -> usize {
+    let to = m.to_sq().index() as usize;
+    let base = PIECE_BASE_OF_FIELD[((m.to_bits() >> 16) & 0x1F) as usize] as usize;
+    let i = base + to;
+    debug_assert!(
+        i < PIECE_TO_LEN,
+        "piece_to_index_unchecked: malformed move data"
+    );
+    i
+}
 use crate::rijin::NodeThreats;
 use crate::tune::T;
 use crate::update::WorkerHistories;
@@ -126,7 +144,10 @@ impl<'a> QuietScorer<'a> {
         if crate::tune::RIJIN_OR_V10 {
             let pt = ((m.to_bits() >> 16) & 0x0F) as usize;
             let from_threatened = !m.is_drop() && self.from_threatened.test(m.from_sq());
-            let to_threatened = self.lesser[PAT_OF_PT[pt]].test(m.to_sq());
+            let pat = PAT_OF_PT[pt];
+            debug_assert!(pat < PATTERN_COUNT);
+            // SAFETY: `m` is a well-formed move whose piece-type nibble maps to `< PATTERN_COUNT`.
+            let to_threatened = unsafe { self.lesser.get_unchecked(pat) }.test(m.to_sq());
             value += VALUE_X20_OF_PT[pt] * (from_threatened as i32 - to_threatened as i32);
         }
         value
@@ -143,9 +164,10 @@ impl<'a> QuietScorer<'a> {
         if len == 0 {
             return;
         }
-        let mut p0 = piece_to_index(slice[0].mv);
+        // SAFETY: every move in `slice` is produced by the move generator and has a valid piece field.
+        let mut p0 = unsafe { piece_to_index_unchecked(slice.get_unchecked(0).mv) };
         let mut p1 = if len > 1 {
-            piece_to_index(slice[1].mv)
+            unsafe { piece_to_index_unchecked(slice.get_unchecked(1).mv) }
         } else {
             0
         };
@@ -162,7 +184,7 @@ impl<'a> QuietScorer<'a> {
                 let pc_to = p0;
                 p0 = p1;
                 if i + 2 < len {
-                    p1 = piece_to_index(unsafe { slice.get_unchecked(i + 2).mv });
+                    p1 = unsafe { piece_to_index_unchecked(slice.get_unchecked(i + 2).mv) };
                     self.prefetch_idx(p1);
                 }
                 let entry = unsafe { slice.get_unchecked_mut(i) };
@@ -178,7 +200,7 @@ impl<'a> QuietScorer<'a> {
                 let pc_to = p0;
                 p0 = p1;
                 if i + 2 < len {
-                    p1 = piece_to_index(unsafe { slice.get_unchecked(i + 2).mv });
+                    p1 = unsafe { piece_to_index_unchecked(slice.get_unchecked(i + 2).mv) };
                     self.prefetch_idx(p1);
                 }
                 let entry = unsafe { slice.get_unchecked_mut(i) };
