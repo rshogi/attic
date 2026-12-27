@@ -4,6 +4,8 @@
 //! - Per-perspective `last[2][81]` single-king fallback cache for partial recovery
 //!   when only one king moves.
 
+use std::mem::MaybeUninit;
+
 use attic_state::{Color, Position};
 
 use super::incremental::State;
@@ -138,25 +140,65 @@ pub struct SideEntry {
     pub acc: AlignedRow,
     pub snapshot: Snapshot,
     pub kings: [usize; 2],
-    pub valid: bool,
 }
 
-impl SideEntry {
-    const EMPTY: Self = Self {
-        acc: AlignedRow::ZERO,
-        snapshot: Snapshot::EMPTY,
-        kings: [0; 2],
-        valid: false,
-    };
-}
+const _: () = assert!(!std::mem::needs_drop::<State>() && !std::mem::needs_drop::<SideEntry>());
 
 /// Combined 16x16 king-pair directory cache + per-side king cache.
-#[derive(Clone, Default)]
+///
+/// `saved` (~1.1 MiB) and `last` (~360 KiB) are allocated uninitialized via
+/// `Box::new_uninit_slice`; slots are only read after `index[set].keys[way] != 0`
+/// or `last_valid[idx] != 0` confirms they were written.
 pub struct Finny {
     model_id: u64,
     index: Vec<Directory>,
-    saved: Vec<State>,
-    last: Vec<SideEntry>,
+    saved: Box<[MaybeUninit<State>]>,
+    last: Box<[MaybeUninit<SideEntry>]>,
+    last_valid: [u8; 2 * SQ_NB],
+}
+
+impl Default for Finny {
+    fn default() -> Self {
+        Self {
+            model_id: 0,
+            index: Vec::new(),
+            saved: Box::new([]),
+            last: Box::new([]),
+            last_valid: [0; 2 * SQ_NB],
+        }
+    }
+}
+
+impl Clone for Finny {
+    fn clone(&self) -> Self {
+        if self.index.is_empty() {
+            return Self::default();
+        }
+        let mut saved = Box::<[State]>::new_uninit_slice(SETS * WAYS);
+        for (set, dir) in self.index.iter().enumerate() {
+            for (way, &k) in dir.keys.iter().enumerate() {
+                if k != 0 {
+                    let idx = set * WAYS + way;
+                    // SAFETY: `keys[way] != 0` guarantees `self.saved[idx]` was initialized.
+                    saved[idx].write(unsafe { self.saved[idx].assume_init_ref() }.clone());
+                }
+            }
+        }
+        let mut last = Box::<[SideEntry]>::new_uninit_slice(2 * SQ_NB);
+        for (idx, &v) in self.last_valid.iter().enumerate() {
+            if v != 0 {
+                // SAFETY: `last_valid[idx] != 0` guarantees `self.last[idx]` was initialized.
+                last[idx].write(unsafe { self.last[idx].assume_init_ref() }.clone());
+            }
+        }
+        Self {
+            model_id: self.model_id,
+            index: self.index.clone(),
+            saved,
+            last,
+            last_valid: self.last_valid,
+        }
+    }
 }
 
 impl Finny {
@@ -172,9 +214,14 @@ impl Finny {
     #[inline(never)]
     fn init_model(&mut self, model_id: u64) {
         self.model_id = model_id;
-        self.index = vec![Directory::default(); SETS];
-        self.saved = vec![State::EMPTY; SETS * WAYS];
-        self.last = vec![SideEntry::EMPTY; 2 * SQ_NB];
+        if self.index.len() == SETS {
+            self.index.fill(Directory::default());
+        } else {
+            self.index = vec![Directory::default(); SETS];
+            self.saved = Box::<[State]>::new_uninit_slice(SETS * WAYS);
+            self.last = Box::<[SideEntry]>::new_uninit_slice(2 * SQ_NB);
+        }
+        self.last_valid.fill(0);
     }
 
     #[inline(always)]
@@ -195,7 +242,8 @@ impl Finny {
         let set = Self::set_of(kings_id);
         let way = self.index[set].nearest(pos, kings_id)?;
         let idx = set * WAYS + way;
-        let st = &self.saved[idx];
+        // SAFETY: `nearest` only returns `way` when `index[set].keys[way] != 0`, set after write.
+        let st = unsafe { self.saved[idx].assume_init_ref() };
         if st.model_id == model_id && st.kings == kings {
             Some(idx)
         } else {
@@ -205,7 +253,8 @@ impl Finny {
 
     #[inline(always)]
     pub fn saved_at(&self, idx: usize) -> &State {
-        &self.saved[idx]
+        // SAFETY: callers only pass `idx` returned by `nearest_saved_idx`.
+        unsafe { self.saved[idx].assume_init_ref() }
     }
 
     /// Records a full state into the 16-way king-pair directory.
@@ -215,7 +264,7 @@ impl Finny {
         let kings_id = king_pair_id(state.kings);
         let set = Self::set_of(kings_id);
         let slot = (self.index[set].latest + 1) & (WAYS - 1);
-        self.saved[set * WAYS + slot] = state.clone();
+        self.saved[set * WAYS + slot].write(state.clone());
         self.index[set].store(pos, kings_id, slot);
     }
 
@@ -223,8 +272,13 @@ impl Finny {
     #[inline]
     pub fn last_side(&mut self, model_id: u64, side: usize, king_sq: usize) -> Option<&SideEntry> {
         self.ensure_model(model_id);
-        let e = &self.last[side * SQ_NB + king_sq];
-        if e.valid && e.kings[side] == king_sq {
+        let idx = side * SQ_NB + king_sq;
+        if self.last_valid[idx] == 0 {
+            return None;
+        }
+        // SAFETY: `last_valid[idx] != 0` is only set in `store_side` after `last[idx].write(...)`.
+        let e = unsafe { self.last[idx].assume_init_ref() };
+        if e.kings[side] == king_sq {
             Some(e)
         } else {
             None
@@ -235,10 +289,12 @@ impl Finny {
     #[inline]
     pub fn store_side(&mut self, model_id: u64, state: &State, side: usize) {
         self.ensure_model(model_id);
-        let e = &mut self.last[side * SQ_NB + state.kings[side]];
-        e.acc = state.accs[side];
-        e.snapshot = state.snapshot;
-        e.kings = state.kings;
-        e.valid = true;
+        let idx = side * SQ_NB + state.kings[side];
+        self.last[idx].write(SideEntry {
+            acc: state.accs[side],
+            snapshot: state.snapshot,
+            kings: state.kings,
+        });
+        self.last_valid[idx] = 1;
     }
 }
