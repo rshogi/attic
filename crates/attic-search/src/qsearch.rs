@@ -51,7 +51,9 @@ use attic_storage::{Bound, TranspositionTable, TtSlot, Value};
 
 mod accumulator;
 mod mate1;
+mod root_index;
 use mate1::mate_1ply;
+use root_index::RootMoveIndex;
 
 use crate::history::{ContinuationCorrectionHistory, ContinuationHistory, CorrChannel};
 use crate::movepick::MovePicker;
@@ -558,6 +560,7 @@ pub struct QSearch<'a> {
     /// `rootDelta = beta - alpha` of the current root search, read by the
     /// reduction's `delta / rootDelta` term (p2shogi only; 9.96 has none).
     root_delta: i32,
+    root_index: RootMoveIndex,
     /// p2shogi's optimism, by colour (see [`crate::tune::optimism`]); zero in
     /// every other build.
     optimism: [Value; 2],
@@ -812,6 +815,7 @@ impl<'a> QSearch<'a> {
                 r
             },
             root_delta: 1,
+            root_index: RootMoveIndex::new(),
             optimism: [0; 2],
             quiet_decay: crate::rijin::QuietDecay::current(),
             root_depth: 1,
@@ -3012,10 +3016,9 @@ impl QSearch<'_> {
         // node targets this exact slot.
         let (mut tt_hit, mut tt_data, tt_slot) = threat32::locate(self.tt, pos_key, pos);
         self.stack[s].tt_hit = tt_hit;
-        // At the root the current PV line's move is treated as the TT move
-        // whatever the probe returned, while `tt_data`'s other fields are still
-        // consumed as usual.
+        // At the root the current PV line's move is treated as the TT move; index `rms[pv_idx..]`.
         let mut tt_move = if let Some(rms) = root_moves.as_deref() {
+            self.root_index.build(rms, self.pv_idx);
             Some(rms[self.pv_idx].pv[0])
         } else if tt_hit {
             // The MovePicker's TT stage re-validates this.
@@ -3652,16 +3655,15 @@ impl QSearch<'_> {
             if mv == excluded_move {
                 continue;
             }
-            // The MovePicker yields only legal moves, so the reference's
-            // `if (!pos.legal(move)) continue;` is already applied.
-            //
-            // At the root, skip moves outside the still-active tail
-            // `rootMoves[pvIdx..]` — the ones earlier PV lines fixed.
-            if let Some(rms) = root_moves.as_deref()
-                && !rms[self.pv_idx..].iter().any(|rm| rm.mv == mv)
-            {
-                continue;
-            }
+            // Skip root moves outside the still-active tail `rootMoves[pvIdx..]`.
+            let root_rm_idx = if root_node {
+                let Some(idx) = self.root_index.get(mv) else {
+                    continue;
+                };
+                idx
+            } else {
+                0
+            };
             move_count += 1;
             self.stack[s].move_count = move_count;
             if pv_node {
@@ -4075,13 +4077,9 @@ impl QSearch<'_> {
                 return VALUE_DRAW;
             }
 
-            // Step 20. Root-node special processing: fold this move's result
-            // into its `RootMove` before the generic best-move logic. A searched
-            // root move is always in the list, so the `if let` is only for
-            // totality.
-            if let Some(rms) = root_moves.as_deref_mut()
-                && let Some(rm) = rms.iter_mut().find(|rm| rm.mv == mv)
-            {
+            // Step 20. Root-node special processing: fold this move's result into its `RootMove`.
+            if let Some(rms) = root_moves.as_deref_mut() {
+                let rm = &mut rms[root_rm_idx];
                 let ms_init: i64 = -(VALUE_INFINITE as i64 * VALUE_INFINITE as i64);
                 let n = self.nodes - node_count;
                 rm.effort += n;
