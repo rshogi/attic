@@ -1,35 +1,147 @@
-//! A cache of rebuilt perspectives, one per (perspective, own king square): what turns
-//! a perspective whose own king moved from a rebuild into a difference.
-//!
-//! Every row of a perspective is keyed by its own king's square alone: the
-//! `HalfKA_hm2` rows by the square (mirrored or not), the auxiliary rows by which half
-//! of a relation the square selects. So a sum built for one position with the king on
-//! a square can be moved to any other position with the king on that square by the
-//! difference of the two positions, exactly as [`super::incremental`] moves a parent's
-//! sum to its child ([`super::dirty`] lists it from the two snapshots). Within a search
-//! the king revisits a handful of squares, so the difference is usually far shorter
-//! than the up to 40 transformer rows and every auxiliary row a rebuild adds. When too
-//! much differs, the entry is rebuilt instead.
-//!
-//! An entry holds `bias + Σ rows` of the position it remembers. That names no node,
-//! only a position, so it holds across nodes and searches; only the weights changing
-//! could break it, so the cache remembers the model it was filled from and empties
-//! itself when that changes. The sums wrap, and wrapping addition is associative and
-//! commutative, so a sum reached through the cache is bit for bit a rebuilt one.
+//! Nearest-ancestor caches for Threat32 incremental evaluation:
+//! - 16-set x 16-way king-pair `Directory` + saved full `State`s, keyed by
+//!   `black_king * 81 + white_king` (ported from `threat16/finny.rs`).
+//! - Per-perspective `[perspective][own_king_sq]` single-king fallback cache for partial
+//!   recovery when one king moves.
 
 use std::mem::MaybeUninit;
 
-use attic_state::Board;
+use attic_state::{Board, Color, Position};
 
 use super::dirty::Dirty;
 use super::incremental::State;
 use super::model::{Model, SQ_NB, WIDTH};
 use super::snapshot::Snapshot;
 
-/// Changed squares past which an entry is rebuilt rather than moved by difference.
+/// Changed squares past which a single-perspective entry is rebuilt rather than diffed.
 const MAX_CHANGED: u32 = 12;
+const WAYS: usize = 16;
+const SETS: usize = 16;
 
-/// One cached perspective: its sum and the position it was built for.
+#[inline(always)]
+fn king_pair_id(kings: [usize; 2]) -> u16 {
+    (kings[0] * SQ_NB + kings[1]) as u16
+}
+
+#[inline(always)]
+fn bitboard_signature(bb: attic_state::Bitboard) -> u64 {
+    let raw = bb.raw();
+    let lo = raw as u64;
+    let hi = (raw >> 64) as u64;
+    lo ^ (hi << 25)
+}
+
+#[derive(Clone)]
+#[repr(C, align(64))]
+struct Directory {
+    keys: [u64; WAYS],
+    pieces: [[u64; WAYS]; 2],
+    latest: usize,
+}
+
+impl Default for Directory {
+    fn default() -> Self {
+        Self {
+            keys: [0; WAYS],
+            pieces: [[0; WAYS]; 2],
+            latest: 0,
+        }
+    }
+}
+
+impl Directory {
+    #[inline]
+    fn store(&mut self, pos: &Position, kings_id: u16, slot: usize) {
+        self.keys[slot] = u64::from(kings_id) + 1;
+        let board = pos.board();
+        self.pieces[0][slot] = bitboard_signature(board.pieces_color(Color::Black));
+        self.pieces[1][slot] = bitboard_signature(board.pieces_color(Color::White));
+        self.latest = slot;
+    }
+
+    #[inline]
+    fn nearest(&self, pos: &Position, kings_id: u16) -> Option<usize> {
+        let key = u64::from(kings_id) + 1;
+
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        let mut hit = unsafe {
+            use std::arch::x86_64::*;
+            let tag = _mm256_set1_epi64x(key as i64);
+            let kp = self.keys.as_ptr().cast::<__m256i>();
+            let m0 = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(
+                tag,
+                _mm256_load_si256(kp),
+            ))) as u32;
+            let m1 = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(
+                tag,
+                _mm256_load_si256(kp.add(1)),
+            ))) as u32;
+            let m2 = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(
+                tag,
+                _mm256_load_si256(kp.add(2)),
+            ))) as u32;
+            let m3 = _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(
+                tag,
+                _mm256_load_si256(kp.add(3)),
+            ))) as u32;
+            m0 | (m1 << 4) | (m2 << 8) | (m3 << 12)
+        };
+
+        #[cfg(target_arch = "aarch64")]
+        let mut hit = unsafe {
+            use std::arch::aarch64::*;
+            const BITS: [u32; 4] = [1, 2, 4, 8];
+            let tag = vdupq_n_u64(key);
+            let bits = vld1q_u32(BITS.as_ptr());
+            let kp = self.keys.as_ptr();
+            let grp = |i: usize| -> u32 {
+                let c0 = vreinterpretq_u32_u64(vceqq_u64(tag, vld1q_u64(kp.add(i))));
+                let c1 = vreinterpretq_u32_u64(vceqq_u64(tag, vld1q_u64(kp.add(i + 2))));
+                vaddvq_u32(vandq_u32(vuzp1q_u32(c0, c1), bits))
+            };
+            grp(0) | (grp(4) << 4) | (grp(8) << 8) | (grp(12) << 12)
+        };
+
+        #[cfg(not(any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            target_arch = "aarch64"
+        )))]
+        let mut hit = {
+            let mut m = 0u32;
+            for (i, &k) in self.keys.iter().enumerate() {
+                if k == key {
+                    m |= 1u32 << i;
+                }
+            }
+            m
+        };
+
+        if hit == 0 {
+            return None;
+        }
+        if (hit & (hit - 1)) == 0 {
+            return Some(hit.trailing_zeros() as usize);
+        }
+        let board = pos.board();
+        let black = bitboard_signature(board.pieces_color(Color::Black));
+        let white = bitboard_signature(board.pieces_color(Color::White));
+        let mut best_rank = u32::MAX;
+        while hit != 0 {
+            let i = hit.trailing_zeros() as usize;
+            hit &= hit - 1;
+            let d =
+                (self.pieces[0][i] ^ black).count_ones() + (self.pieces[1][i] ^ white).count_ones();
+            let age = (self.latest.wrapping_sub(i) & (WAYS - 1)) as u32;
+            let rank = d * (WAYS as u32) + age;
+            if rank < best_rank {
+                best_rank = rank;
+            }
+        }
+        Some(self.latest.wrapping_sub(best_rank as usize) & (WAYS - 1))
+    }
+}
+
+/// One cached single perspective: its sum and the position it was built for.
 #[derive(Clone, Copy)]
 #[repr(C, align(64))]
 struct Entry {
@@ -38,11 +150,13 @@ struct Entry {
     kings: [usize; 2],
 }
 
-const _: () = assert!(!std::mem::needs_drop::<Entry>());
+const _: () = assert!(!std::mem::needs_drop::<Entry>() && !std::mem::needs_drop::<State>());
 
-/// The cache: `[perspective][own king square]`, allocated uninitialized (about 350 KiB)
-/// on first use, guarded by `valid`.
+/// Combined 16x16 king-pair directory cache + per-perspective `[side][own_king_sq]` cache,
+/// both allocated uninitialized on first use.
 pub(super) struct Finny {
+    index: Vec<Directory>,
+    saved: Box<[MaybeUninit<State>]>,
     entries: Option<Box<[MaybeUninit<Entry>]>>,
     valid: [u8; 2 * SQ_NB],
     /// The [`Model::id`] the entries were built from.
@@ -54,6 +168,8 @@ pub(super) struct Finny {
 impl Default for Finny {
     fn default() -> Self {
         Self {
+            index: Vec::new(),
+            saved: Box::new([]),
             entries: None,
             valid: [0; 2 * SQ_NB],
             model_id: 0,
@@ -64,6 +180,21 @@ impl Default for Finny {
 
 impl Clone for Finny {
     fn clone(&self) -> Self {
+        let saved = if self.index.is_empty() {
+            Box::new([])
+        } else {
+            let mut dst = Box::<[State]>::new_uninit_slice(SETS * WAYS);
+            for (set, dir) in self.index.iter().enumerate() {
+                for (way, &k) in dir.keys.iter().enumerate() {
+                    if k != 0 {
+                        let idx = set * WAYS + way;
+                        // SAFETY: `keys[way] != 0` guarantees `self.saved[idx]` was initialized.
+                        dst[idx].write(unsafe { self.saved[idx].assume_init_ref() }.clone());
+                    }
+                }
+            }
+            dst
+        };
         let entries = self.entries.as_ref().map(|src| {
             let mut dst = Box::<[Entry]>::new_uninit_slice(2 * SQ_NB);
             for (i, &v) in self.valid.iter().enumerate() {
@@ -75,6 +206,8 @@ impl Clone for Finny {
             dst
         });
         Self {
+            index: self.index.clone(),
+            saved,
             entries,
             valid: self.valid,
             model_id: self.model_id,
@@ -84,8 +217,23 @@ impl Clone for Finny {
 }
 
 impl Finny {
+    #[inline(always)]
+    fn ensure_ready(&mut self, model_id: u64) {
+        if self.model_id == model_id && self.entries.is_some() {
+            return;
+        }
+        self.ensure_model(model_id);
+    }
+
     #[cold]
+    #[inline(never)]
     fn ensure_model(&mut self, model_id: u64) {
+        if self.index.len() == SETS {
+            self.index.fill(Directory::default());
+        } else {
+            self.index = vec![Directory::default(); SETS];
+            self.saved = Box::<[State]>::new_uninit_slice(SETS * WAYS);
+        }
         if self.entries.is_none() {
             self.entries = Some(Box::<[Entry]>::new_uninit_slice(2 * SQ_NB));
         }
@@ -93,10 +241,51 @@ impl Finny {
         self.model_id = model_id;
     }
 
-    /// Perspective `p`'s sum of `state` (whose snapshot and kings are read; `board`
-    /// is its position's) from the entry for `p`'s king square, moved by difference.
-    /// `false`, leaving the sum alone, when the entry is empty or too much differs:
-    /// the caller then rebuilds it and [`Self::store`]s it.
+    #[inline(always)]
+    fn set_of(kings_id: u16) -> usize {
+        ((u32::from(kings_id).wrapping_mul(0x9e37_79b9)) >> 28) as usize
+    }
+
+    /// Returns the index into `self.saved` of the nearest cached full state with the same king pair.
+    #[inline]
+    pub(super) fn nearest_saved_idx(
+        &mut self,
+        model_id: u64,
+        pos: &Position,
+        kings: [usize; 2],
+    ) -> Option<usize> {
+        self.ensure_ready(model_id);
+        let kings_id = king_pair_id(kings);
+        let set = Self::set_of(kings_id);
+        let way = self.index[set].nearest(pos, kings_id)?;
+        let idx = set * WAYS + way;
+        // SAFETY: `nearest` only returns `way` when `index[set].keys[way] != 0`, set after write.
+        let st = unsafe { self.saved[idx].assume_init_ref() };
+        if st.model_id == model_id && st.kings == kings {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn saved_at(&self, idx: usize) -> &State {
+        // SAFETY: callers only pass `idx` returned by `nearest_saved_idx`.
+        unsafe { self.saved[idx].assume_init_ref() }
+    }
+
+    /// Records a full valid state into the 16-way king-pair directory.
+    #[inline]
+    pub(super) fn store_saved(&mut self, model_id: u64, pos: &Position, state: &State) {
+        self.ensure_ready(model_id);
+        let kings_id = king_pair_id(state.kings);
+        let set = Self::set_of(kings_id);
+        let slot = (self.index[set].latest + 1) & (WAYS - 1);
+        self.saved[set * WAYS + slot].write(state.clone());
+        self.index[set].store(pos, kings_id, slot);
+    }
+
+    /// Perspective `p`'s sum of `state` from the entry for `p`'s king square, moved by difference.
     pub(super) fn reach(
         &mut self,
         model: &Model,
@@ -104,14 +293,12 @@ impl Finny {
         state: &mut State,
         p: usize,
     ) -> bool {
-        if self.model_id != model.id || self.entries.is_none() {
-            self.ensure_model(model.id);
-        }
+        self.ensure_ready(model.id);
         let idx = p * SQ_NB + state.kings[p];
         if self.valid[idx] == 0 {
             return false;
         }
-        // SAFETY: `ensure_model` populated `self.entries` and `self.valid[idx] != 0`
+        // SAFETY: `ensure_ready` populated `self.entries` and `self.valid[idx] != 0`
         // guarantees `entries[idx]` was written by `store`.
         let entry = unsafe { self.entries.as_deref().unwrap_unchecked()[idx].assume_init_ref() };
         debug_assert_eq!(entry.kings[p], state.kings[p]);
@@ -142,7 +329,7 @@ impl Finny {
     /// Leaves the entry for `p`'s king square holding `state`'s perspective `p`.
     pub(super) fn store(&mut self, state: &State, p: usize) {
         let idx = p * SQ_NB + state.kings[p];
-        // SAFETY: `store` is only called after `reach` (which ran `ensure_model`).
+        // SAFETY: `store` is only called after `reach` (which ran `ensure_ready`).
         let entries = unsafe { self.entries.as_deref_mut().unwrap_unchecked() };
         entries[idx].write(Entry {
             acc: state.accs[p],
