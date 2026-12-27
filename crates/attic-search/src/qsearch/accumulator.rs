@@ -161,13 +161,7 @@ impl QSearch<'_> {
     /// [`Self::acc_nearest_valid`]).
     #[inline]
     pub(super) fn push_accumulator(&mut self, post_pos: &Position, delta: &MoveDelta) {
-        // The reference prefetches the child's TT cluster inside
-        // `Position::do_move`, the moment the post-move key is known. This
-        // port's `Position` cannot reach the TT, so the hint is issued from this
-        // seam instead — every real-search `do_move` funnels through it, a few
-        // nanoseconds later but well before the child probes.
-        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
-        threat32::prefetch(self.tt, self.tt_key(post_pos), post_pos);
+        // Child TT prefetch already fired before `do_move` in `prefetch_child`.
 
         // The child reads four correction slots in `correction_value`, after
         // its TT probe and evaluation. Their keys are known now, so the hints
@@ -350,7 +344,21 @@ impl QSearch<'_> {
         self.tt
             .prefetch(pos.key_after(mv), pos.side_to_move().flip().index() as u8);
         #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
-        let _ = pos;
+        {
+            let next_shuffle = if mv.is_drop()
+                || pos.board().get(mv.to_sq()).is_some()
+                || (moved.kind == attic_state::PieceKind::Pawn
+                    && (!moved.promoted || mv.is_promote()))
+            {
+                0
+            } else {
+                (pos.threat32_shuffle() + 1).min(attic_state::THREAT32_SHUFFLE_MAX)
+            };
+            let idx_key =
+                pos.key_after(mv) ^ (attic_state::threat32_shuffle_salt(next_shuffle) as u64);
+            self.tt
+                .prefetch(idx_key, pos.side_to_move().flip().index() as u8);
+        }
         self.prefetch_cont_corr(s, moved, mv.to_sq());
     }
 
