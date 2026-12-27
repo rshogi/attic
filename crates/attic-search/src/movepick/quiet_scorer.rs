@@ -80,29 +80,6 @@ impl<'a> QuietScorer<'a> {
     }
 
     #[inline(always)]
-    fn prefetch_idx(&self, _idx: usize) {
-        #[cfg(target_arch = "x86_64")]
-        unsafe {
-            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-            _mm_prefetch(self.pawn.as_ptr().add(_idx).cast(), _MM_HINT_T0);
-            _mm_prefetch(self.cont[0].as_ptr().add(_idx).cast(), _MM_HINT_T0);
-            _mm_prefetch(self.cont[1].as_ptr().add(_idx).cast(), _MM_HINT_T0);
-        }
-        #[cfg(target_arch = "aarch64")]
-        unsafe {
-            core::arch::asm!(
-                "prfm pldl1keep, [{p}]",
-                "prfm pldl1keep, [{c0}]",
-                "prfm pldl1keep, [{c1}]",
-                p = in(reg) self.pawn.as_ptr().add(_idx),
-                c0 = in(reg) self.cont[0].as_ptr().add(_idx),
-                c1 = in(reg) self.cont[1].as_ptr().add(_idx),
-                options(nostack, readonly, preserves_flags),
-            );
-        }
-    }
-
-    #[inline(always)]
     fn score_base(
         &self,
         pos: &Position,
@@ -160,17 +137,6 @@ impl<'a> QuietScorer<'a> {
         check_squares: &CheckSquares,
         slice: &mut [ExtMove],
     ) {
-        let len = slice.len();
-        if len == 0 {
-            return;
-        }
-        // SAFETY: every move in `slice` is produced by the move generator and has a valid piece field.
-        let mut p0 = unsafe { piece_to_index_unchecked(slice.get_unchecked(0).mv) };
-        let mut p1 = if len > 1 {
-            unsafe { piece_to_index_unchecked(slice.get_unchecked(1).mv) }
-        } else {
-            0
-        };
         if let Some(low_ply) = self.low_ply {
             const LOW_PLY_RECIP: [i64; LOW_PLY_HISTORY_SIZE] = [
                 ((1i64 << 40) + 255) / 256,
@@ -180,15 +146,10 @@ impl<'a> QuietScorer<'a> {
                 ((1i64 << 40) + 1279) / 1280,
             ];
             let scale = T.mp_lowply_q8 as i64 * LOW_PLY_RECIP[self.ply as usize];
-            for i in 0..len {
-                let pc_to = p0;
-                p0 = p1;
-                if i + 2 < len {
-                    p1 = unsafe { piece_to_index_unchecked(slice.get_unchecked(i + 2).mv) };
-                    self.prefetch_idx(p1);
-                }
-                let entry = unsafe { slice.get_unchecked_mut(i) };
+            for entry in slice {
                 let mv = entry.mv;
+                // SAFETY: every move in `slice` is produced by the move generator.
+                let pc_to = unsafe { piece_to_index_unchecked(mv) };
                 let raw = move16_index(mv);
                 let v = low_ply[raw] as i64;
                 let bias = (v >> 63) & ((1i64 << 40) - 1);
@@ -196,15 +157,10 @@ impl<'a> QuietScorer<'a> {
                     + ((v * scale + bias) >> 40) as i32;
             }
         } else {
-            for i in 0..len {
-                let pc_to = p0;
-                p0 = p1;
-                if i + 2 < len {
-                    p1 = unsafe { piece_to_index_unchecked(slice.get_unchecked(i + 2).mv) };
-                    self.prefetch_idx(p1);
-                }
-                let entry = unsafe { slice.get_unchecked_mut(i) };
+            for entry in slice {
                 let mv = entry.mv;
+                // SAFETY: every move in `slice` is produced by the move generator.
+                let pc_to = unsafe { piece_to_index_unchecked(mv) };
                 let raw = move16_index(mv);
                 entry.value = self.score_base(pos, mv, check_squares, raw, pc_to);
             }
