@@ -542,20 +542,26 @@ impl MovePicker {
         hist: &WorkerHistories,
         threats: &mut NodeThreats,
     ) {
-        let evasion = self.kind == Kind::Evasion;
-        // Rijin splits the capture history by whether the target square is attacked.
-        let threats = if crate::tune::RIJIN_OR_V10 && !evasion && self.end_captures > 0 {
-            threats.all(pos)
+        let len = self.end_captures;
+        if len == 0 {
+            return;
+        }
+        let slice = &mut self.scratch.buf[..len];
+        if self.kind == Kind::Evasion {
+            let cont_plane0 = self.cont_planes[0];
+            for e in slice {
+                e.value = score_evasion(pos, e.mv, hist, cont_plane0);
+            }
         } else {
-            Bitboard::EMPTY
-        };
-        for i in 0..self.end_captures {
-            let m = self.scratch.buf[i].mv;
-            self.scratch.buf[i].value = if evasion {
-                score_evasion(pos, m, hist, self.cont_planes[0])
+            // Rijin splits the capture history by whether the target square is attacked.
+            let threats = if crate::tune::RIJIN_OR_V10 {
+                threats.all(pos)
             } else {
-                score_capture(pos, m, hist, threats)
+                Bitboard::EMPTY
             };
+            for e in slice {
+                e.value = score_capture(pos, e.mv, hist, threats);
+            }
         }
     }
 

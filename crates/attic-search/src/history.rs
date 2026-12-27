@@ -1,23 +1,7 @@
 //! History tables the [`MovePicker`] consults for move ordering, mirroring the
-//! reference's own.
-//!
-//! Each is either zero-filled or filled once with the reference's `clear()`
-//! init constant. **Those constants matter for parity**: before any update
-//! lands, a uniformly filled table contributes a constant to every score, so
-//! first-search move ordering is a pure function of them and the static terms —
-//! which is what makes the depth-1 node counts reproducible.
-//!
-//! `pawnHistory`, `correctionHistory` and `continuationHistory` are shared
-//! between the worker threads of one NUMA node, so they sit in
-//! [`SharedHistories`] with atomic entries. At a thread count of 1 that type is
-//! byte-identical to a per-worker copy, so single-thread node counts are
-//! unaffected by the sharing.
-//!
-//! Every table allocates through the shared huge-page allocator, as the
-//! reference allocates its dynamically sized ones with `make_unique_large_page`
-//! and carries the fixed-shape ones inside its large-page `Worker`. That
-//! affects placement only; element type, index maths, init values and clear
-//! semantics are the reference's.
+//! Search history tables matching the reference layout, init constants, and clear semantics
+//! (`SharedHistories` atomic entries are byte-identical to per-worker tables at `Threads = 1`;
+//! all tables use `LargePageArray` / `LargePageBox`).
 
 use std::sync::atomic::{AtomicI16, Ordering};
 
@@ -48,10 +32,7 @@ pub const TT_MOVE_HISTORY_D: i32 = 8192;
 /// (`PAWN_HISTORY_BASE_SIZE`).
 pub const PAWN_HISTORY_BASE_SIZE: usize = 8192;
 
-/// Number of correction-history slots per thread. One slot holds both side-to-move
-/// rows, so this is the reference `CORRHIST_BASE_SIZE` (which counts the key's
-/// side-to-move bit) divided by two: `2 * 65536 / 2` upstream; threat32 uses 18
-/// index bits (`4 * 65536`), i.e. `2^17` slots.
+/// Number of correction-history slots per thread (`CORRHIST_BASE_SIZE / 2`: `2^16`, or `2^17` for threat32).
 #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 pub const CORRHIST_BASE_SIZE: usize = 65536;
 /// threat32 correction history: `CORRHIST_BASE_SIZE = 4 * UINT_16_HISTORY_SIZE`
@@ -223,8 +204,11 @@ impl CapturePieceToHistory {
 
     /// [`Self::get`] in the slot for whether `to` is attacked (Rijin's build; ignored in the
     /// others).
+    #[inline(always)]
     pub fn get_at(&self, moved: Piece, to: Square, attacked: bool, captured: Piece) -> i32 {
-        self.table[Self::index(moved, to, attacked, captured)] as i32
+        let idx = Self::index(moved, to, attacked, captured);
+        // SAFETY: `piece_code < PIECE_NB`, `to < SQ_NB`, `attacked & (ATTACKED_NB-1) < ATTACKED_NB`, `captured_code < CAPTURED_NB`.
+        unsafe { *self.table.get_unchecked(idx) as i32 }
     }
 
     /// The entry for `moved` moving to an **empty** `to` — the index-`0` victim
@@ -712,8 +696,16 @@ impl ContinuationCorrectionHistory {
     }
 
     /// The inner `[pc][to]` value in `plane`.
+    #[inline(always)]
     pub fn get_at(&self, plane: usize, pc: Piece, to: Square) -> i32 {
-        self.table[plane][piece_code(pc)][to.index() as usize] as i32
+        // SAFETY: `plane < NUM_PLANES`, `piece_code(pc) < PIECE_NB`, `to.index() < SQ_NB`.
+        unsafe {
+            *self
+                .table
+                .get_unchecked(plane)
+                .get_unchecked(piece_code(pc))
+                .get_unchecked(to.index() as usize) as i32
+        }
     }
 
     /// Issue an L1 prefetch hint for `table[plane][pc][to]` (`ENG_HISTPF`).
@@ -787,8 +779,14 @@ impl ContinuationHistory {
     }
 
     /// The inner `[pc][to]` value in `plane`.
+    #[inline(always)]
     pub fn get_at(&self, plane: usize, pc: Piece, to: Square) -> i32 {
-        self.table[Self::cell(plane, pc, to)].load(Ordering::Relaxed) as i32
+        // SAFETY: `plane < NUM_PLANES`, `piece_code(pc) < PIECE_NB`, `to.index() < SQ_NB`.
+        unsafe {
+            self.table
+                .get_unchecked(Self::cell(plane, pc, to))
+                .load(Ordering::Relaxed) as i32
+        }
     }
 
     /// The whole of `plane`, indexed by [`piece_to_index`]: `get_at` for every
