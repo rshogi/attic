@@ -163,33 +163,29 @@ fn reveal_sliders(
     removed: Square,
     occ: Bitboard,
 ) -> Bitboard {
+    let dir = dir_toward(to, removed);
+    debug_assert!(dir < 8, "non-knight SEE attacker is aligned with `to`");
+    if dir >= 4 {
+        let bishop_horse = board.pieces_pattern(Color::Black, pat::BISHOP)
+            | board.pieces_pattern(Color::Black, pat::HORSE)
+            | board.pieces_pattern(Color::White, pat::BISHOP)
+            | board.pieces_pattern(Color::White, pat::HORSE);
+        return slide_ray(dir, to, occ) & bishop_horse;
+    }
     let rook_dragon = board.pieces_pattern(Color::Black, pat::ROOK)
         | board.pieces_pattern(Color::Black, pat::DRAGON)
         | board.pieces_pattern(Color::White, pat::ROOK)
         | board.pieces_pattern(Color::White, pat::DRAGON);
-    let dir = dir_toward(to, removed);
-    debug_assert!(dir < 8, "non-knight SEE attacker is aligned with `to`");
     match dir {
-        // Toward rank 0: the revealed lance is a White one (it attacks toward
-        // rank 8).
         0 => {
             lance_attacks(Color::Black, to, occ)
                 & (rook_dragon | board.pieces_pattern(Color::White, pat::LANCE))
         }
-        // Toward rank 8: a Black lance.
         1 => {
             lance_attacks(Color::White, to, occ)
                 & (rook_dragon | board.pieces_pattern(Color::Black, pat::LANCE))
         }
-        2 | 3 => slide_ray(dir, to, occ) & rook_dragon,
-        4..=7 => {
-            let bishop_horse = board.pieces_pattern(Color::Black, pat::BISHOP)
-                | board.pieces_pattern(Color::Black, pat::HORSE)
-                | board.pieces_pattern(Color::White, pat::BISHOP)
-                | board.pieces_pattern(Color::White, pat::HORSE);
-            slide_ray(dir, to, occ) & bishop_horse
-        }
-        _ => unreachable!("non-knight SEE attacker is aligned with `to`"),
+        _ => slide_ray(dir, to, occ) & rook_dragon,
     }
 }
 
@@ -306,28 +302,32 @@ pub(crate) fn see_prologue(
     }
     #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
     {
-        use crate::threat32::{threat32_capture_value, threat32_piece_value, threat32_promo_gain};
-        let _ = mover;
-        let victim_value = board.get(m.to_sq()).map_or(0, threat32_piece_value);
-        let (from_value, promo) = if drop {
-            (threat32_capture_value(m.dropped_piece_kind()), 0)
-        } else {
-            let p = board
-                .get(m.from_sq())
-                .expect("see_ge: board move has no piece on `from`");
-            // A promoting piece is still unpromoted on `from`.
-            let promo = if m.is_promote() {
-                threat32_promo_gain(p.kind)
-            } else {
-                0
-            };
-            (threat32_piece_value(p), promo)
+        use crate::threat32::{
+            threat32_capture_value, threat32_code_promo_gain, threat32_code_value,
         };
-        let swap = victim_value + promo - threshold;
-        if swap < 0 {
-            return Err(false);
-        }
-        let swap = from_value - (swap - promo);
+        let _ = mover;
+        let codes = board.threat_codes();
+        let base_swap = threat32_code_value(codes[usize::from(m.to_sq().index())]) - threshold;
+        let from_value = if !m.is_promote() || drop {
+            if base_swap < 0 {
+                return Err(false);
+            }
+            if drop {
+                threat32_capture_value(m.dropped_piece_kind())
+            } else {
+                let code = codes[usize::from(m.from_sq().index())];
+                debug_assert_ne!(code, 0, "see_ge: board move has no piece on `from`");
+                threat32_code_value(code)
+            }
+        } else {
+            let code = codes[usize::from(m.from_sq().index())];
+            debug_assert_ne!(code, 0, "see_ge: board move has no piece on `from`");
+            if base_swap + threat32_code_promo_gain(code) < 0 {
+                return Err(false);
+            }
+            threat32_code_value(code)
+        };
+        let swap = from_value - base_swap;
         if swap <= 0 {
             return Err(true);
         }

@@ -121,6 +121,18 @@ pub const fn threat32_promo_gain(kind: PieceKind) -> i32 {
     THREAT32_PROMO_GAIN[ref_piece_type(kind) & 7]
 }
 
+/// threat32's capture value from a `Board::threat_codes` byte (`0` empty, `1..=14` / `17..=30`).
+#[inline(always)]
+pub const fn threat32_code_value(code: u8) -> i32 {
+    THREAT32_CAP_VALUE[(code & 15) as usize]
+}
+
+/// threat32's promotion gain from an unpromoted `Board::threat_codes` byte.
+#[inline(always)]
+pub const fn threat32_code_promo_gain(code: u8) -> i32 {
+    THREAT32_PROMO_GAIN[(code & 7) as usize]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
