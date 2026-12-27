@@ -191,8 +191,7 @@ impl Bitboard {
         bb
     }
 
-    /// The least member square of a **non-empty** set — what `squares().next()`
-    /// yields, without the `Option`.
+    /// Least member square of a non-empty set (`squares().next()` without `Option`).
     pub fn lowest_square(self) -> Square {
         debug_assert!(!self.is_empty(), "lowest_square of an empty set");
         let [p0, p1] = self.p;
@@ -201,7 +200,8 @@ impl Bitboard {
         } else {
             p1.trailing_zeros() + LANE0_SPAN
         };
-        Square::from_index(index as u8).expect("lowest_square: bit index < 81")
+        // SAFETY: canonical Bitboard keeps spare bits clear, so index < 81.
+        unsafe { Square::from_index_unchecked(index as u8) }
     }
 
     // The bitwise operator traits are not `const`-callable, so the const table
@@ -541,12 +541,12 @@ impl Iterator for BitboardIter {
         if self.p0 != 0 {
             let i = self.p0.trailing_zeros();
             self.p0 &= self.p0 - 1;
-            return Some(Square::from_index(i as u8).expect("lane-0 bit index < 63"));
+            return Some(unsafe { Square::from_index_unchecked(i as u8) });
         }
         if self.p1 != 0 {
             let i = self.p1.trailing_zeros() + LANE0_SPAN;
             self.p1 &= self.p1 - 1;
-            return Some(Square::from_index(i as u8).expect("lane-1 bit index < 81"));
+            return Some(unsafe { Square::from_index_unchecked(i as u8) });
         }
         None
     }

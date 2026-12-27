@@ -22,6 +22,16 @@ impl Square {
         }
     }
 
+    /// Construct a `Square` without bounds-checking `index < 81`.
+    ///
+    /// # Safety
+    /// `index` must be strictly less than `Self::COUNT` (`81`).
+    #[inline(always)]
+    pub(crate) const unsafe fn from_index_unchecked(index: u8) -> Self {
+        debug_assert!((index as usize) < Self::COUNT);
+        Self(index)
+    }
+
     pub const fn index(self) -> u8 {
         // SAFETY: the tuple field is private to this module and both
         // constructors ([`Self::new`], [`Self::from_index`]) only build values
