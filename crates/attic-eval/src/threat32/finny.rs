@@ -1,5 +1,5 @@
 //! Nearest-ancestor caches for Threat32 incremental evaluation:
-//! - 16-set x 16-way king-pair `Directory` + saved full `State`s, keyed by
+//! - 32-set x 16-way king-pair `Directory` + saved full `State`s, keyed by
 //!   `black_king * 81 + white_king` (ported from `threat16/finny.rs`).
 //! - Per-perspective `[perspective][own_king_sq]` single-king fallback cache for partial
 //!   recovery when one king moves.
@@ -16,7 +16,7 @@ use super::snapshot::Snapshot;
 /// Changed squares past which a single-perspective entry is rebuilt rather than diffed.
 const MAX_CHANGED: u32 = 12;
 const WAYS: usize = 16;
-const SETS: usize = 16;
+const SETS: usize = 32;
 
 #[inline(always)]
 fn king_pair_id(kings: [usize; 2]) -> u16 {
@@ -152,7 +152,7 @@ struct Entry {
 
 const _: () = assert!(!std::mem::needs_drop::<Entry>() && !std::mem::needs_drop::<State>());
 
-/// Combined 16x16 king-pair directory cache + per-perspective `[side][own_king_sq]` cache,
+/// Combined 32x16 king-pair directory cache + per-perspective `[side][own_king_sq]` cache,
 /// both allocated uninitialized on first use.
 pub(super) struct Finny {
     index: Vec<Directory>,
@@ -243,7 +243,7 @@ impl Finny {
 
     #[inline(always)]
     fn set_of(kings_id: u16) -> usize {
-        ((u32::from(kings_id).wrapping_mul(0x9e37_79b9)) >> 28) as usize
+        ((u32::from(kings_id).wrapping_mul(0x9e37_79b9)) >> 27) as usize
     }
 
     /// Returns the index into `self.saved` of the nearest cached full state with the same king pair.
