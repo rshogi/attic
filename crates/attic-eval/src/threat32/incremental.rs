@@ -67,7 +67,7 @@ pub(super) struct State {
     /// Each perspective's own king square: Black's, then White's (not inverted).
     pub(super) kings: [usize; 2],
     // 枠の選択にだけ使う。境界に近い場合は元の単精度和。
-    pub(super) units: i32,
+    pub(super) units: [i32; 2],
     pub(super) progress: f32,
     /// The position the sums were built for.
     pub(super) snapshot: Snapshot,
@@ -192,7 +192,7 @@ impl State {
         status: Status::Empty,
         model_id: 0,
         kings: [0; 2],
-        units: 0,
+        units: [0; 2],
         progress: 0.0,
         accs: [[0; WIDTH]; 2],
         snapshot: Snapshot::EMPTY,
@@ -216,23 +216,24 @@ impl State {
     #[inline]
     fn set_progress(&mut self, model: &Model, src: Option<(&Self, attic_state::Bitboard)>) {
         if !model.units.is_empty() {
-            let old = src
-                .filter(|(s, _)| s.kings == self.kings)
-                .map(|(s, changed)| (&s.snapshot, s.units, changed));
+            let old = src.and_then(|(s, ch)| {
+                let k = [s.kings[0] == self.kings[0], s.kings[1] == self.kings[1]];
+                (k[0] || k[1]).then_some((&s.snapshot, s.units, ch, k))
+            });
             self.units = self.snapshot.units(model, self.kings, old);
-            let p = self.units as f32 * (1.0 / 1_048_576.0);
-            // 係数の切捨て誤差は各2^-20未満。和の絶対値は128未満なので
-            // 各加算と最後の変換を2^-17ずつ見積もっても合計は2^-10未満。
-            if !super::eval::THRESHOLDS
-                .iter()
-                .any(|&t| (p - t).abs() <= 1.0 / 1024.0)
+            let p = (self.units[0] + self.units[1]) as f32 * (1.0 / 32_768.0);
+            let (ap, t, eps) = (p.abs(), &super::eval::THRESHOLDS, 1.0 / 512.0);
+            if ap > eps
+                && (ap - t[4]).abs() > eps
+                && (ap - t[5]).abs() > eps
+                && (ap - t[6]).abs() > eps
             {
                 self.progress = p;
                 #[cfg(test)]
                 {
                     let exact = self.snapshot.progress(model, self.kings);
-                    for t in super::eval::THRESHOLDS {
-                        assert_eq!(exact >= t, p >= t);
+                    for &th in t {
+                        assert_eq!(exact >= th, p >= th);
                     }
                 }
                 return;

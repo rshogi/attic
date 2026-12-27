@@ -44,7 +44,7 @@ impl Accumulator {
             std::ptr::addr_of_mut!((*p).status).write(Status::Empty);
             std::ptr::addr_of_mut!((*p).model_id).write(0);
             std::ptr::addr_of_mut!((*p).kings).write([0; 2]);
-            std::ptr::addr_of_mut!((*p).units).write(0);
+            std::ptr::addr_of_mut!((*p).units).write([0; 2]);
             std::ptr::addr_of_mut!((*p).progress).write(0.0);
             std::ptr::addr_of_mut!((*p).snapshot).write(Snapshot::EMPTY);
             uninit.assume_init()

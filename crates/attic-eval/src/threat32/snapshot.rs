@@ -167,31 +167,57 @@ impl Snapshot {
         changed
     }
 
-    // 玉が同じときは、前後で変化した駒と持駒に限って加減算する。
-    // old がない場合は空盤との差を取る。両視点とも反転前の升を使う。
+    // 玉が同じ視点は前後で変化した駒と持駒に限って加減算する。
+    // old がない視点は空盤との差を取る。両視点とも反転前の升を使う。
     pub(super) fn units(
         &self,
         model: &Model,
         kings: [usize; 2],
-        old: Option<(&Self, i32, Bitboard)>,
-    ) -> i32 {
-        let (a, mut sum, changed) = match old {
-            Some((a, sum, changed)) => (a, sum, changed),
-            None => (&Self::EMPTY, 0, self.non_king),
+        old: Option<(&Self, [i32; 2], Bitboard, [bool; 2])>,
+    ) -> [i32; 2] {
+        assert!(model.units.len() >= SQ_NB * PIECE_DIMS);
+        let black = unsafe {
+            model
+                .units
+                .get_unchecked(kings[0] * PIECE_DIMS..(kings[0] + 1) * PIECE_DIMS)
         };
-        let black = &model.units[kings[0] * PIECE_DIMS..][..PIECE_DIMS];
-        let white = &model.units[inv(kings[1]) * PIECE_DIMS..][..PIECE_DIMS];
-        let add = |code, sq| {
-            let (fb, fw) = BOARD_INDEX[code as usize];
-            black[fb as usize + sq] + white[fw as usize + inv(sq)]
+        let white = unsafe {
+            let wk = inv(kings[1]);
+            model
+                .units
+                .get_unchecked(wk * PIECE_DIMS..(wk + 1) * PIECE_DIMS)
         };
+        let (a, mut sb, mut sw, changed, keep) = match old {
+            Some((a, [sb, sw], changed, [true, true])) => (a, sb, sw, changed, [true, true]),
+            Some((a, prev, changed, keep)) => {
+                let b = if keep[0] {
+                    self.units_one(black, false, a, prev[0], changed)
+                } else {
+                    self.units_one(black, false, &Self::EMPTY, 0, self.non_king)
+                };
+                let w = if keep[1] {
+                    self.units_one(white, true, a, prev[1], changed)
+                } else {
+                    self.units_one(white, true, &Self::EMPTY, 0, self.non_king)
+                };
+                return [b, w];
+            }
+            None => (&Self::EMPTY, 0, 0, self.non_king, [false, false]),
+        };
+        let _ = keep;
         for sq in changed.squares() {
             let i = sq.index() as usize;
-            if counted(a.codes[i]) {
-                sum -= add(a.codes[i], i);
+            let was = a.codes[i];
+            if counted(was) {
+                let (fb, fw) = unsafe { *BOARD_INDEX.get_unchecked(was as usize) };
+                sb -= unsafe { i32::from(*black.get_unchecked(fb as usize + i)) };
+                sw -= unsafe { i32::from(*white.get_unchecked(fw as usize + inv(i))) };
             }
-            if counted(self.codes[i]) {
-                sum += add(self.codes[i], i);
+            let is = self.codes[i];
+            if counted(is) {
+                let (fb, fw) = unsafe { *BOARD_INDEX.get_unchecked(is as usize) };
+                sb += unsafe { i32::from(*black.get_unchecked(fb as usize + i)) };
+                sw += unsafe { i32::from(*white.get_unchecked(fw as usize + inv(i))) };
             }
         }
         for c in 0..2 {
@@ -200,14 +226,57 @@ impl Snapshot {
             }
             for &(kind, f, e) in &HAND_INDEX {
                 let (fb, fw) = if c == 0 { (f, e) } else { (e, f) };
-                let term =
-                    |i: u8| black[(fb + i as u16) as usize] + white[(fw + i as u16) as usize];
                 let (was, is) = (a.hands[c].count(kind), self.hands[c].count(kind));
                 for i in is..was {
-                    sum -= term(i);
+                    sb -= unsafe { i32::from(*black.get_unchecked((fb + i as u16) as usize)) };
+                    sw -= unsafe { i32::from(*white.get_unchecked((fw + i as u16) as usize)) };
                 }
                 for i in was..is {
-                    sum += term(i);
+                    sb += unsafe { i32::from(*black.get_unchecked((fb + i as u16) as usize)) };
+                    sw += unsafe { i32::from(*white.get_unchecked((fw + i as u16) as usize)) };
+                }
+            }
+        }
+        [sb, sw]
+    }
+
+    #[inline]
+    fn units_one(
+        &self,
+        table: &[i16],
+        is_white: bool,
+        a: &Self,
+        mut sum: i32,
+        changed: Bitboard,
+    ) -> i32 {
+        for sq in changed.squares() {
+            let i = sq.index() as usize;
+            let s = if is_white { inv(i) } else { i };
+            let was = a.codes[i];
+            if counted(was) {
+                let (fb, fw) = unsafe { *BOARD_INDEX.get_unchecked(was as usize) };
+                let base = if is_white { fw } else { fb } as usize;
+                sum -= unsafe { i32::from(*table.get_unchecked(base + s)) };
+            }
+            let is = self.codes[i];
+            if counted(is) {
+                let (fb, fw) = unsafe { *BOARD_INDEX.get_unchecked(is as usize) };
+                let base = if is_white { fw } else { fb } as usize;
+                sum += unsafe { i32::from(*table.get_unchecked(base + s)) };
+            }
+        }
+        for c in 0..2 {
+            if self.hands[c] == a.hands[c] {
+                continue;
+            }
+            for &(kind, f, e) in &HAND_INDEX {
+                let base = if (c == 0) != is_white { f } else { e };
+                let (was, is) = (a.hands[c].count(kind), self.hands[c].count(kind));
+                for i in is..was {
+                    sum -= unsafe { i32::from(*table.get_unchecked((base + i as u16) as usize)) };
+                }
+                for i in was..is {
+                    sum += unsafe { i32::from(*table.get_unchecked((base + i as u16) as usize)) };
                 }
             }
         }

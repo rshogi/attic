@@ -198,7 +198,7 @@ pub(super) struct Model {
     pub(super) auxiliary: Table<i8>,
     pub(super) networks: Vec<Dense>,
     pub(super) king_piece: Vec<f32>,
-    pub(super) units: Vec<i32>,
+    pub(super) units: Vec<i16>,
     pub(super) bases: Vec<i32>,
     pub(super) relations: Vec<u32>,
     pub(super) attack_class: [i32; 32],
@@ -270,12 +270,12 @@ fn invalid(reason: impl Into<String>) -> NnueError {
 }
 
 impl Model {
-    // 76項以内。各項を2^20倍して整数化すれば、差分を何回重ねても丸めは増えない。
+    // 76項以内。各項を2^15倍してi16化すれば、表サイズを半減しつつ差分を何回重ねても丸めは増えない。
     pub(super) fn prepare_progress(&mut self) {
-        self.units = if self.king_piece.iter().all(|v| v.abs() <= 1.0) {
+        self.units = if self.king_piece.iter().all(|v| v.abs() <= 0.999) {
             self.king_piece
                 .iter()
-                .map(|x| (x * 1_048_576.0) as i32)
+                .map(|x| (x * 32_768.0).round() as i16)
                 .collect()
         } else {
             Vec::new()
