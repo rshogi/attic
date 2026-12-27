@@ -214,11 +214,11 @@ impl State {
     }
 
     #[inline]
-    fn set_progress(&mut self, model: &Model, src: Option<&Self>) {
+    fn set_progress(&mut self, model: &Model, src: Option<(&Self, attic_state::Bitboard)>) {
         if !model.units.is_empty() {
             let old = src
-                .filter(|s| s.kings == self.kings)
-                .map(|s| (&s.snapshot, s.units));
+                .filter(|(s, _)| s.kings == self.kings)
+                .map(|(s, changed)| (&s.snapshot, s.units, changed));
             self.units = self.snapshot.units(model, self.kings, old);
             let p = self.units as f32 * (1.0 / 1_048_576.0);
             // 係数の切捨て誤差は各2^-20未満。和の絶対値は128未満なので
@@ -305,13 +305,16 @@ impl State {
                 keep,
                 MAX_CHANGED,
             ) {
-                Ok(()) => {
-                    // The rows are mostly far from the cache: ask for them, and sum
-                    // the progress while they come.
-                    for p in (0..2).filter(|&p| keep[p]) {
-                        simd::prefetch(model, &dirty.delta(p));
+                Ok(changed) => {
+                    // Side 0 aux rows were prefetched during `between`; prefetch
+                    // side 0 primary rows now, then stagger side 1 right before update(0).
+                    if keep[0] {
+                        simd::prefetch_primary(model, &dirty.delta(0));
                     }
-                    dst.set_progress(model, Some(src));
+                    dst.set_progress(model, Some((src, changed)));
+                    if keep[1] {
+                        simd::prefetch(model, &dirty.delta(1));
+                    }
                     for p in (0..2).filter(|&p| keep[p]) {
                         simd::update(&mut dst.accs[p], &src.accs[p], model, &dirty.delta(p));
                         (stats.primary[p], stats.attacks[p]) = dirty.counts(p);

@@ -38,7 +38,7 @@ const NNZ_LUT: [[u16; 4]; 16] = {
 /// # Safety
 /// `len + 4 <= nnz.len()` must hold so the 8-byte unaligned store is in bounds.
 #[inline(always)]
-unsafe fn emit_nnz_4(nnz: &mut [u16], len: usize, mask: usize, base: u16) -> usize {
+unsafe fn emit_nnz_4(nnz: &mut [MaybeUninit<u16>], len: usize, mask: usize, base: u16) -> usize {
     debug_assert!(mask < 16);
     debug_assert!(len + 4 <= nnz.len());
     let lut = unsafe { NNZ_LUT.get_unchecked(mask) };
@@ -117,7 +117,7 @@ pub(super) unsafe fn update(
 pub(super) unsafe fn transform(
     acc: &[i16; WIDTH],
     out: &mut [u8; WIDTH / 2],
-    nnz: &mut [u16],
+    nnz: &mut [MaybeUninit<u16>],
     mut len: usize,
     mut base: u16,
 ) -> usize {

@@ -165,17 +165,18 @@ fn update_rejects_a_row_past_the_table() {
 #[allow(clippy::vec_init_then_push)]
 fn check_transform(first: &[i16; WIDTH], second: &[i16; WIDTH]) {
     let mut want = [0u8; WIDTH];
-    let mut nnz = [0u16; GROUPS];
-    let mut len = 0;
+    let mut nnz = [const { std::mem::MaybeUninit::uninit() }; GROUPS];
     let (front, back) = want.split_at_mut(WIDTH / 2);
-    len = scalar::transform(first, front.try_into().unwrap(), &mut nnz, len, 0);
-    len = scalar::transform(second, back.try_into().unwrap(), &mut nnz, len, 128);
+    let len = scalar::transform(first, front.try_into().unwrap(), &mut nnz, 0, 0);
+    let len = scalar::transform(second, back.try_into().unwrap(), &mut nnz, len, 128);
     let reference = Input::from_bytes(&want);
-    assert_eq!(&nnz[..len], reference.nnz(), "scalar's own groups");
+    let nnz_slice = unsafe { std::slice::from_raw_parts(nnz.as_ptr().cast::<u16>(), len) };
+    assert_eq!(nnz_slice, reference.nnz(), "scalar's own groups");
     let got = super::transform(first, second);
     assert_eq!(got.bytes(), &want, "dispatched bytes");
     assert_eq!(got.nnz(), reference.nnz(), "dispatched groups");
-    type Kernel = unsafe fn(&[i16; WIDTH], &mut [u8; WIDTH / 2], &mut [u16], usize, u16) -> usize;
+    type Mu = std::mem::MaybeUninit<u16>;
+    type Kernel = unsafe fn(&[i16; WIDTH], &mut [u8; WIDTH / 2], &mut [Mu], usize, u16) -> usize;
     #[allow(unused_mut)]
     let mut kernels: Vec<(&str, Kernel)> = Vec::new();
     #[cfg(target_arch = "x86_64")]
@@ -188,7 +189,7 @@ fn check_transform(first: &[i16; WIDTH], second: &[i16; WIDTH]) {
     kernels.push(("wasm", super::wasm::transform));
     for (name, kernel) in kernels {
         let mut bytes = [0u8; WIDTH];
-        let mut nnz = [0u16; GROUPS];
+        let mut nnz = [const { Mu::uninit() }; GROUPS];
         let (front, back) = bytes.split_at_mut(WIDTH / 2);
         // SAFETY: the CPU has the kernel's features (checked when it was listed), and
         // `nnz` has room for two halves of 128 groups.
@@ -196,8 +197,9 @@ fn check_transform(first: &[i16; WIDTH], second: &[i16; WIDTH]) {
             let len = kernel(first, front.try_into().unwrap(), &mut nnz, 0, 0);
             kernel(second, back.try_into().unwrap(), &mut nnz, len, 128)
         };
+        let nnz_slice = unsafe { std::slice::from_raw_parts(nnz.as_ptr().cast::<u16>(), len) };
         assert_eq!(bytes, want, "{name} bytes");
-        assert_eq!(&nnz[..len], reference.nnz(), "{name} groups");
+        assert_eq!(nnz_slice, reference.nnz(), "{name} groups");
     }
 }
 

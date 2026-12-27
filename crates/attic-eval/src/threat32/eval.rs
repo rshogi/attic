@@ -108,10 +108,20 @@ pub(super) fn inv(sq: usize) -> usize {
     SQ_NB - 1 - sq
 }
 
-/// `Mir`: the square mirrored left to right.
-#[inline]
-fn mir(sq: usize) -> usize {
-    (8 - sq / 9) * 9 + sq % 9
+/// `Mir`: the square mirrored left to right (`(8 - sq / 9) * 9 + sq % 9`).
+const MIR_SQ: [u8; SQ_NB] = {
+    let mut t = [0u8; SQ_NB];
+    let mut sq = 0;
+    while sq < SQ_NB {
+        t[sq] = ((8 - sq / 9) * 9 + sq % 9) as u8;
+        sq += 1;
+    }
+    t
+};
+
+#[inline(always)]
+pub(super) fn mir(sq: usize) -> usize {
+    usize::from(MIR_SQ[sq])
 }
 
 /// `primary_index`: the transformer row of `piece` for a perspective whose king is on
@@ -132,6 +142,30 @@ pub(super) fn primary_index(king: usize, piece: usize) -> usize {
         p -= SQ_NB;
     }
     k * E_KING + p
+}
+
+/// Division-free `primary_index` for a board piece `code` on `sq` (`p`: 0 Black, 1 White),
+/// given pre-mirrored `k_base = (if mirror { mir(king) } else { king }) * E_KING`.
+#[inline(always)]
+pub(super) fn primary_board_index(
+    k_base: usize,
+    mirror: bool,
+    code: u8,
+    sq: usize,
+    p: usize,
+) -> usize {
+    let (fb, fw) = BOARD_INDEX[usize::from(code)];
+    let (plane, s) = if p == 0 {
+        (usize::from(fb), sq)
+    } else {
+        (usize::from(fw), inv(sq))
+    };
+    let s = if mirror { mir(s) } else { s };
+    let mut bona = plane + s;
+    if bona >= E_KING {
+        bona -= SQ_NB;
+    }
+    k_base + bona
 }
 
 /// What `piece` on `sq` attacks with `occ` on the board (`Attacks::attacks_bb`).

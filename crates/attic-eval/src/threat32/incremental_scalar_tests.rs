@@ -29,7 +29,7 @@ fn scalar_score(model: &Model, state: &State, pos: &Position, bucket: usize) -> 
     }
     let us = pos.side_to_move();
     let mut input = [0u8; WIDTH];
-    let mut nnz = [0u16; GROUPS];
+    let mut nnz = [const { std::mem::MaybeUninit::uninit() }; GROUPS];
     let (front, back) = input.split_at_mut(WIDTH / 2);
     let len = scalar::transform(
         &state.accs[us.index()],
@@ -45,8 +45,10 @@ fn scalar_score(model: &Model, state: &State, pos: &Position, bucket: usize) -> 
         len,
         (GROUPS / 2) as u16,
     );
+    // SAFETY: `scalar::transform` initialized `nnz[..len]`.
+    let nnz_slice = unsafe { std::slice::from_raw_parts(nnz.as_ptr().cast::<u16>(), len) };
     let net = &model.networks[bucket];
-    let first = scalar::dense(&input, &nnz[..len], &net.b0, &net.w0);
+    let first = scalar::dense(&input, nnz_slice, &net.b0, &net.w0);
     let mut act = [0u8; 128];
     let mut half = [0u8; 64];
     scalar::activate(&first, &mut half);

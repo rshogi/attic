@@ -114,7 +114,7 @@ pub(super) fn prefetch_chunk(p16: *const i16, p8: *const i8, d: &Delta, c: usize
 pub(super) unsafe fn transform(
     acc: &[i16; WIDTH],
     out: &mut [u8; WIDTH / 2],
-    nnz: &mut [u16],
+    nnz: &mut [MaybeUninit<u16>],
     mut len: usize,
     base: u16,
 ) -> usize {

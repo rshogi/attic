@@ -1,6 +1,8 @@
 //! The scalar kernels: the reference's arithmetic, element by element. The fallback of
 //! a build without a SIMD backend, and what the tests hold every backend to.
 
+use std::mem::MaybeUninit;
+
 use super::super::model::WIDTH;
 use super::{Delta, NNZ_LUT};
 
@@ -43,7 +45,7 @@ pub(in super::super) fn update(
 pub(in super::super) fn transform(
     acc: &[i16; WIDTH],
     out: &mut [u8; WIDTH / 2],
-    nnz: &mut [u16],
+    nnz: &mut [MaybeUninit<u16>],
     mut len: usize,
     base: u16,
 ) -> usize {
@@ -54,7 +56,7 @@ pub(in super::super) fn transform(
     }
     for (g, group) in out.as_chunks::<4>().0.iter().enumerate() {
         if *group != [0; 4] {
-            nnz[len] = base + g as u16;
+            nnz[len] = MaybeUninit::new(base + g as u16);
             len += 1;
         }
     }

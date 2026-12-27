@@ -15,7 +15,10 @@ use super::model::{Model, PIECE_DIMS, SQ_NB};
 
 const CODES: usize = 88;
 
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
 #[inline]
 pub(super) fn square(index: usize) -> attic_state::Square {
     attic_state::Square::from_index(index as u8).expect("a board index")
@@ -115,7 +118,34 @@ impl Snapshot {
         Bitboard::from_raw(diff(0) | diff(32) << 32 | diff(56) << 56)
     }
 
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[inline]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    pub(super) fn changed_codes(&self, other: &[u8; CODES]) -> Bitboard {
+        use std::arch::aarch64::*;
+        const MASK_BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        let diff16 = |i: usize| unsafe {
+            let a = vld1q_u8(self.codes.as_ptr().add(i));
+            let b = vld1q_u8(other.as_ptr().add(i));
+            let neq = vmvnq_u8(vceqq_u8(a, b));
+            let bits = vandq_u8(neq, vld1q_u8(MASK_BITS.as_ptr()));
+            let lo = vaddv_u8(vget_low_u8(bits)) as u128;
+            let hi = vaddv_u8(vget_high_u8(bits)) as u128;
+            lo | (hi << 8)
+        };
+        Bitboard::from_raw(
+            diff16(0)
+                | (diff16(16) << 16)
+                | (diff16(32) << 32)
+                | (diff16(48) << 48)
+                | (diff16(64) << 64)
+                | (diff16(72) << 72),
+        )
+    }
+
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
     pub(super) fn changed_codes(&self, other: &[u8; CODES]) -> Bitboard {
         const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
         const HIGH: u64 = 0x8080_8080_8080_8080;
@@ -139,12 +169,15 @@ impl Snapshot {
 
     // 玉が同じときは、前後で変化した駒と持駒に限って加減算する。
     // old がない場合は空盤との差を取る。両視点とも反転前の升を使う。
-    pub(super) fn units(&self, model: &Model, kings: [usize; 2], old: Option<(&Self, i32)>) -> i32 {
-        let (a, mut sum) = old.unwrap_or((&Self::EMPTY, 0));
-        let changed = if old.is_some() {
-            self.changed(a)
-        } else {
-            self.non_king
+    pub(super) fn units(
+        &self,
+        model: &Model,
+        kings: [usize; 2],
+        old: Option<(&Self, i32, Bitboard)>,
+    ) -> i32 {
+        let (a, mut sum, changed) = match old {
+            Some((a, sum, changed)) => (a, sum, changed),
+            None => (&Self::EMPTY, 0, self.non_king),
         };
         let black = &model.units[kings[0] * PIECE_DIMS..][..PIECE_DIMS];
         let white = &model.units[inv(kings[1]) * PIECE_DIMS..][..PIECE_DIMS];

@@ -92,10 +92,9 @@ static NNZ_LUT: [[u16; 8]; 256] = {
 /// Built only by [`transform`] (or, in the tests, `Input::from_bytes`), which keeps the two
 /// invariants the kernels rely on: every byte is at most 127, and the first `len`
 /// entries of `nnz` are exactly the non-zero groups, each below [`GROUPS`].
-#[derive(Clone)]
 pub(super) struct Input {
     bytes: [u8; WIDTH],
-    nnz: [u16; GROUPS],
+    nnz: [MaybeUninit<u16>; GROUPS],
     len: usize,
 }
 
@@ -104,7 +103,7 @@ impl Input {
     const fn new() -> Input {
         Input {
             bytes: [0; WIDTH],
-            nnz: [0; GROUPS],
+            nnz: [const { MaybeUninit::uninit() }; GROUPS],
             len: 0,
         }
     }
@@ -118,7 +117,7 @@ impl Input {
         input.bytes = *bytes;
         for (g, group) in bytes.as_chunks::<4>().0.iter().enumerate() {
             if *group != [0; 4] {
-                input.nnz[input.len] = g as u16;
+                input.nnz[input.len] = MaybeUninit::new(g as u16);
                 input.len += 1;
             }
         }
@@ -130,8 +129,10 @@ impl Input {
         &self.bytes
     }
 
+    #[inline(always)]
     pub(super) fn nnz(&self) -> &[u16] {
-        &self.nnz[..self.len]
+        // SAFETY: `transform` and `from_bytes` initialize `nnz[..self.len]`.
+        unsafe { std::slice::from_raw_parts(self.nnz.as_ptr().cast(), self.len) }
     }
 }
 
@@ -193,13 +194,50 @@ pub(super) fn prefetch(model: &Model, d: &Delta) {
     }
 }
 
+/// Prefetches the first chunk of a single auxiliary row (`128` bytes).
+#[inline(always)]
+pub(super) fn prefetch_aux_row(p8: *const i8, row: usize) {
+    let ptr = p8.wrapping_add(row * WIDTH);
+    cfg_select! {
+        all(target_arch = "x86_64", target_feature = "avx2") => {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            // SAFETY: prefetch is a non-faulting hint.
+            unsafe {
+                _mm_prefetch::<_MM_HINT_T0>(ptr);
+                _mm_prefetch::<_MM_HINT_T0>(ptr.wrapping_add(64));
+            }
+        }
+        all(target_arch = "aarch64", target_feature = "neon") => {
+            // SAFETY: `prfm` is a non-faulting hint.
+            unsafe {
+                core::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) ptr, options(nostack, preserves_flags));
+                #[cfg(not(target_vendor = "apple"))]
+                core::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) ptr.wrapping_add(64), options(nostack, preserves_flags));
+            }
+        }
+        _ => { let _ = ptr; }
+    }
+}
+
+/// Prefetches only the primary rows of `d` (used when aux rows were prefetched early).
+#[inline(always)]
+pub(super) fn prefetch_primary(model: &Model, d: &Delta) {
+    let only_primary = Delta {
+        add_primary: d.add_primary,
+        sub_primary: d.sub_primary,
+        add_aux: &[],
+        sub_aux: &[],
+    };
+    prefetch(model, &only_primary);
+}
+
 /// The pairwise clipped products of both perspectives (`first`'s accumulator, then
 /// `second`'s) and their non-zero groups: `((clamp(a, 0, 127) * clamp(b, 0, 127)) >> 7)`
 /// of each column `i < 512` and its partner `i + 512`.
 #[inline]
 pub(super) fn transform(first: &[i16; WIDTH], second: &[i16; WIDTH]) -> Input {
     let mut bytes = MaybeUninit::<[u8; WIDTH]>::uninit();
-    let mut nnz = [0u16; GROUPS];
+    let mut nnz = [const { MaybeUninit::uninit() }; GROUPS];
     let mut len = 0usize;
     let halves = [first, second];
     for (p, acc) in halves.into_iter().enumerate() {

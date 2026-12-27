@@ -114,7 +114,7 @@ pub(super) unsafe fn update(
 pub(super) unsafe fn transform(
     acc: &[i16; WIDTH],
     out: &mut [u8; WIDTH / 2],
-    nnz: &mut [u16],
+    nnz: &mut [MaybeUninit<u16>],
     mut len: usize,
     base: u16,
 ) -> usize {
@@ -147,7 +147,7 @@ pub(super) unsafe fn transform(
                 vld1q_u16(NNZ_LUT.get_unchecked(mask as usize).as_ptr()),
                 base_vec,
             );
-            vst1q_u16(idx.add(len), slots);
+            vst1q_u16(idx.add(len).cast(), slots);
             len += mask.count_ones() as usize;
             base_vec = vaddq_u16(base_vec, step_vec);
         }

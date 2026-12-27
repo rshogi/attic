@@ -33,10 +33,10 @@ use attic_state::bitboard::{
 use attic_state::board::pat;
 use attic_state::{Bitboard, Color, Square};
 
-use super::eval::{HAND_INDEX, primary_index};
-use super::model::{AUX_ROWS, Model, SQ_NB};
+use super::eval::{HAND_INDEX, mir, primary_board_index, primary_index};
+use super::model::{ATTACK_CLASSES, AUX_ROWS, Model, SQ_NB};
 use super::simd::Delta;
-use super::snapshot::{Snapshot, board_bona, counted, king_bona, own_king};
+use super::snapshot::{Snapshot, counted, king_bona, own_king};
 
 /// Changed squares past which a derive does not take the difference (the perspectives
 /// are rebuilt, through the king-square cache when there is one).
@@ -58,7 +58,6 @@ impl<const N: usize> List<N> {
         rows: [const { MaybeUninit::uninit() }; N],
     };
 
-    /// `false` when full.
     #[inline(always)]
     fn push(&mut self, row: u32) -> bool {
         if self.len == N {
@@ -71,17 +70,13 @@ impl<const N: usize> List<N> {
 
     #[inline(always)]
     fn as_slice(&self) -> &[u32] {
-        // SAFETY: the first `len` entries were written by `push`.
         unsafe { std::slice::from_raw_parts(self.rows.as_ptr().cast(), self.len) }
     }
 }
 
-/// Why no difference came out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fail {
-    /// `B` names an auxiliary row out of range: the reference's zero.
     Invalid,
-    /// Too many rows to list; take another way.
     Overflow,
 }
 
@@ -91,7 +86,6 @@ pub(super) struct Dirty {
     aux: [[List<AUX_CAP>; 2]; 2],
 }
 
-/// The sides of a difference.
 const SUB: usize = 0;
 const ADD: usize = 1;
 
@@ -103,7 +97,6 @@ impl Dirty {
         }
     }
 
-    /// Perspective `p`'s rows.
     #[inline]
     pub(super) fn delta(&self, p: usize) -> Delta<'_> {
         Delta {
@@ -114,7 +107,6 @@ impl Dirty {
         }
     }
 
-    /// Transformer and auxiliary rows `p` subtracts and adds.
     pub(super) fn counts(&self, p: usize) -> (usize, usize) {
         let d = self.delta(p);
         (
@@ -123,12 +115,7 @@ impl Dirty {
         )
     }
 
-    /// Lists the rows that move `a` (a valid position, kings on `a_kings`) to `b`
-    /// (whose board is `board`, kings on `b_kings`) for every perspective of `keep`,
-    /// whose own king must be on the same square in both. Gives up with
-    /// [`Fail::Overflow`] past `max_changed` changed squares or a full list. Every
-    /// auxiliary row `b` gains is checked for range, for both perspectives, as the
-    /// reference checks every row it builds.
+    /// Lists the rows moving `a` to `b` for each kept perspective; returns `changed`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn between(
         &mut self,
@@ -140,11 +127,16 @@ impl Dirty {
         b_kings: [usize; 2],
         keep: [bool; 2],
         max_changed: u32,
-    ) -> Result<(), Fail> {
+    ) -> Result<Bitboard, Fail> {
         let changed = a.changed(b);
         if changed.popcount() > max_changed {
             return Err(Fail::Overflow);
         }
+        assert!(
+            model.attack_class.len() >= 32
+                && model.bases.len() >= 32 * 32 * 2
+                && model.relations.len() >= ATTACK_CLASSES * SQ_NB * SQ_NB
+        );
         for p in (0..2).filter(|&p| keep[p]) {
             debug_assert_eq!(a_kings[p], b_kings[p]);
             self.primary_rows(p, a, b, a_kings, b_kings, changed)?;
@@ -158,9 +150,9 @@ impl Dirty {
             model,
             shifts,
             keep,
-            side: SUB,
         };
-        emit.affected(board, a, b, changed)
+        emit.affected(board, a, b, changed)?;
+        Ok(changed)
     }
 
     fn primary_rows(
@@ -173,21 +165,23 @@ impl Dirty {
         changed: Bitboard,
     ) -> Result<(), Fail> {
         let king = own_king(b_kings, p);
+        let mirror = king >= 45;
+        let k_base = (if mirror { mir(king) } else { king }) * 1_629;
         let [sub, add] = &mut self.primary[p];
         let mut ok = true;
-        let mut row = |list: &mut List<PRIMARY_CAP>, bona: usize| {
-            ok &= list.push(primary_index(king, bona) as u32);
-        };
         for sq in changed.squares() {
             let sq = usize::from(sq.index());
             let (was, is) = (a.codes[sq], b.codes[sq]);
             if counted(was) {
-                row(sub, board_bona(was, sq, p));
+                ok &= sub.push(primary_board_index(k_base, mirror, was, sq, p) as u32);
             }
             if counted(is) {
-                row(add, board_bona(is, sq, p));
+                ok &= add.push(primary_board_index(k_base, mirror, is, sq, p) as u32);
             }
         }
+        let mut row = |list: &mut List<PRIMARY_CAP>, bona: usize| {
+            ok &= list.push(primary_index(king, bona) as u32);
+        };
         let other = 1 - p;
         if a_kings[other] != b_kings[other] {
             row(sub, king_bona(other, a_kings[other], p));
@@ -212,36 +206,68 @@ impl Dirty {
     }
 }
 
-/// Lists one side's affected attacks as rows.
+/// Lists affected attacks as rows, hoisting per-origin table bases.
 struct Emit<'a> {
     dirty: &'a mut Dirty,
     model: &'a Model,
     shifts: [u32; 2],
     keep: [bool; 2],
-    side: usize,
 }
 
 impl Emit<'_> {
-    /// The attack of `ac` on `s` against `tc` on `t`, as each kept perspective's row.
-    #[inline]
-    fn attack(&mut self, ac: u8, tc: u8, s: usize, t: usize) -> Result<(), Fail> {
-        let m = self.model;
-        let (ac, tc) = (usize::from(ac), usize::from(tc));
-        let class = m.attack_class[ac] as usize;
-        let relation = m.relations[(class * SQ_NB + s) * SQ_NB + t];
-        let base = (ac * 32 + tc) * 2;
-        let black = i64::from(m.bases[base]) + i64::from((relation >> self.shifts[0]) & 0xffff);
-        let white = i64::from(m.bases[base + 1]) - i64::from((relation >> self.shifts[1]) & 0xffff);
-        let range = 0..AUX_ROWS as i64;
-        if self.side == ADD && !(range.contains(&black) && range.contains(&white)) {
+    #[inline(always)]
+    fn origin(&self, ac: u8, s: usize) -> (usize, usize) {
+        let ac = usize::from(ac);
+        debug_assert!(ac < 32 && s < SQ_NB);
+        let class = unsafe { *self.model.attack_class.get_unchecked(ac) } as usize;
+        assert!(class < ATTACK_CLASSES);
+        ((class * SQ_NB + s) * SQ_NB, ac * 64)
+    }
+
+    #[inline(always)]
+    fn emit_rel<const IS_ADD: bool>(
+        &mut self,
+        relation: u32,
+        ac_base: usize,
+        tc: u8,
+    ) -> Result<(), Fail> {
+        let base = ac_base + usize::from(tc) * 2;
+        debug_assert!(base + 1 < self.model.bases.len());
+        let (b0, b1) = unsafe {
+            (
+                *self.model.bases.get_unchecked(base),
+                *self.model.bases.get_unchecked(base + 1),
+            )
+        };
+        let black = i64::from(b0) + i64::from((relation >> self.shifts[0]) & 0xffff);
+        let white = i64::from(b1) - i64::from((relation >> self.shifts[1]) & 0xffff);
+        if IS_ADD && ((black as u64) >= AUX_ROWS as u64 || (white as u64) >= AUX_ROWS as u64) {
             return Err(Fail::Invalid);
         }
-        for (p, row) in [black, white].into_iter().enumerate() {
-            if self.keep[p] && !self.dirty.aux[p][self.side].push(row as u32) {
+        let side = usize::from(IS_ADD);
+        if self.keep[0] {
+            if !self.dirty.aux[0][side].push(black as u32) {
                 return Err(Fail::Overflow);
             }
+            super::simd::prefetch_aux_row(self.model.auxiliary.as_ptr(), black as usize);
+        }
+        if self.keep[1] && !self.dirty.aux[1][side].push(white as u32) {
+            return Err(Fail::Overflow);
         }
         Ok(())
+    }
+
+    #[inline(always)]
+    fn emit_target<const IS_ADD: bool>(
+        &mut self,
+        rel_row: usize,
+        ac_base: usize,
+        tc: u8,
+        t: usize,
+    ) -> Result<(), Fail> {
+        debug_assert!(t < SQ_NB && rel_row + t < self.model.relations.len());
+        let relation = unsafe { *self.model.relations.get_unchecked(rel_row + t) };
+        self.emit_rel::<IS_ADD>(relation, ac_base, tc)
     }
 
     // 旧新で同一の発着升でも駒が変われば両方の行を出す。
@@ -261,17 +287,17 @@ impl Emit<'_> {
             let (old, new) = (a.codes[i], b.codes[i]);
             // 変化升から出る利きはそのまま旧新で引き直す。玉は遮蔽にだけ使う。
             if counted(old) {
-                self.side = SUB;
+                let (rel_row, ac_base) = self.origin(old, i);
                 for t in (attacks_by_code(old, sq, a.occupied) & a.non_king).squares() {
                     let j = usize::from(t.index());
-                    self.attack(old, a.codes[j], i, j)?;
+                    self.emit_target::<false>(rel_row, ac_base, a.codes[j], j)?;
                 }
             }
             if counted(new) {
-                self.side = ADD;
+                let (rel_row, ac_base) = self.origin(new, i);
                 for t in (attacks_by_code(new, sq, b.occupied) & b.non_king).squares() {
                     let j = usize::from(t.index());
-                    self.attack(new, b.codes[j], i, j)?;
+                    self.emit_target::<true>(rel_row, ac_base, b.codes[j], j)?;
                 }
             }
             if !counted(old) && !counted(new) {
@@ -281,13 +307,13 @@ impl Emit<'_> {
             for s in (short_attackers(board, sq) & fixed).squares() {
                 let j = usize::from(s.index());
                 let pc = b.codes[j];
+                let (rel_row, ac_base) = self.origin(pc, j);
+                let relation = unsafe { *self.model.relations.get_unchecked(rel_row + i) };
                 if counted(old) {
-                    self.side = SUB;
-                    self.attack(pc, old, j, i)?;
+                    self.emit_rel::<false>(relation, ac_base, old)?;
                 }
                 if counted(new) {
-                    self.side = ADD;
-                    self.attack(pc, new, j, i)?;
+                    self.emit_rel::<true>(relation, ac_base, new)?;
                 }
             }
         }
@@ -313,15 +339,14 @@ impl Emit<'_> {
             };
             let old = view(a);
             let new = view(b);
-            self.side = SUB;
+            let (rel_row, ac_base) = self.origin(pc, i);
             for t in old.and_not(new.and_not(changed)).squares() {
                 let j = usize::from(t.index());
-                self.attack(pc, a.codes[j], i, j)?;
+                self.emit_target::<false>(rel_row, ac_base, a.codes[j], j)?;
             }
-            self.side = ADD;
             for t in new.and_not(old.and_not(changed)).squares() {
                 let j = usize::from(t.index());
-                self.attack(pc, b.codes[j], i, j)?;
+                self.emit_target::<true>(rel_row, ac_base, b.codes[j], j)?;
             }
         }
         Ok(())
