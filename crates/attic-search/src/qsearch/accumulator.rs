@@ -181,7 +181,6 @@ impl QSearch<'_> {
             let _ = delta;
             let next = self.acc_depth + 1;
             self.acc_nearest_valid[next] = self.acc_nearest_valid[self.acc_depth];
-            self.acc_visits[next] = 0;
             self.acc_depth = next;
         }
 
@@ -303,7 +302,7 @@ impl QSearch<'_> {
         }
     }
 
-    // 巻き戻した親がまだ未評価なら、2番目の評価済みの子から逆算する。
+    // 巻き戻した親がまだ未評価なら、最初の評価済みの子から逆算する。
     // 子や祖先を上書きせず、以降の兄弟に近い更新元を用意する。
     #[inline]
     pub(super) fn restore_pending(&mut self, _pos: &Position) {
@@ -314,19 +313,16 @@ impl QSearch<'_> {
                 && (self.acc_nearest_valid[d - 1] as usize) < d - 1
                 && self.acc_stack[d].can_restore(_pos, self.net)
             {
-                self.acc_visits[d - 1] += 1;
-                if self.acc_visits[d - 1] == 2 {
-                    let (parents, children) = self.acc_stack.split_at_mut(d);
-                    Accumulator::derive_into_cached(
-                        &children[0],
-                        &mut parents[d - 1],
-                        self.net,
-                        _pos,
-                        &MoveDelta::EMPTY,
-                        &mut self.finny,
-                    );
-                    self.acc_nearest_valid[d - 1] = (d - 1) as u16;
-                }
+                let (parents, children) = self.acc_stack.split_at_mut(d);
+                Accumulator::derive_into_cached(
+                    &children[0],
+                    &mut parents[d - 1],
+                    self.net,
+                    _pos,
+                    &MoveDelta::EMPTY,
+                    &mut self.finny,
+                );
+                self.acc_nearest_valid[d - 1] = (d - 1) as u16;
             }
         }
     }

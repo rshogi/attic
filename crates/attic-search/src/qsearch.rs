@@ -523,8 +523,6 @@ pub struct QSearch<'a> {
     /// 逆算で未計算の親を復元したときはその親だけを更新する。
     #[cfg(feature = "lazy_diff_acc")]
     acc_nearest_valid: [u16; ACC_LEN],
-    #[cfg(feature = "lazy_diff_acc")]
-    acc_visits: [u8; ACC_LEN],
     /// This worker's private finny table: one cached refreshed
     /// accumulator half per (perspective, own-king square), so a `do_move` whose
     /// own king moved diffs against that cached half instead of summing all 40
@@ -802,8 +800,6 @@ impl<'a> QSearch<'a> {
             acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
             #[cfg(feature = "lazy_diff_acc")]
             acc_nearest_valid: [0; ACC_LEN],
-            #[cfg(feature = "lazy_diff_acc")]
-            acc_visits: [0; ACC_LEN],
             finny: FinnyCache::new(),
             verify_accumulator: false,
             #[cfg(all(test, feature = "aonly"))]
