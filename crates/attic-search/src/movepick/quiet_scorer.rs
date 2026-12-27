@@ -150,37 +150,41 @@ impl<'a> QuietScorer<'a> {
             0
         };
         if let Some(low_ply) = self.low_ply {
+            const LOW_PLY_RECIP: [i64; LOW_PLY_HISTORY_SIZE] = [
+                ((1i64 << 40) + 255) / 256,
+                ((1i64 << 40) + 511) / 512,
+                ((1i64 << 40) + 767) / 768,
+                ((1i64 << 40) + 1023) / 1024,
+                ((1i64 << 40) + 1279) / 1280,
+            ];
+            let scale = T.mp_lowply_q8 as i64 * LOW_PLY_RECIP[self.ply as usize];
             for i in 0..len {
                 let pc_to = p0;
                 p0 = p1;
                 if i + 2 < len {
-                    p1 = piece_to_index(slice[i + 2].mv);
+                    p1 = piece_to_index(unsafe { slice.get_unchecked(i + 2).mv });
                     self.prefetch_idx(p1);
                 }
-                let mv = slice[i].mv;
+                let entry = unsafe { slice.get_unchecked_mut(i) };
+                let mv = entry.mv;
                 let raw = move16_index(mv);
-                let lp = T.mp_lowply_q8 * low_ply[raw] as i32;
-                slice[i].value = self.score_base(pos, mv, check_squares, raw, pc_to)
-                    + match self.ply {
-                        0 => lp / 256,
-                        1 => lp / 512,
-                        2 => lp / 768,
-                        3 => lp / 1024,
-                        4 => lp / 1280,
-                        p => lp / (256 * (1 + p)),
-                    };
+                let v = low_ply[raw] as i64;
+                let bias = (v >> 63) & ((1i64 << 40) - 1);
+                entry.value = self.score_base(pos, mv, check_squares, raw, pc_to)
+                    + ((v * scale + bias) >> 40) as i32;
             }
         } else {
             for i in 0..len {
                 let pc_to = p0;
                 p0 = p1;
                 if i + 2 < len {
-                    p1 = piece_to_index(slice[i + 2].mv);
+                    p1 = piece_to_index(unsafe { slice.get_unchecked(i + 2).mv });
                     self.prefetch_idx(p1);
                 }
-                let mv = slice[i].mv;
+                let entry = unsafe { slice.get_unchecked_mut(i) };
+                let mv = entry.mv;
                 let raw = move16_index(mv);
-                slice[i].value = self.score_base(pos, mv, check_squares, raw, pc_to);
+                entry.value = self.score_base(pos, mv, check_squares, raw, pc_to);
             }
         }
     }

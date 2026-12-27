@@ -30,14 +30,18 @@ pub(super) fn partial_insertion_sort(a: &mut [ExtMove], limit: i32) {
     if crate::tune::YO10 {
         // V10 also tests the first move against the limit. Branch-free
         // promotion swap produces the exact same prefix and tail order.
+        let ptr = a.as_mut_ptr();
         let mut count = 0usize;
         for i in 0..a.len() {
-            let cur = a[i];
-            let front = a[count];
-            let promote = cur.value >= limit;
-            a[i] = select_unpredictable(promote, front, cur);
-            a[select_unpredictable(promote, count, i)] = cur;
-            count += promote as usize;
+            // SAFETY: `count <= i < a.len()` holds at every step.
+            unsafe {
+                let cur = *ptr.add(i);
+                let front = *ptr.add(count);
+                let promote = cur.value >= limit;
+                *ptr.add(i) = select_unpredictable(promote, front, cur);
+                *ptr.add(select_unpredictable(promote, count, i)) = cur;
+                count += usize::from(promote);
+            }
         }
         stable_sort_desc(&mut a[..count]);
         return;
