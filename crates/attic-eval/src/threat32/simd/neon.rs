@@ -3,6 +3,7 @@
 //! is bit-exact.
 
 use std::arch::aarch64::*;
+use std::mem::MaybeUninit;
 
 use super::super::model::WIDTH;
 use super::{Delta, NNZ_LUT};
@@ -10,6 +11,40 @@ use super::{Delta, NNZ_LUT};
 /// `i16` columns an update keeps in registers at once: sixteen `q` accumulators.
 const CHUNK: usize = 128;
 const REGS: usize = CHUNK / 8;
+
+#[inline(always)]
+unsafe fn prefetch_l1(ptr: *const i8) {
+    // SAFETY: `prfm pldl1keep` is a non-faulting architectural cache hint.
+    unsafe {
+        core::arch::asm!(
+            "prfm pldl1keep, [{p}]",
+            p = in(reg) ptr,
+            options(nostack, preserves_flags, readonly),
+        );
+    }
+}
+
+/// 差分の進行度を計算する前に各行の先頭だけ先読みする。
+#[inline(always)]
+pub(super) fn prefetch_chunk(p16: *const i16, p8: *const i8, d: &Delta, c: usize) {
+    #[cfg(target_vendor = "apple")]
+    const LINE: usize = 128;
+    #[cfg(not(target_vendor = "apple"))]
+    const LINE: usize = 64;
+
+    for &r in d.add_primary.iter().chain(d.sub_primary) {
+        let row = p16.wrapping_add(r as usize * WIDTH + c).cast::<i8>();
+        for off in (0..CHUNK * 2).step_by(LINE) {
+            unsafe { prefetch_l1(row.wrapping_add(off)) };
+        }
+    }
+    for &r in d.add_aux.iter().chain(d.sub_aux) {
+        let row = p8.wrapping_add(r as usize * WIDTH + c);
+        for off in (0..CHUNK).step_by(LINE) {
+            unsafe { prefetch_l1(row.wrapping_add(off)) };
+        }
+    }
+}
 
 /// `dst = src + Σ added rows - Σ subtracted rows`, chunk by chunk: each 128 columns are
 /// loaded once, take every row, and are stored once. The `i8` rows are widened by
@@ -28,15 +63,12 @@ pub(super) unsafe fn update(
     let (out, inp) = (dst.as_mut_ptr(), src.as_ptr());
     let (p16, p8) = (primary.as_ptr(), aux.as_ptr());
     for c in (0..WIDTH).step_by(CHUNK) {
-        let mut acc = [vdupq_n_s16(0); REGS];
         // SAFETY (every block below): `c + CHUNK <= WIDTH`, so each access stays inside
         // `src`, `dst` or a row of `WIDTH` columns, which the caller guarantees is
         // inside its table. NEON loads and stores need no alignment beyond the
         // element's.
         unsafe {
-            for (k, a) in acc.iter_mut().enumerate() {
-                *a = vld1q_s16(inp.add(c + 8 * k));
-            }
+            let mut acc: [int16x8_t; REGS] = std::array::from_fn(|k| vld1q_s16(inp.add(c + 8 * k)));
             for &r in d.add_primary {
                 let row = p16.add(r as usize * WIDTH + c);
                 for (k, a) in acc.iter_mut().enumerate() {
@@ -84,17 +116,19 @@ pub(super) unsafe fn transform(
     out: &mut [u8; WIDTH / 2],
     nnz: &mut [u16],
     mut len: usize,
-    mut base: u16,
+    base: u16,
 ) -> usize {
     debug_assert!(len + WIDTH / 8 <= nnz.len());
     let (zero, top) = (vdupq_n_s16(0), vdupq_n_s16(127));
     let bits_lo: uint32x4_t = vcombine_u32(vcreate_u32(1 | 2 << 32), vcreate_u32(4 | 8 << 32));
     let bits_hi = vshlq_n_u32::<4>(bits_lo);
     let (a, o, idx) = (acc.as_ptr(), out.as_mut_ptr(), nnz.as_mut_ptr());
+    let mut base_vec = vdupq_n_u16(base);
+    let step_vec = vdupq_n_u16(8);
     for i in (0..WIDTH / 2).step_by(32) {
         // SAFETY: `i + 32 <= WIDTH / 2`, so the loads stay inside `acc` and the stores
         // inside `out`; the eight-index store ends at `len + 8 <= nnz.len()` by the
-        // caller's bound, `len` growing by at most eight per step.
+        // caller's bound, `len` growing by at most eight per step; `mask < 256`.
         unsafe {
             let load = |at: usize| vmaxq_s16(vminq_s16(vld1q_s16(a.add(at)), top), zero);
             // Sixteen products narrowed to bytes: `a * b <= 16129`, so `>> 7` fits.
@@ -110,12 +144,12 @@ pub(super) unsafe fn transform(
             let mask = vaddvq_u32(vandq_u32(vtstq_u32(w0, w0), bits_lo))
                 | vaddvq_u32(vandq_u32(vtstq_u32(w1, w1), bits_hi));
             let slots = vaddq_u16(
-                vld1q_u16(NNZ_LUT[mask as usize].as_ptr()),
-                vdupq_n_u16(base),
+                vld1q_u16(NNZ_LUT.get_unchecked(mask as usize).as_ptr()),
+                base_vec,
             );
             vst1q_u16(idx.add(len), slots);
             len += mask.count_ones() as usize;
-            base += 8;
+            base_vec = vaddq_u16(base_vec, step_vec);
         }
     }
     len
@@ -136,7 +170,7 @@ pub(super) unsafe fn dense(
     weights: &[i8],
 ) -> [i32; 32] {
     let (x, w, b) = (input.as_ptr(), weights.as_ptr(), biases.as_ptr());
-    let mut out = [0i32; 32];
+    let mut out = MaybeUninit::<[i32; 32]>::uninit();
     // SAFETY: the biases and `out` are 32 `i32`s, eight `q`s; each group's four input
     // bytes and 128 weights are inside `input` and `weights` by the caller's bounds.
     unsafe {
@@ -149,11 +183,12 @@ pub(super) unsafe fn dense(
                 *a = vdotq_s32(*a, vld1q_s8(block.add(16 * k)), xs);
             }
         }
+        let dst = out.as_mut_ptr().cast::<i32>();
         for (k, a) in acc.iter().enumerate() {
-            vst1q_s32(out.as_mut_ptr().add(4 * k), *a);
+            vst1q_s32(dst.add(4 * k), *a);
         }
+        out.assume_init()
     }
-    out
 }
 
 /// `activate` on 128-bit registers.

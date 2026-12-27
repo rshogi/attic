@@ -16,7 +16,7 @@ use attic_state::{Color, Move, Position};
 use super::Threat32Network;
 use super::finny::Finny;
 use super::incremental::{State, Status};
-use super::snapshot::kings_of;
+use super::snapshot::{Snapshot, kings_of};
 
 /// The per-ply accumulator: both perspectives' sums with a snapshot of the position
 /// they stand for. Boxed (about 4.2 KiB), so building or returning one puts little on
@@ -36,9 +36,20 @@ impl Accumulator {
     /// An accumulator that stands for no position yet; evaluating through it reads the
     /// position from scratch.
     pub fn new() -> Self {
-        Accumulator {
-            state: Box::new(State::EMPTY),
-        }
+        let mut uninit = Box::<State>::new_uninit();
+        let p = uninit.as_mut_ptr();
+        // SAFETY: `accs` (`[[i16; WIDTH]; 2]`) has all bit patterns valid and is never
+        // read while `status == Status::Empty`; every other field is written below.
+        let state = unsafe {
+            std::ptr::addr_of_mut!((*p).status).write(Status::Empty);
+            std::ptr::addr_of_mut!((*p).model_id).write(0);
+            std::ptr::addr_of_mut!((*p).kings).write([0; 2]);
+            std::ptr::addr_of_mut!((*p).units).write(0);
+            std::ptr::addr_of_mut!((*p).progress).write(0.0);
+            std::ptr::addr_of_mut!((*p).snapshot).write(Snapshot::EMPTY);
+            uninit.assume_init()
+        };
+        Accumulator { state }
     }
 
     pub(super) fn state(&self) -> &State {

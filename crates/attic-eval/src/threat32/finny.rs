@@ -17,9 +17,11 @@
 //! itself when that changes. The sums wrap, and wrapping addition is associative and
 //! commutative, so a sum reached through the cache is bit for bit a rebuilt one.
 
-use super::dirty::Dirty;
+use std::mem::MaybeUninit;
+
 use attic_state::Board;
 
+use super::dirty::Dirty;
 use super::incremental::State;
 use super::model::{Model, SQ_NB, WIDTH};
 use super::snapshot::Snapshot;
@@ -28,26 +30,69 @@ use super::snapshot::Snapshot;
 const MAX_CHANGED: u32 = 12;
 
 /// One cached perspective: its sum and the position it was built for.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 #[repr(C, align(64))]
 struct Entry {
     acc: [i16; WIDTH],
     snapshot: Snapshot,
     kings: [usize; 2],
-    valid: bool,
 }
 
-/// The cache: `[perspective][own king square]`, allocated (about 350 KiB) on first use.
-#[derive(Clone, Default)]
+const _: () = assert!(!std::mem::needs_drop::<Entry>());
+
+/// The cache: `[perspective][own king square]`, allocated uninitialized (about 350 KiB)
+/// on first use, guarded by `valid`.
 pub(super) struct Finny {
-    entries: Vec<Entry>,
+    entries: Option<Box<[MaybeUninit<Entry>]>>,
+    valid: [u8; 2 * SQ_NB],
     /// The [`Model::id`] the entries were built from.
     model_id: u64,
     /// How many rebuilds went through an entry by difference.
     pub(super) hits: usize,
 }
 
+impl Default for Finny {
+    fn default() -> Self {
+        Self {
+            entries: None,
+            valid: [0; 2 * SQ_NB],
+            model_id: 0,
+            hits: 0,
+        }
+    }
+}
+
+impl Clone for Finny {
+    fn clone(&self) -> Self {
+        let entries = self.entries.as_ref().map(|src| {
+            let mut dst = Box::<[Entry]>::new_uninit_slice(2 * SQ_NB);
+            for (i, &v) in self.valid.iter().enumerate() {
+                if v != 0 {
+                    // SAFETY: `self.valid[i] != 0` guarantees `src[i]` was initialized.
+                    dst[i].write(unsafe { src[i].assume_init() });
+                }
+            }
+            dst
+        });
+        Self {
+            entries,
+            valid: self.valid,
+            model_id: self.model_id,
+            hits: self.hits,
+        }
+    }
+}
+
 impl Finny {
+    #[cold]
+    fn ensure_model(&mut self, model_id: u64) {
+        if self.entries.is_none() {
+            self.entries = Some(Box::<[Entry]>::new_uninit_slice(2 * SQ_NB));
+        }
+        self.valid.fill(0);
+        self.model_id = model_id;
+    }
+
     /// Perspective `p`'s sum of `state` (whose snapshot and kings are read; `board`
     /// is its position's) from the entry for `p`'s king square, moved by difference.
     /// `false`, leaving the sum alone, when the entry is empty or too much differs:
@@ -59,20 +104,16 @@ impl Finny {
         state: &mut State,
         p: usize,
     ) -> bool {
-        if self.model_id != model.id || self.entries.is_empty() {
-            let empty = Entry {
-                acc: [0; WIDTH],
-                snapshot: Snapshot::EMPTY,
-                kings: [0; 2],
-                valid: false,
-            };
-            self.entries = vec![empty; 2 * SQ_NB];
-            self.model_id = model.id;
+        if self.model_id != model.id || self.entries.is_none() {
+            self.ensure_model(model.id);
         }
-        let entry = &self.entries[p * SQ_NB + state.kings[p]];
-        if !entry.valid {
+        let idx = p * SQ_NB + state.kings[p];
+        if self.valid[idx] == 0 {
             return false;
         }
+        // SAFETY: `ensure_model` populated `self.entries` and `self.valid[idx] != 0`
+        // guarantees `entries[idx]` was written by `store`.
+        let entry = unsafe { self.entries.as_deref().unwrap_unchecked()[idx].assume_init_ref() };
         debug_assert_eq!(entry.kings[p], state.kings[p]);
         let mut keep = [false; 2];
         keep[p] = true;
@@ -97,10 +138,14 @@ impl Finny {
 
     /// Leaves the entry for `p`'s king square holding `state`'s perspective `p`.
     pub(super) fn store(&mut self, state: &State, p: usize) {
-        let entry = &mut self.entries[p * SQ_NB + state.kings[p]];
-        entry.acc = state.accs[p];
-        entry.snapshot = state.snapshot;
-        entry.kings = state.kings;
-        entry.valid = true;
+        let idx = p * SQ_NB + state.kings[p];
+        // SAFETY: `store` is only called after `reach` (which ran `ensure_model`).
+        let entries = unsafe { self.entries.as_deref_mut().unwrap_unchecked() };
+        entries[idx].write(Entry {
+            acc: state.accs[p],
+            snapshot: state.snapshot,
+            kings: state.kings,
+        });
+        self.valid[idx] = 1;
     }
 }

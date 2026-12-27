@@ -67,7 +67,7 @@ pub(super) struct State {
     /// Each perspective's own king square: Black's, then White's (not inverted).
     pub(super) kings: [usize; 2],
     // 枠の選択にだけ使う。境界に近い場合は元の単精度和。
-    units: i32,
+    pub(super) units: i32,
     pub(super) progress: f32,
     /// The position the sums were built for.
     pub(super) snapshot: Snapshot,

@@ -1,7 +1,8 @@
-//! AVX2 kernels (Zen2 and every other `x86-64-v3` CPU). See the parent module for why
-//! each is bit-exact.
+//! AVX2 kernels (Zen2 and every other `x86-64-v3` CPU), with inline `{vex} vpdpbusd`
+//! when the build enables `avxvnni`. See the parent module for why each is bit-exact.
 
 use std::arch::x86_64::*;
+use std::mem::MaybeUninit;
 
 use super::super::model::WIDTH;
 use super::{Delta, NNZ_LUT};
@@ -9,6 +10,23 @@ use super::{Delta, NNZ_LUT};
 /// `i16` columns an update keeps in registers at once: eight `ymm` accumulators.
 const CHUNK: usize = 128;
 const REGS: usize = CHUNK / 16;
+
+#[cfg(target_feature = "avxvnni")]
+#[inline(always)]
+unsafe fn dpbusd_vex(mut acc: __m256i, xs: __m256i, ws: __m256i) -> __m256i {
+    // SAFETY: caller guarantees `avxvnni` via `#[cfg(target_feature = "avxvnni")]`.
+    // Inline `{vex} vpdpbusd` avoids rustc's non-inlining `core::arch::_mm256_dpbusd_epi32`.
+    unsafe {
+        core::arch::asm!(
+            "{{vex}} vpdpbusd {acc}, {xs}, {ws}",
+            acc = inout(ymm_reg) acc,
+            xs = in(ymm_reg) xs,
+            ws = in(ymm_reg) ws,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    acc
+}
 
 /// `dst = src + Σ added rows - Σ subtracted rows`, chunk by chunk: each 128 columns are
 /// loaded once, take every row, and are stored once.
@@ -26,14 +44,12 @@ pub(super) unsafe fn update(
     let (out, inp) = (dst.as_mut_ptr(), src.as_ptr());
     let (p16, p8) = (primary.as_ptr(), aux.as_ptr());
     for c in (0..WIDTH).step_by(CHUNK) {
-        let mut acc = [_mm256_setzero_si256(); REGS];
         // SAFETY (every block below): `c + CHUNK <= WIDTH`, so each access stays inside
         // `src`, `dst` or a row of `WIDTH` columns, which the caller guarantees is
         // inside its table. The loads and stores are unaligned.
         unsafe {
-            for (k, a) in acc.iter_mut().enumerate() {
-                *a = _mm256_loadu_si256(inp.add(c + 16 * k).cast());
-            }
+            let mut acc: [__m256i; REGS] =
+                std::array::from_fn(|k| _mm256_loadu_si256(inp.add(c + 16 * k).cast()));
             // 新しく生じた利きから読み、駒配置を最後に加減算する。
             for &r in d.add_aux {
                 let row = p8.add(r as usize * WIDTH + c);
@@ -100,16 +116,18 @@ pub(super) unsafe fn transform(
     out: &mut [u8; WIDTH / 2],
     nnz: &mut [u16],
     mut len: usize,
-    mut base: u16,
+    base: u16,
 ) -> usize {
     debug_assert!(len + WIDTH / 8 <= nnz.len());
     let (zero, top) = (_mm256_setzero_si256(), _mm256_set1_epi16(127));
     let clip = |v: __m256i| _mm256_min_epi16(_mm256_max_epi16(v, zero), top);
     let (a, o, idx) = (acc.as_ptr(), out.as_mut_ptr(), nnz.as_mut_ptr());
+    let mut base_vec = _mm_set1_epi16(base as i16);
+    let step_vec = _mm_set1_epi16(8);
     for i in (0..WIDTH / 2).step_by(32) {
         // SAFETY: `i + 32 <= WIDTH / 2`, so the loads stay inside `acc` and the store
         // inside `out`; the 16-byte index store ends at `len + 8 <= nnz.len()` by the
-        // caller's bound, `len` growing by at most eight per step.
+        // caller's bound, `len` growing by at most eight per step; `mask < 256`.
         unsafe {
             let load = |at: usize| clip(_mm256_loadu_si256(a.add(at).cast()));
             let p0 = _mm256_srli_epi16::<7>(_mm256_mullo_epi16(load(i), load(i + WIDTH / 2)));
@@ -122,11 +140,11 @@ pub(super) unsafe fn transform(
             // when it is not zero.
             let nonzero = _mm256_cmpgt_epi32(bytes, zero);
             let mask = _mm256_movemask_ps(_mm256_castsi256_ps(nonzero)) as usize;
-            let slots = _mm_loadu_si128(NNZ_LUT[mask].as_ptr().cast());
-            let slots = _mm_add_epi16(slots, _mm_set1_epi16(base as i16));
+            let slots = _mm_loadu_si128(NNZ_LUT.get_unchecked(mask).as_ptr().cast());
+            let slots = _mm_add_epi16(slots, base_vec);
             _mm_storeu_si128(idx.add(len).cast(), slots);
             len += mask.count_ones() as usize;
-            base += 8;
+            base_vec = _mm_add_epi16(base_vec, step_vec);
         }
     }
     len
@@ -145,28 +163,44 @@ pub(super) unsafe fn dense(
     weights: &[i8],
 ) -> [i32; 32] {
     let (x, w, b) = (input.as_ptr(), weights.as_ptr(), biases.as_ptr());
-    let ones = _mm256_set1_epi16(1);
-    let mut out = [0i32; 32];
+    let mut out = MaybeUninit::<[i32; 32]>::uninit();
     // SAFETY: the biases and `out` are 32 `i32`s, four `ymm`s; each group's four input
     // bytes and 128 weights are inside `input` and `weights` by the caller's bounds.
     unsafe {
         let mut acc: [__m256i; 4] =
             std::array::from_fn(|k| _mm256_loadu_si256(b.add(8 * k).cast()));
-        for &g in groups {
-            let g = usize::from(g);
-            let xs = _mm256_set1_epi32(x.add(4 * g).cast::<i32>().read_unaligned());
-            let block = w.add(128 * g);
-            for (k, a) in acc.iter_mut().enumerate() {
-                let ws = _mm256_loadu_si256(block.add(32 * k).cast());
-                let pairs = _mm256_maddubs_epi16(xs, ws);
-                *a = _mm256_add_epi32(*a, _mm256_madd_epi16(pairs, ones));
+        #[cfg(target_feature = "avxvnni")]
+        {
+            for &g in groups {
+                let g = usize::from(g);
+                let xs = _mm256_set1_epi32(x.add(4 * g).cast::<i32>().read_unaligned());
+                let block = w.add(128 * g);
+                for (k, a) in acc.iter_mut().enumerate() {
+                    let ws = _mm256_loadu_si256(block.add(32 * k).cast());
+                    *a = dpbusd_vex(*a, xs, ws);
+                }
             }
         }
-        for (k, a) in acc.iter().enumerate() {
-            _mm256_storeu_si256(out.as_mut_ptr().add(8 * k).cast(), *a);
+        #[cfg(not(target_feature = "avxvnni"))]
+        {
+            let ones = _mm256_set1_epi16(1);
+            for &g in groups {
+                let g = usize::from(g);
+                let xs = _mm256_set1_epi32(x.add(4 * g).cast::<i32>().read_unaligned());
+                let block = w.add(128 * g);
+                for (k, a) in acc.iter_mut().enumerate() {
+                    let ws = _mm256_loadu_si256(block.add(32 * k).cast());
+                    let pairs = _mm256_maddubs_epi16(xs, ws);
+                    *a = _mm256_add_epi32(*a, _mm256_madd_epi16(pairs, ones));
+                }
+            }
         }
+        let dst = out.as_mut_ptr().cast::<i32>();
+        for (k, a) in acc.iter().enumerate() {
+            _mm256_storeu_si256(dst.add(8 * k).cast(), *a);
+        }
+        out.assume_init()
     }
-    out
 }
 
 /// `activate` on 256-bit registers.
@@ -202,18 +236,33 @@ pub(super) unsafe fn activate(input: &[i32; 32], out: &mut [u8; 64]) {
 /// The CPU must have AVX2, and every byte of `x` must be at most 127.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
-    let ones = _mm256_set1_epi16(1);
-    let mut sum = _mm256_setzero_si256();
-    for k in 0..4 {
-        // SAFETY: `32 * k + 32 <= 128`.
-        let (xs, ws) = unsafe {
-            (
-                _mm256_loadu_si256(x.as_ptr().add(32 * k).cast()),
-                _mm256_loadu_si256(w.as_ptr().add(32 * k).cast()),
-            )
-        };
-        sum = _mm256_add_epi32(sum, _mm256_madd_epi16(_mm256_maddubs_epi16(xs, ws), ones));
-    }
+    let sum = unsafe {
+        #[cfg(target_feature = "avxvnni")]
+        {
+            let mut s0 = _mm256_setzero_si256();
+            let mut s1 = _mm256_setzero_si256();
+            for k in 0..2 {
+                let xs0 = _mm256_loadu_si256(x.as_ptr().add(64 * k).cast());
+                let ws0 = _mm256_loadu_si256(w.as_ptr().add(64 * k).cast());
+                let xs1 = _mm256_loadu_si256(x.as_ptr().add(64 * k + 32).cast());
+                let ws1 = _mm256_loadu_si256(w.as_ptr().add(64 * k + 32).cast());
+                s0 = dpbusd_vex(s0, xs0, ws0);
+                s1 = dpbusd_vex(s1, xs1, ws1);
+            }
+            _mm256_add_epi32(s0, s1)
+        }
+        #[cfg(not(target_feature = "avxvnni"))]
+        {
+            let ones = _mm256_set1_epi16(1);
+            let mut sum = _mm256_setzero_si256();
+            for k in 0..4 {
+                let xs = _mm256_loadu_si256(x.as_ptr().add(32 * k).cast());
+                let ws = _mm256_loadu_si256(w.as_ptr().add(32 * k).cast());
+                sum = _mm256_add_epi32(sum, _mm256_madd_epi16(_mm256_maddubs_epi16(xs, ws), ones));
+            }
+            sum
+        }
+    };
     let half = _mm_add_epi32(
         _mm256_castsi256_si128(sum),
         _mm256_extracti128_si256::<1>(sum),

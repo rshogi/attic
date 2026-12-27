@@ -31,6 +31,8 @@
 //! * `activate`'s linear half `(c / 64).clamp(0, 127)` is `min(max(c, 0) >> 6, 127)`:
 //!   for `c <= 0` both are zero, and for `c > 0` division truncates like the shift.
 
+use std::mem::MaybeUninit;
+
 use super::model::{Dense, Model, WIDTH};
 
 #[cfg(target_arch = "x86_64")]
@@ -98,6 +100,7 @@ pub(super) struct Input {
 }
 
 impl Input {
+    #[cfg(test)]
     const fn new() -> Input {
         Input {
             bytes: [0; WIDTH],
@@ -183,6 +186,9 @@ pub(super) fn prefetch(model: &Model, d: &Delta) {
         all(target_arch = "x86_64", target_feature = "avx2") => {
             avx2::prefetch_chunk(model.primary.as_ptr(), model.auxiliary.as_ptr(), d, 0);
         }
+        all(target_arch = "aarch64", target_feature = "neon") => {
+            neon::prefetch_chunk(model.primary.as_ptr(), model.auxiliary.as_ptr(), d, 0);
+        }
         _ => { let _ = (model, d); }
     }
 }
@@ -192,30 +198,40 @@ pub(super) fn prefetch(model: &Model, d: &Delta) {
 /// of each column `i < 512` and its partner `i + 512`.
 #[inline]
 pub(super) fn transform(first: &[i16; WIDTH], second: &[i16; WIDTH]) -> Input {
-    let mut input = Input::new();
-    let (front, back) = input.bytes.split_at_mut(WIDTH / 2);
-    for (p, (acc, out)) in [(first, front), (second, back)].into_iter().enumerate() {
-        let out: &mut [u8; WIDTH / 2] = out.try_into().expect("half the input");
+    let mut bytes = MaybeUninit::<[u8; WIDTH]>::uninit();
+    let mut nnz = [0u16; GROUPS];
+    let mut len = 0usize;
+    let halves = [first, second];
+    for (p, acc) in halves.into_iter().enumerate() {
+        // SAFETY: `bytes` is `WIDTH` contiguous `u8`s; each half writes every byte of its
+        // disjoint `WIDTH / 2` slice before `bytes.assume_init()` below.
+        let out: &mut [u8; WIDTH / 2] =
+            unsafe { &mut *bytes.as_mut_ptr().cast::<u8>().add(p * (WIDTH / 2)).cast() };
         let base = (p * GROUPS / 2) as u16;
-        input.len = cfg_select! {
+        len = cfg_select! {
             all(target_arch = "x86_64", target_feature = "avx2") => {
-                // SAFETY: `input.len <= GROUPS / 2` before each half, so the half's at
+                // SAFETY: `len <= GROUPS / 2` before each half, so the half's at
                 // most `GROUPS / 2` indices, written eight at a time, stay inside
                 // `nnz`; AVX2 is enabled by the build.
-                unsafe { avx2::transform(acc, out, &mut input.nnz, input.len, base) }
+                unsafe { avx2::transform(acc, out, &mut nnz, len, base) }
             }
             all(target_arch = "aarch64", target_feature = "neon") => {
                 // SAFETY: as above; NEON is enabled by the build.
-                unsafe { neon::transform(acc, out, &mut input.nnz, input.len, base) }
+                unsafe { neon::transform(acc, out, &mut nnz, len, base) }
             }
             all(target_arch = "wasm32", target_feature = "simd128") => {
                 // SAFETY: as above; SIMD128 is enabled by the build.
-                unsafe { wasm::transform(acc, out, &mut input.nnz, input.len, base) }
+                unsafe { wasm::transform(acc, out, &mut nnz, len, base) }
             }
-            _ => { scalar::transform(acc, out, &mut input.nnz, input.len, base) }
+            _ => { scalar::transform(acc, out, &mut nnz, len, base) }
         };
     }
-    input
+    Input {
+        // SAFETY: both disjoint `WIDTH / 2` halves of `bytes` were fully written above.
+        bytes: unsafe { bytes.assume_init() },
+        nnz,
+        len,
+    }
 }
 
 /// One dense layer, `out = biases + W x`, over the listed input groups only (the
@@ -255,26 +271,32 @@ fn dense(input: &[u8], groups: &[u16], biases: &[i32; 32], weights: &[i8]) -> [i
     }
 }
 
-/// `activate`: each output twice, squared (`c^2 >> 19`) and linear (`c / 64`), both
-/// clipped to `[0, 127]` after the input is clipped to `[-8192, 8192]`.
 #[inline]
-pub(super) fn activate(input: &[i32; 32]) -> [u8; 64] {
-    let mut out = [0u8; 64];
+fn activate_into(input: &[i32; 32], out: &mut [u8; 64]) {
     cfg_select! {
         all(target_arch = "x86_64", target_feature = "avx2") => {
             // SAFETY: AVX2 is enabled by the build.
-            unsafe { avx2::activate(input, &mut out) }
+            unsafe { avx2::activate(input, out) }
         }
         all(target_arch = "aarch64", target_feature = "neon") => {
             // SAFETY: NEON is enabled by the build.
-            unsafe { neon::activate(input, &mut out) }
+            unsafe { neon::activate(input, out) }
         }
         all(target_arch = "wasm32", target_feature = "simd128") => {
             // SAFETY: SIMD128 is enabled by the build.
-            unsafe { wasm::activate(input, &mut out) }
+            unsafe { wasm::activate(input, out) }
         }
-        _ => { scalar::activate(input, &mut out) }
+        _ => { scalar::activate(input, out) }
     }
+}
+
+/// `activate`: each output twice, squared (`c^2 >> 19`) and linear (`c / 64`), both
+/// clipped to `[0, 127]` after the input is clipped to `[-8192, 8192]`.
+#[cfg(test)]
+#[inline]
+pub(super) fn activate(input: &[i32; 32]) -> [u8; 64] {
+    let mut out = [0u8; 64];
+    activate_into(input, &mut out);
     out
 }
 
@@ -306,11 +328,18 @@ fn dot128(x: &[u8; 128], w: &[i8; 128]) -> i32 {
 #[inline]
 pub(super) fn propagate(net: &Dense, input: &Input) -> i32 {
     let first = dense(&input.bytes, input.nnz(), &net.b0, &net.w0);
-    let mut act = [0u8; 128];
-    let (front, back) = act.split_at_mut(64);
-    front.copy_from_slice(&activate(&first));
-    let second = dense(front, &ALL_HIDDEN, &net.b1, &net.w1);
-    back.copy_from_slice(&activate(&second));
+    let mut act = MaybeUninit::<[u8; 128]>::uninit();
+    // SAFETY: `front` and `back` are disjoint 64-byte halves of `act`, both completely
+    // initialized by `activate_into` before `act.assume_init()`.
+    let act = unsafe {
+        let base = act.as_mut_ptr().cast::<u8>();
+        let front = &mut *base.cast::<[u8; 64]>();
+        activate_into(&first, front);
+        let second = dense(front, &ALL_HIDDEN, &net.b1, &net.w1);
+        let back = &mut *base.add(64).cast::<[u8; 64]>();
+        activate_into(&second, back);
+        act.assume_init()
+    };
     let output = net
         .b2
         .wrapping_add(first[30])

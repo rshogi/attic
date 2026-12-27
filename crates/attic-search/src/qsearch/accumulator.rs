@@ -349,6 +349,8 @@ impl QSearch<'_> {
         #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
         self.tt
             .prefetch(pos.key_after(mv), pos.side_to_move().flip().index() as u8);
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        let _ = pos;
         self.prefetch_cont_corr(s, moved, mv.to_sq());
     }
 
