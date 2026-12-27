@@ -153,10 +153,11 @@ fn stable_sort_desc(a: &mut [ExtMove]) {
 #[target_feature(enable = "avx2")]
 unsafe fn stable_sort_desc_avx2(
     a: &mut [ExtMove],
-    keys: &mut [i32; SORT_CAPACITY + LANES],
+    keys: &mut [i32; SORT_CAPACITY + PAD_LANES],
     copy: &mut [ExtMove; SORT_CAPACITY],
 ) -> bool {
     use std::arch::x86_64::*;
+    use std::mem::MaybeUninit;
 
     #[repr(C, align(32))]
     struct AlignedRanks([u32; 32]);
@@ -183,10 +184,14 @@ unsafe fn stable_sort_desc_avx2(
     }
 
     let zero = _mm256_setzero_si256();
-    let mut ranks = AlignedRanks([0; 32]);
+    let mut ranks = MaybeUninit::<AlignedRanks>::uninit();
+    let r_u32 = ranks.as_mut_ptr().cast::<u32>();
+    let r_vec = ranks.as_mut_ptr().cast::<__m256i>();
     let mut block = 0usize;
 
-    while block + 32 <= m {
+    // `keys` is padded with 32 initialized elements, so any tail `> 16` runs in one
+    // 32-wide pass (eliminating extra full scans for `m = 17..31`, `49..63`, etc.).
+    while block + 16 < m {
         unsafe {
             let m0 = _mm256_load_si256(kp.add(block).cast());
             let m1 = _mm256_load_si256(kp.add(block + 8).cast());
@@ -202,20 +207,20 @@ unsafe fn stable_sort_desc_avx2(
                 r3 = _mm256_sub_epi32(r3, _mm256_cmpgt_epi32(o, m3));
                 j += 1;
             }
-            let rp = ranks.0.as_mut_ptr().cast::<__m256i>();
-            _mm256_store_si256(rp, r0);
-            _mm256_store_si256(rp.add(1), r1);
-            _mm256_store_si256(rp.add(2), r2);
-            _mm256_store_si256(rp.add(3), r3);
-            for lane in 0..32 {
-                let dst = *ranks.0.get_unchecked(lane) as usize;
+            _mm256_store_si256(r_vec, r0);
+            _mm256_store_si256(r_vec.add(1), r1);
+            _mm256_store_si256(r_vec.add(2), r2);
+            _mm256_store_si256(r_vec.add(3), r3);
+            let rem = (m - block).min(32);
+            for lane in 0..rem {
+                let dst = *r_u32.add(lane) as usize;
                 *a_ptr.add(dst) = *cp.add(block + lane);
             }
         }
         block += 32;
     }
 
-    if block + 16 <= m {
+    if block + 8 < m {
         unsafe {
             let m0 = _mm256_load_si256(kp.add(block).cast());
             let m1 = _mm256_load_si256(kp.add(block + 8).cast());
@@ -227,18 +232,18 @@ unsafe fn stable_sort_desc_avx2(
                 r1 = _mm256_sub_epi32(r1, _mm256_cmpgt_epi32(o, m1));
                 j += 1;
             }
-            let rp = ranks.0.as_mut_ptr().cast::<__m256i>();
-            _mm256_store_si256(rp, r0);
-            _mm256_store_si256(rp.add(1), r1);
-            for lane in 0..16 {
-                let dst = *ranks.0.get_unchecked(lane) as usize;
+            _mm256_store_si256(r_vec, r0);
+            _mm256_store_si256(r_vec.add(1), r1);
+            let rem = m - block;
+            for lane in 0..rem {
+                let dst = *r_u32.add(lane) as usize;
                 *a_ptr.add(dst) = *cp.add(block + lane);
             }
         }
-        block += 16;
+        return true;
     }
 
-    while block < m {
+    if block < m {
         unsafe {
             let m0 = _mm256_load_si256(kp.add(block).cast());
             let mut r0 = zero;
@@ -248,14 +253,13 @@ unsafe fn stable_sort_desc_avx2(
                 r0 = _mm256_sub_epi32(r0, _mm256_cmpgt_epi32(o, m0));
                 j += 1;
             }
-            _mm256_store_si256(ranks.0.as_mut_ptr().cast(), r0);
-            let rem = (m - block).min(8);
+            _mm256_store_si256(r_vec, r0);
+            let rem = m - block;
             for lane in 0..rem {
-                let dst = *ranks.0.get_unchecked(lane) as usize;
+                let dst = *r_u32.add(lane) as usize;
                 *a_ptr.add(dst) = *cp.add(block + lane);
             }
         }
-        block += 8;
     }
 
     true
@@ -270,8 +274,10 @@ const SCORE_BITS: u32 = 21;
 /// scores stay well inside it: the six history terms bound them by about
 /// `2.6 * 10^5`.
 const SCORE_BIAS: i32 = 1 << (SCORE_BITS - 1);
-/// Elements the rank count handles per pass; keys are padded to a multiple.
+/// Elements the rank count handles per scalar pass; AVX2 pads by 32 for tail passes.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
 const LANES: usize = 8;
+const PAD_LANES: usize = 32;
 /// Longest list [`stable_sort_desc`] sorts by packed key: the index must fit
 /// under the score, and the move buffer holds at most 600 entries anyway.
 const SORT_CAPACITY: usize = 1 << INDEX_BITS;
@@ -294,8 +300,8 @@ fn insertion_sort_desc(a: &mut [ExtMove]) {
 /// because they only live for the duration of one call.
 #[repr(C, align(32))]
 struct SortScratch {
-    /// Packed `(score, index)` keys, zero-padded to a multiple of [`LANES`].
-    keys: [i32; SORT_CAPACITY + LANES],
+    /// Packed `(score, index)` keys, zero-padded to a multiple of 32.
+    keys: [i32; SORT_CAPACITY + PAD_LANES],
     /// A copy of the list being sorted, read while its slots are overwritten.
     copy: [ExtMove; SORT_CAPACITY],
 }
@@ -303,7 +309,7 @@ struct SortScratch {
 thread_local! {
     static SORT_SCRATCH: UnsafeCell<SortScratch> = const {
         UnsafeCell::new(SortScratch {
-            keys: [0; SORT_CAPACITY + LANES],
+            keys: [0; SORT_CAPACITY + PAD_LANES],
             copy: [ExtMove { mv: Move::none(), value: 0 }; SORT_CAPACITY],
         })
     };
