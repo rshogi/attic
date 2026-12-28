@@ -8,54 +8,41 @@ use std::sync::atomic::{AtomicI16, Ordering};
 use attic_state::{Color, Move, Piece, Square};
 use attic_storage::{LargePageArray, LargePageBox};
 
-/// Number of low-ply planes the reference keeps (`LOW_PLY_HISTORY_SIZE`):
-/// `lowPlyHistory` is indexed by `ply` for `ply < 5`.
+/// Number of low-ply planes (`LOW_PLY_HISTORY_SIZE`).
 pub const LOW_PLY_HISTORY_SIZE: usize = 5;
 
-/// Per-table gravity limits `D` (the `StatsEntry<T, D>` template parameter).
-/// See [`apply_gravity`].
+/// Per-table gravity limits `D` (see [`apply_gravity`]).
 pub const MAIN_HISTORY_D: i32 = 7183;
-/// `lowPlyHistory` gravity limit (`ButterflyHistory` shares `D = 7183`).
 pub const LOW_PLY_HISTORY_D: i32 = 7183;
-/// `captureHistory` gravity limit.
 pub const CAPTURE_HISTORY_D: i32 = 10692;
-/// `continuationHistory` plane gravity limit (`PieceToHistory`).
 pub const CONTINUATION_HISTORY_D: i32 = 30000;
-/// `pawnHistory` gravity limit.
 pub const PAWN_HISTORY_D: i32 = 8192;
-/// Correction-history gravity limit `CORRECTION_HISTORY_LIMIT`.
 pub const CORRECTION_HISTORY_D: i32 = 1024;
-/// `ttMoveHistory` gravity limit.
 pub const TT_MOVE_HISTORY_D: i32 = 8192;
 
-/// Number of pawn-structure planes in one [`PawnHistory`] plane block
-/// (`PAWN_HISTORY_BASE_SIZE`).
+/// Number of pawn-structure planes in one [`PawnHistory`] block.
 pub const PAWN_HISTORY_BASE_SIZE: usize = 8192;
 
-/// Number of correction-history slots per thread (`CORRHIST_BASE_SIZE / 2`: `2^16`, or `2^17` for threat32).
+/// Number of correction-history slots per thread (`2^16`, or `2^17` for threat32).
 #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 pub const CORRHIST_BASE_SIZE: usize = 65536;
-/// threat32 correction history: `CORRHIST_BASE_SIZE = 4 * UINT_16_HISTORY_SIZE`
-/// (2^18 entries including the side-to-move bit), i.e. 2^17 slots here.
 #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
 pub const CORRHIST_BASE_SIZE: usize = 131072;
 
-/// The reference `StatsEntry::operator<<` gravity update: clamp `bonus` to
-/// `[-d, d]`, then `entry += clamped − entry·|clamped|/d` in integer
-/// arithmetic, whose division truncates toward zero as Rust's does.
-///
-/// The result satisfies `|entry| <= d`, so it always fits back into `i16`.
+/// Reachable `move16` index ranges for legal Shogi moves (non-promoting, drops, promoting).
+const REACHABLE_MOVE16: [(usize, usize); 3] =
+    [(0, 81 * 128), (0x4000, 0x4400), (0x8000, 0x8000 + 81 * 128)];
+
+/// Reference `StatsEntry::operator<<` gravity update (`|result| <= d`).
 pub fn apply_gravity(entry: i16, bonus: i32, d: i32) -> i16 {
     debug_assert!(d > 0);
     let clamped = bonus.clamp(-d, d);
     let val = entry as i32;
-    // `val * clamped.abs()` peaks at `d²`, well within `i32` for every table.
     let updated = val + clamped - val * clamped.abs() / d;
     debug_assert!(updated.abs() <= d, "gravity result {updated} exceeds D={d}");
     updated as i16
 }
 
-/// Number of distinct colored piece codes: `(kind, promoted, color)`.
 const PIECE_NB: usize = 32;
 /// Number of board squares.
 const SQ_NB: usize = Square::COUNT;
@@ -121,9 +108,7 @@ pub(crate) static PIECE_BASE_OF_FIELD: [u16; 32] = {
 /// plane and the pawn-history slot a quiet's score reads share, so that it is
 /// computed once per move rather than once per table.
 ///
-/// The result is `< PIECE_TO_LEN` on every path that returns: the assert below
-/// is what lets the plane reads that follow drop their own bounds checks, and
-/// it fires on a malformed piece field just as `moved_piece_after` would.
+/// The result is `< PIECE_TO_LEN` on every path that returns.
 #[inline(always)]
 pub fn piece_to_index(m: Move) -> usize {
     let to = m.to_sq().index() as usize;
@@ -133,27 +118,18 @@ pub fn piece_to_index(m: Move) -> usize {
     i
 }
 
-/// The `move.raw()` index of `m` within a [`MOVE16_NB`]-entry row: always in
-/// range, being a 16-bit value.
+/// The `move.raw()` index of `m` within a [`MOVE16_NB`]-entry row.
 #[inline(always)]
 pub fn move16_index(m: Move) -> usize {
     m.move16() as usize
 }
 
-/// Dense index for a captured piece's *type*, collapsing colour but keeping the
-/// promoted distinction. Index `0` is reserved for an empty target, as the
-/// reference's `type_of(NO_PIECE) == 0` is: the main search reads that slot for
-/// a non-capturing check.
+/// Dense index for a captured piece's type (`0` = empty target).
 fn captured_code(p: Piece) -> usize {
     1 + p.kind.index() + if p.promoted { 8 } else { 0 }
 }
 
-/// `captureHistory[pc][to][type_of(captured)]` — the capture-ordering bonus for
-/// "moved piece `pc` captures a `captured`-type piece on square `to`".
-///
-/// Rijin's build (`ENG_YP2`, YaneuraOu 10 / Stockfish) splits each `[pc][to]` entry in two by
-/// whether the other side attacks `to`: `[pc][to][attacked][type_of(captured)]`. Every other
-/// build has one slot there and ignores the flag.
+/// `captureHistory[pc][to][type_of(captured)]` (split by `attacked` under Rijin).
 pub struct CapturePieceToHistory {
     table: LargePageArray<i16>,
 }
@@ -280,6 +256,18 @@ impl ButterflyHistory {
             .for_each(|e| *e = (*e as i32 * num / den) as i16);
     }
 
+    /// Scale only the reachable Shogi `move16` ranges (`REACHABLE_MOVE16`).
+    #[inline]
+    pub fn scale_reachable(&mut self, num: i32, den: i32) {
+        for row in self.table.as_chunks_mut::<MOVE16_NB>().0 {
+            for &(lo, hi) in &REACHABLE_MOVE16 {
+                for e in &mut row[lo..hi] {
+                    *e = (*e as i32 * num / den) as i16;
+                }
+            }
+        }
+    }
+
     fn index(us: Color, m: Move) -> usize {
         us.index() * (1 << 16) + (m.to_bits() & 0xFFFF) as usize
     }
@@ -370,6 +358,16 @@ impl LowPlyHistory {
     /// Overwrite every entry with `v`; the reference's init is `102`.
     pub fn fill(&mut self, v: i16) {
         self.table.iter_mut().for_each(|e| *e = v);
+    }
+
+    /// Fill only the reachable Shogi `move16` ranges (`REACHABLE_MOVE16`).
+    #[inline]
+    pub fn fill_reachable(&mut self, v: i16) {
+        for row in self.table.as_chunks_mut::<MOVE16_NB>().0 {
+            for &(lo, hi) in &REACHABLE_MOVE16 {
+                row[lo..hi].fill(v);
+            }
+        }
     }
 
     /// The whole table, for tests comparing a reset table against a fresh one.

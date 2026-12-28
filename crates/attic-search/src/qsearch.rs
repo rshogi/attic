@@ -1828,9 +1828,9 @@ impl QSearch<'_> {
         self.seek_mate = false;
         // lowPlyHistory is refilled to 102 per `go`, and the main history decays
         // toward zero for the new root position.
-        self.histories.low_ply.fill(T.lowply_fill);
+        self.histories.low_ply.fill_reachable(T.lowply_fill);
         if T.v996_root {
-            self.histories.main.scale(T.root_main_decay, 1024);
+            self.histories.main.scale_reachable(T.root_main_decay, 1024);
         }
 
         // Full search-stack reset: every cell returns to the sentinel state the

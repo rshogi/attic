@@ -1,50 +1,11 @@
-//! Transposition table, a port of the reference's, specialised to the engine's
-//! default build configuration: a 64-bit position key whose low 21 bits are the
-//! in-cluster tag, and 32-byte clusters each holding one `u64` that packs three
-//! 21-bit tags, followed by three 8-byte entries.
+//! Transposition table mirroring the reference layouts: default 32-byte clusters
+//! (three 21-bit tags + three 8-byte entries) and `threat32` 64-byte clusters
+//! (four 16-byte entries with full 64-bit signatures, keyed by 128-bit keys).
 //!
-//! Those choices are load-bearing for search-node parity. The cluster size and
-//! the `clusterCount = mb·2²⁰ / sizeof(Cluster)` arithmetic together decide
-//! which positions collide, the tag width decides which collisions go
-//! unnoticed, and the in-cluster replacement and aging policies decide which
-//! entry survives.
-//!
-//! The Storage layer must not depend on the State layer, so this module speaks
-//! in primitives: a `u64` key, a `u8` side-to-move, and the best move as its
-//! low-16-bit fragment. A probe asks its caller whether a stored fragment
-//! rebuilds into a move in the probed position, since a tag match whose move
-//! does not rebuild counts as a miss; widening the fragment and validating it
-//! further is the Search layer's job.
-//!
-//! # Threading
-//!
-//! The table is shared as `Arc<TranspositionTable>`, and every tag word and
-//! entry field is an atomic accessed with [`Ordering::Relaxed`] — the
-//! Rust-sound equivalent of the reference's racy, lock-free cluster.
-//!
-//! Relaxed atomics make each *field* access indivisible, but a tag and its
-//! entry are six fields with no cross-field atomicity, so a concurrent write
-//! can land between this thread's reads and a probe can return a payload
-//! mixing an old tag with a new value. **This is tolerated, as the reference
-//! tolerates it**: a mismatched tag reads back as a miss or a wrong-position
-//! hit, and the Search layer validates every TT move against the actual
-//! position before trusting it.
-//!
-//! # threat32 layout
-//!
-//! With `feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"` the whole table switches to the layout of the
-//! reference's `USE_NAGISA_SHOGI_TT` (see [`threat32`]): 64-byte clusters of four
-//! 16-byte entries, each storing a full 64-bit signature, keyed by a 128-bit
-//! position key whose low 64 bits choose the cluster and whose high 64 bits are
-//! the signature. The `*_threat32` methods take that `u128` key and a `proven`
-//! flag; the plain `u64` methods keep working, treating `k` as the 128-bit key
-//! `k << 64 | k`. The feature takes precedence over `tt-v940`, which only
-//! affects the default layout.
-//!
-//! [`TranspositionTable::resize`] and [`TranspositionTable::clear`] take
-//! `&mut self`, so the driver must reach them through [`Arc::get_mut`], which
-//! returns `Some` only once every worker has dropped its clone. The type system
-//! therefore enforces that a resize or clear never races a probe.
+//! Shared as `Arc<TranspositionTable>` with relaxed per-field atomics (the
+//! Rust-sound equivalent of the reference's lock-free clusters; the Search layer
+//! validates every TT move before trusting it). `resize` and `clear` take
+//! `&mut self`, preventing races with concurrent probes.
 
 use std::alloc::Layout;
 use std::mem::size_of;
@@ -703,16 +664,25 @@ impl TranspositionTable {
     /// than `max_age` (`TranspositionTable::hashfull`). Samples the first 1000
     /// clusters; the reference requires the table to hold at least that many,
     /// while a shorter table here is simply sampled whole, which keeps the
-    /// unsized table answering `0` instead of reading out of bounds.
     pub fn hashfull(&self, max_age: u8) -> u32 {
         let generation = self.generation8.load(REL);
+        let n = self.table.len().min(1000);
         let mut cnt = 0u32;
-        for cluster in self.table.iter().take(1000) {
-            for entry in &cluster.entry {
-                if entry.is_occupied()
-                    && relative_age(entry.gen_bound8.load(REL), generation) <= max_age
-                {
-                    cnt += 1;
+        for (bi, mark) in self.touched.iter().take(n.div_ceil(8)).enumerate() {
+            let mut bits = mark.load(REL);
+            while bits != 0 {
+                let b = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let ci = (bi << 3) + b;
+                if ci >= n {
+                    break;
+                }
+                for entry in &self.table[ci].entry {
+                    if entry.is_occupied()
+                        && relative_age(entry.gen_bound8.load(REL), generation) <= max_age
+                    {
+                        cnt += 1;
+                    }
                 }
             }
         }
