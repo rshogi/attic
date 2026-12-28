@@ -87,10 +87,9 @@ pub struct WorkerHistories {
     pub continuation_correction: ContinuationCorrectionHistory,
     /// `ttMoveHistory` — a single gravity entry (init `0`).
     pub tt_move: TtMoveHistory,
-    /// The node-shared `correctionHistory`, `pawnHistory` and
-    /// `continuationHistory`, so that an interior update on one worker is
-    /// visible to every worker on the node.
+    /// The node-shared `correctionHistory`, `pawnHistory` and `continuationHistory`.
     pub shared: Arc<SharedHistories>,
+    pub(crate) scratch: Option<crate::qsearch::workspace::WorkerScratch>,
 }
 
 impl Default for WorkerHistories {
@@ -117,6 +116,7 @@ impl WorkerHistories {
             continuation_correction: ContinuationCorrectionHistory::new(),
             tt_move: TtMoveHistory::new(),
             shared,
+            scratch: None,
         };
         h.clear();
         h

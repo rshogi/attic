@@ -72,8 +72,8 @@ pub use history::{
 };
 pub use movepick::MovePicker;
 pub use qsearch::{
-    PonderSignal, PvBound, PvInfo, PvOutputConfig, PvSink, QSearch, QSearchOutcome, SearchControl,
-    TimeControl, WorkerResult, fail_lh_pv_gate,
+    CachePaddedAtomicU64, PonderSignal, PvBound, PvInfo, PvOutputConfig, PvSink, QSearch,
+    QSearchOutcome, SearchControl, TimeControl, WorkerResult, fail_lh_pv_gate,
 };
 pub use root::{
     EnteringKingConfig, EnteringKingRule, RootKind, RootMove, RootOutcome, WorkerVote,

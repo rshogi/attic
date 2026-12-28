@@ -10,7 +10,7 @@
 //! reads the worker's live history tables without mutating them, and captures the Step-3
 //! TT slot location so all writes (including the tail write) target the exact same slot.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,9 +24,12 @@ mod accumulator;
 mod mate1;
 mod root_index;
 mod stack;
+pub(crate) mod workspace;
 use mate1::mate_1ply;
 use root_index::RootMoveIndex;
 use stack::UncheckedBoxArray;
+pub use workspace::CachePaddedAtomicU64;
+use workspace::{WorkerScratch, lmr_base};
 
 use crate::history::{ContinuationCorrectionHistory, ContinuationHistory, CorrChannel};
 use crate::movepick::MovePicker;
@@ -543,7 +546,9 @@ pub struct QSearch<'a> {
     /// visible to a later leaf qsearch — the reference contract.
     histories: WorkerHistories,
     /// `reductions[i] = int(2872/128.0 * ln(i))` for `i in 1..600`, `[0] == 0`.
-    /// Read by [`Self::reduction`].
+    #[cfg(not(feature = "p2nnue"))]
+    reductions: &'static [i32; 600],
+    #[cfg(feature = "p2nnue")]
     reductions: Vec<i32>,
     /// `rootDelta = beta - alpha` of the current root search, read by the
     /// reduction's `delta / rootDelta` term (p2shogi only; 9.96 has none).
@@ -602,7 +607,7 @@ pub struct QSearch<'a> {
     /// Lazy-SMP shared node counters: the slot vector for **all** workers plus
     /// this worker's index. Each checkpoint publishes into its own slot, and the
     /// main worker sums them to reproduce `threads.nodes_searched()`.
-    node_tally: Option<(Arc<Vec<AtomicU64>>, usize)>,
+    node_tally: Option<(Arc<Vec<CachePaddedAtomicU64>>, usize)>,
     /// Lazy-SMP shared best-move-change counters, in the same slot-per-worker
     /// shape as [`Self::node_tally`]. Each worker adds into its own slot, and the
     /// **main** worker folds *every* slot in and zeroes each whenever its
@@ -610,7 +615,7 @@ pub struct QSearch<'a> {
     /// reset. The
     /// reference's cross-thread reads here are benign races, so the atomics are
     /// relaxed.
-    best_move_tally: Option<(Arc<Vec<AtomicU64>>, usize)>,
+    best_move_tally: Option<(Arc<Vec<CachePaddedAtomicU64>>, usize)>,
 
     /// `pvIdx` — the current MultiPV line index.
     pv_idx: usize,
@@ -744,8 +749,9 @@ impl<'a> QSearch<'a> {
     pub fn with_histories(
         net: &'a NnueNetwork,
         tt: &'a TranspositionTable,
-        histories: WorkerHistories,
+        mut histories: WorkerHistories,
     ) -> Self {
+        let scratch = histories.scratch.take().unwrap_or_else(WorkerScratch::new);
         Self {
             net,
             tt,
@@ -756,61 +762,27 @@ impl<'a> QSearch<'a> {
             pv_node: false,
             read_tt: true,
             root_us: Color::Black,
-            // The `DrawValueBlack/White = -2` option scaled by `PawnValue`.
             draw_contempt: DRAW_VALUE_OPTION_DEFAULT * PAWN_VALUE / 100,
-            // Each cell's `pv` is preallocated, so that a PV update never grows
-            // the buffer on the hot path. Built as a `Vec` because
-            // `SearchStackCell` is not `Copy`, then converted without a stack
-            // copy.
-            stack: UncheckedBoxArray::new(
-                (0..STACK_LEN)
-                    .map(|i| {
-                        let mut cell = SearchStackCell::default();
-                        if i < 32 {
-                            cell.pv.reserve_exact(32);
-                        }
-                        cell
-                    })
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice()
-                    .try_into()
-                    .map_err(|_| ())
-                    .expect("STACK_LEN cells collected"),
-            ),
-            // `Accumulator` is not `Clone`, so the slots are built individually.
-            acc_stack: UncheckedBoxArray::new(
-                (0..ACC_LEN)
-                    .map(|_| Accumulator::new())
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice()
-                    .try_into()
-                    .map_err(|_| ())
-                    .expect("ACC_LEN slots collected"),
-            ),
+            stack: scratch.stack,
+            acc_stack: scratch.acc_stack,
             acc_depth: 0,
             #[cfg(not(any(feature = "lazy_diff_acc", feature = "p2nnue", feature = "aonly")))]
             acc_nearest_valid: [[0; Color::COUNT]; ACC_LEN],
             #[cfg(not(any(feature = "lazy_diff_acc", feature = "hce")))]
-            acc_deltas: Box::new([MoveDelta::EMPTY; ACC_LEN]),
+            acc_deltas: scratch.acc_deltas,
             #[cfg(feature = "lazy_diff_acc")]
             acc_nearest_valid: [0; ACC_LEN],
-            finny: FinnyCache::new(),
+            finny: scratch.finny,
             verify_accumulator: false,
             #[cfg(all(test, feature = "aonly"))]
             force_refresh: false,
             histories,
-            reductions: {
-                static BASE: std::sync::LazyLock<[i32; 600]> = std::sync::LazyLock::new(|| {
-                    let mut r = [0i32; 600];
-                    for (i, slot) in r.iter_mut().enumerate().skip(1) {
-                        *slot = (f64::from(T.lmr_table_coeff) / 128.0 * (i as f64).ln()) as i32;
-                    }
-                    r
-                });
-                BASE.to_vec()
-            },
+            #[cfg(not(feature = "p2nnue"))]
+            reductions: lmr_base(),
+            #[cfg(feature = "p2nnue")]
+            reductions: lmr_base().to_vec(),
             root_delta: 1,
-            root_index: RootMoveIndex::new(),
+            root_index: scratch.root_index,
             optimism: [0; 2],
             quiet_decay: crate::rijin::QuietDecay::current(),
             root_depth: 1,
@@ -925,14 +897,14 @@ impl<'a> QSearch<'a> {
 
     /// Install the Lazy-SMP shared node counters. Leave unset for the
     /// single-worker path.
-    pub fn set_node_tally(&mut self, slots: Arc<Vec<AtomicU64>>, index: usize) {
+    pub fn set_node_tally(&mut self, slots: Arc<Vec<CachePaddedAtomicU64>>, index: usize) {
         self.node_tally = Some((slots, index));
     }
 
     /// Install the Lazy-SMP shared best-move-change counters. Leave unset for
     /// the single-worker path, where [`Self::best_move_changes`] carries the
     /// count.
-    pub fn set_best_move_tally(&mut self, slots: Arc<Vec<AtomicU64>>, index: usize) {
+    pub fn set_best_move_tally(&mut self, slots: Arc<Vec<CachePaddedAtomicU64>>, index: usize) {
         self.best_move_tally = Some((slots, index));
     }
 
@@ -952,7 +924,15 @@ impl<'a> QSearch<'a> {
 
     /// Consume the driver and return its history tables, so that the session can
     /// carry them into the next `go`.
-    pub fn into_histories(self) -> WorkerHistories {
+    pub fn into_histories(mut self) -> WorkerHistories {
+        self.histories.scratch = Some(WorkerScratch {
+            stack: self.stack,
+            acc_stack: self.acc_stack,
+            #[cfg(not(any(feature = "lazy_diff_acc", feature = "hce")))]
+            acc_deltas: self.acc_deltas,
+            finny: self.finny,
+            root_index: self.root_index,
+        });
         self.histories
     }
 
@@ -5100,7 +5080,8 @@ mod tests {
         let net = zero_net();
         let table = fresh_tt();
 
-        let slots: Arc<Vec<AtomicU64>> = Arc::new((0..4).map(|_| AtomicU64::new(0)).collect());
+        let slots: Arc<Vec<CachePaddedAtomicU64>> =
+            Arc::new((0..4).map(|_| CachePaddedAtomicU64::new(0)).collect());
         slots[0].store(2, Ordering::Relaxed);
         slots[1].store(3, Ordering::Relaxed);
         slots[2].store(0, Ordering::Relaxed);

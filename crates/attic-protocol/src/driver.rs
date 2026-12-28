@@ -1,17 +1,17 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use attic_numa::{DEFAULT_POLICY, NumaConfig, NumaError, NumaIndex, SysfsOptions};
 use attic_search::{
-    BookConfig, BookHit, EnteringKingConfig, EnteringKingRule, PonderSignal, Prng, PvBound, PvInfo,
-    PvOutputConfig, PvSink, QSearch, RootMove, Search, SearchControl, SharedHistories, TimeControl,
-    TimeInput, TimeManagement, WorkerHistories, WorkerResult, WorkerVote, declaration_win,
-    generate_root_moves, probe_book, select_best_worker, set_fv_scale,
+    BookConfig, BookHit, CachePaddedAtomicU64, EnteringKingConfig, EnteringKingRule, PonderSignal,
+    Prng, PvBound, PvInfo, PvOutputConfig, PvSink, QSearch, RootMove, Search, SearchControl,
+    SharedHistories, TimeControl, TimeInput, TimeManagement, WorkerHistories, WorkerResult,
+    WorkerVote, declaration_win, generate_root_moves, probe_book, select_best_worker, set_fv_scale,
 };
 use attic_state::{Move, Position, format_usi_move, parse_sfen, parse_usi_move};
 use attic_storage::{Book, TranspositionTable, Value};
@@ -1934,10 +1934,9 @@ struct HelperJob {
     limit_depth: i32,
     stop: Arc<AtomicBool>,
     /// Per-worker node counters; this helper publishes to `node_slots[index]`.
-    node_slots: Arc<Vec<AtomicU64>>,
-    /// Per-worker best-move-change counters. The main worker folds every slot
-    /// each iteration.
-    bmc_slots: Arc<Vec<AtomicU64>>,
+    node_slots: Arc<Vec<CachePaddedAtomicU64>>,
+    /// Per-worker best-move-change counters folded by the main worker.
+    bmc_slots: Arc<Vec<CachePaddedAtomicU64>>,
     /// This helper's index into `node_slots` / `bmc_slots`; `>= 1`, since index
     /// 0 is the main worker.
     index: usize,
@@ -2655,44 +2654,42 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
         }
     }
 
-    // Index 0 is the main worker, `1..` the helpers.
-    let node_slots: Arc<Vec<AtomicU64>> =
-        Arc::new((0..n_threads).map(|_| AtomicU64::new(0)).collect());
-    // Each worker bumps its own slot at the root; the main worker folds them all
-    // each iteration.
-    let bmc_slots: Arc<Vec<AtomicU64>> =
-        Arc::new((0..n_threads).map(|_| AtomicU64::new(0)).collect());
+    let tallies = if n_threads > 1 {
+        let node_slots = CachePaddedAtomicU64::arc_vec(n_threads);
+        let bmc_slots = CachePaddedAtomicU64::arc_vec(n_threads);
+        for (h, slot) in helper_slots.iter().enumerate() {
+            slot.assign(HelperJob {
+                search: Arc::clone(&helper_networks[h]),
+                tt: Arc::clone(&tt),
+                pos: pos.clone(),
+                root_moves: root_moves.clone(),
+                limit_depth: depth,
+                stop: Arc::clone(&stop),
+                node_slots: Arc::clone(&node_slots),
+                bmc_slots: Arc::clone(&bmc_slots),
+                index: h + 1,
+                entering_king,
+                max_moves_to_draw,
+                draw_contempt,
+                generate_all_legal_moves,
+                mate_mode,
+                multi_pv,
+                shared: Arc::clone(&helper_shared[h]),
+            });
+        }
+        Some((node_slots, bmc_slots))
+    } else {
+        None
+    };
 
-    // Index `h` in `helper_slots` is worker `h + 1`.
-    for (h, slot) in helper_slots.iter().enumerate() {
-        slot.assign(HelperJob {
-            search: Arc::clone(&helper_networks[h]),
-            tt: Arc::clone(&tt),
-            pos: pos.clone(),
-            root_moves: root_moves.clone(),
-            limit_depth: depth,
-            stop: Arc::clone(&stop),
-            node_slots: Arc::clone(&node_slots),
-            bmc_slots: Arc::clone(&bmc_slots),
-            index: h + 1,
-            entering_king,
-            max_moves_to_draw,
-            draw_contempt,
-            generate_all_legal_moves,
-            mate_mode,
-            multi_pv,
-            shared: Arc::clone(&helper_shared[h]),
-        });
-    }
-
-    // The main worker gets the full control and the node ceiling, and is the
-    // only worker given a PV sink.
     let net = search.network();
     let mut qs = QSearch::with_histories(net, &tt, histories);
     qs.set_control(control);
     qs.set_calls_cnt(calls_cnt);
-    qs.set_node_tally(Arc::clone(&node_slots), 0);
-    qs.set_best_move_tally(Arc::clone(&bmc_slots), 0);
+    if let Some((node_slots, bmc_slots)) = tallies {
+        qs.set_node_tally(node_slots, 0);
+        qs.set_best_move_tally(bmc_slots, 0);
+    }
     qs.set_entering_king(entering_king);
     qs.set_max_moves_to_draw(max_moves_to_draw);
     qs.set_draw_value(draw_contempt);
@@ -4029,7 +4026,7 @@ mod tests {
 
     /// A fresh empty directory under `$TMPDIR`; the caller removes it.
     fn book_name_fixture_dir(tag: &str) -> PathBuf {
-        static CTR: AtomicU64 = AtomicU64::new(0);
+        static CTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = CTR.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
             "engine-book-names-{}-{tag}-{n}",
