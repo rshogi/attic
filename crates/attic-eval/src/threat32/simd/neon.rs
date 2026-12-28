@@ -174,18 +174,32 @@ pub(super) unsafe fn dense(
     // SAFETY: the biases and `out` are 32 `i32`s, eight `q`s; each group's four input
     // bytes and 128 weights are inside `input` and `weights` by the caller's bounds.
     unsafe {
-        let mut acc: [int32x4_t; 8] = std::array::from_fn(|k| vld1q_s32(b.add(4 * k)));
-        for &g in groups {
+        let mut acc0: [int32x4_t; 8] = std::array::from_fn(|k| vld1q_s32(b.add(4 * k)));
+        let mut acc1: [int32x4_t; 8] = [vdupq_n_s32(0); 8];
+        let (pairs, rem) = groups.as_chunks::<2>();
+        for &[g0, g1] in pairs {
+            let (g0, g1) = (usize::from(g0), usize::from(g1));
+            let xs0 =
+                vreinterpretq_s8_u32(vdupq_n_u32(x.add(4 * g0).cast::<u32>().read_unaligned()));
+            let xs1 =
+                vreinterpretq_s8_u32(vdupq_n_u32(x.add(4 * g1).cast::<u32>().read_unaligned()));
+            let (bl0, bl1) = (w.add(128 * g0), w.add(128 * g1));
+            for k in 0..8 {
+                acc0[k] = vdotq_s32(acc0[k], vld1q_s8(bl0.add(16 * k)), xs0);
+                acc1[k] = vdotq_s32(acc1[k], vld1q_s8(bl1.add(16 * k)), xs1);
+            }
+        }
+        if let Some(&g) = rem.first() {
             let g = usize::from(g);
             let xs = vreinterpretq_s8_u32(vdupq_n_u32(x.add(4 * g).cast::<u32>().read_unaligned()));
             let block = w.add(128 * g);
-            for (k, a) in acc.iter_mut().enumerate() {
+            for (k, a) in acc0.iter_mut().enumerate() {
                 *a = vdotq_s32(*a, vld1q_s8(block.add(16 * k)), xs);
             }
         }
         let dst = out.as_mut_ptr().cast::<i32>();
-        for (k, a) in acc.iter().enumerate() {
-            vst1q_s32(dst.add(4 * k), *a);
+        for k in 0..8 {
+            vst1q_s32(dst.add(4 * k), vaddq_s32(acc0[k], acc1[k]));
         }
         out.assume_init()
     }
@@ -297,16 +311,32 @@ unsafe fn activate_regs(v: [int32x4_t; 8]) -> [int8x16_t; 4] {
 pub(super) unsafe fn propagate(net: &Dense, input: &[u8; WIDTH], groups: &[u16]) -> i32 {
     unsafe {
         let (x0, w0, b0) = (input.as_ptr(), net.w0.as_ptr(), net.b0.as_ptr());
-        let mut first: [int32x4_t; 8] = std::array::from_fn(|k| vld1q_s32(b0.add(4 * k)));
-        for &g in groups {
+        // 2-group dual-accumulator L1 sdot (16 acc regs out of 32 NEON regs, zero spills).
+        let mut acc0: [int32x4_t; 8] = std::array::from_fn(|k| vld1q_s32(b0.add(4 * k)));
+        let mut acc1: [int32x4_t; 8] = [vdupq_n_s32(0); 8];
+        let (pairs, rem) = groups.as_chunks::<2>();
+        for &[g0, g1] in pairs {
+            let (g0, g1) = (usize::from(g0), usize::from(g1));
+            let xs0 =
+                vreinterpretq_s8_u32(vdupq_n_u32(x0.add(4 * g0).cast::<u32>().read_unaligned()));
+            let xs1 =
+                vreinterpretq_s8_u32(vdupq_n_u32(x0.add(4 * g1).cast::<u32>().read_unaligned()));
+            let (bl0, bl1) = (w0.add(128 * g0), w0.add(128 * g1));
+            for k in 0..8 {
+                acc0[k] = vdotq_s32(acc0[k], vld1q_s8(bl0.add(16 * k)), xs0);
+                acc1[k] = vdotq_s32(acc1[k], vld1q_s8(bl1.add(16 * k)), xs1);
+            }
+        }
+        if let Some(&g) = rem.first() {
             let g = usize::from(g);
             let xs =
                 vreinterpretq_s8_u32(vdupq_n_u32(x0.add(4 * g).cast::<u32>().read_unaligned()));
             let block = w0.add(128 * g);
-            for (k, a) in first.iter_mut().enumerate() {
+            for (k, a) in acc0.iter_mut().enumerate() {
                 *a = vdotq_s32(*a, vld1q_s8(block.add(16 * k)), xs);
             }
         }
+        let first: [int32x4_t; 8] = std::array::from_fn(|k| vaddq_s32(acc0[k], acc1[k]));
         let shortcut = vgetq_lane_s32::<2>(first[7]).wrapping_sub(vgetq_lane_s32::<3>(first[7]));
         let front = activate_regs(first);
 
