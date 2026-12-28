@@ -64,10 +64,6 @@ find_llvm_profdata() {
         echo "${LLVM_PROFDATA}"
         return 0
     fi
-    if command -v llvm-profdata >/dev/null 2>&1; then
-        command -v llvm-profdata
-        return 0
-    fi
     local sysroot host candidate
     sysroot="$(rustc --print sysroot)"
     host="$(rustc -vV | awk '/^host:/ { print $2 }')"
@@ -76,11 +72,21 @@ find_llvm_profdata() {
         echo "$candidate"
         return 0
     fi
+    if command -v llvm-profdata >/dev/null 2>&1; then
+        command -v llvm-profdata
+        return 0
+    fi
+    for candidate in /opt/homebrew/opt/llvm/bin/llvm-profdata /usr/local/opt/llvm/bin/llvm-profdata; do
+        if [[ -x "$candidate" ]]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
     if command -v xcrun >/dev/null 2>&1 && xcrun -f llvm-profdata >/dev/null 2>&1; then
         xcrun -f llvm-profdata
         return 0
     fi
-    echo "error: llvm-profdata not found (install rustup component llvm-tools or Xcode CLI tools)" >&2
+    echo "error: llvm-profdata not found (install rustup component llvm-tools or Homebrew llvm)" >&2
     return 1
 }
 
@@ -99,11 +105,21 @@ MERGED="${WORK_DIR}/merged.profdata"
 mkdir -p "$RAW_DIR"
 rm -f "${RAW_DIR}"/*.profraw "$MERGED"
 
+# Prevent cc-rs (e.g. libmimalloc-sys) from inheriting incompatible C compiler PGO flags
+# from RUSTFLAGS (on macOS, Apple clang's __llvm_prf_data ABI conflicts with rustc's LLVM
+# runtime and causes SIGSEGV inside __llvm_profile_instrument_target).
+GEN_CFLAGS="${CFLAGS:+${CFLAGS} }-fno-profile-generate"
+USE_CFLAGS="${CFLAGS:+${CFLAGS} }-fno-profile-use"
+
 echo "[pgo 1/3] Building instrumented binary (feature=${FEATURE}, target-cpu=${TARGET_CPU})"
+CFLAGS="${GEN_CFLAGS}" \
 RUSTFLAGS="-C target-cpu=${TARGET_CPU} -C profile-generate=${RAW_DIR}" \
     cargo build --release -p attic --bin attic \
     --no-default-features --features "${FEATURE}" \
     --target-dir "${WORK_DIR}/target-gen"
+
+# Drop any .profraw files emitted by build scripts during stage 1.
+rm -f "${RAW_DIR}"/*.profraw
 
 GEN_BIN="${WORK_DIR}/target-gen/release/attic"
 echo "[pgo 2/3] Collecting profile on ${TRAIN_SFEN} (${NODES} nodes/pos, Hash=${HASH_MB}MB)"
@@ -121,6 +137,7 @@ echo "[pgo 2/3] Collecting profile on ${TRAIN_SFEN} (${NODES} nodes/pos, Hash=${
 "$PROFDATA_BIN" merge -o "$MERGED" "${RAW_DIR}"/*.profraw
 
 echo "[pgo 3/3] Building PGO-optimized binary"
+CFLAGS="${USE_CFLAGS}" \
 RUSTFLAGS="-C target-cpu=${TARGET_CPU} -C profile-use=${MERGED}" \
     cargo build --release -p attic --bin attic \
     --no-default-features --features "${FEATURE}"
