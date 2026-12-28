@@ -93,17 +93,19 @@ impl Directory {
         #[cfg(target_arch = "aarch64")]
         let mut hit = unsafe {
             use std::arch::aarch64::*;
-            const BITS: [u16; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+            const MASK_BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
             let tag = vdupq_n_u16(key);
-            let bits = vld1q_u16(BITS.as_ptr());
+            let mask = vld1q_u8(MASK_BITS.as_ptr());
             let kp = self.keys.as_ptr();
-            let grp = |i: usize| -> u32 {
-                u32::from(vaddvq_u16(vandq_u16(
-                    vceqq_u16(tag, vld1q_u16(kp.add(i))),
-                    bits,
-                )))
-            };
-            grp(0) | (grp(8) << 8) | (grp(16) << 16) | (grp(24) << 24)
+            let c0 = vreinterpretq_u8_u16(vceqq_u16(tag, vld1q_u16(kp)));
+            let c1 = vreinterpretq_u8_u16(vceqq_u16(tag, vld1q_u16(kp.add(8))));
+            let c2 = vreinterpretq_u8_u16(vceqq_u16(tag, vld1q_u16(kp.add(16))));
+            let c3 = vreinterpretq_u8_u16(vceqq_u16(tag, vld1q_u16(kp.add(24))));
+            let m01 = vandq_u8(vuzp1q_u8(c0, c1), mask);
+            let m23 = vandq_u8(vuzp1q_u8(c2, c3), mask);
+            let p = vpaddq_u8(m01, m23);
+            let q = vpaddq_u8(p, p);
+            vgetq_lane_u32::<0>(vreinterpretq_u32_u8(vpaddq_u8(q, q)))
         };
 
         #[cfg(not(any(

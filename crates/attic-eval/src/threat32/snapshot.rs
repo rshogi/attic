@@ -133,23 +133,21 @@ impl Snapshot {
     pub(super) fn changed_codes(&self, other: &[u8; CODES]) -> Bitboard {
         use std::arch::aarch64::*;
         const MASK_BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
-        let diff16 = |i: usize| unsafe {
-            let a = vld1q_u8(self.codes.as_ptr().add(i));
-            let b = vld1q_u8(other.as_ptr().add(i));
-            let neq = vmvnq_u8(vceqq_u8(a, b));
-            let bits = vandq_u8(neq, vld1q_u8(MASK_BITS.as_ptr()));
-            let lo = vaddv_u8(vget_low_u8(bits)) as u128;
-            let hi = vaddv_u8(vget_high_u8(bits)) as u128;
-            lo | (hi << 8)
-        };
-        Bitboard::from_raw(
-            diff16(0)
-                | (diff16(16) << 16)
-                | (diff16(32) << 32)
-                | (diff16(48) << 48)
-                | (diff16(64) << 64)
-                | (diff16(72) << 72),
-        )
+        unsafe {
+            let mask = vld1q_u8(MASK_BITS.as_ptr());
+            let (sp, op) = (self.codes.as_ptr(), other.as_ptr());
+            let diff =
+                |i: usize| vbicq_u8(mask, vceqq_u8(vld1q_u8(sp.add(i)), vld1q_u8(op.add(i))));
+            let p01 = vpaddq_u8(diff(0), diff(16));
+            let p23 = vpaddq_u8(diff(32), diff(48));
+            let p45 = vpaddq_u8(diff(64), diff(72));
+            let q0123 = vpaddq_u8(p01, p23);
+            let q45 = vpaddq_u8(p45, p45);
+            let packed = vreinterpretq_u64_u8(vpaddq_u8(q0123, q45));
+            let lo = vgetq_lane_u64::<0>(packed) as u128;
+            let hi = vgetq_lane_u64::<1>(packed) as u128;
+            Bitboard::from_raw(lo | ((hi & 0xffff) << 64) | (((hi >> 16) & 0xffff) << 72))
+        }
     }
 
     #[cfg(not(any(
