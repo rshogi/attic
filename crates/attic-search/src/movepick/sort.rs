@@ -6,6 +6,10 @@ use std::hint::select_unpredictable;
 
 use attic_state::{ExtMove, Move};
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[path = "sort_neon.rs"]
+mod sort_neon;
+
 /// Lists shorter than this keep the plain insertion sort: they are mostly the
 /// two-to-seven-element capture lists, where its data-dependent branches cost
 /// less than the branch-free path's setup.
@@ -104,7 +108,19 @@ fn stable_sort_desc(a: &mut [ExtMove]) {
             insertion_sort_desc(a);
         }
 
-        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            // SAFETY: NEON is enabled at compile time, and `m <= SORT_CAPACITY`.
+            if unsafe { sort_neon::stable_sort_desc_neon(a, keys, copy) } {
+                return;
+            }
+            insertion_sort_desc(a);
+        }
+
+        #[cfg(not(any(
+            all(target_arch = "x86_64", target_feature = "avx2"),
+            all(target_arch = "aarch64", target_feature = "neon")
+        )))]
         {
             // One key per element, unique and strictly ordered by (score desc,
             // index asc): a higher score is a higher key, and among equal scores
@@ -275,7 +291,10 @@ const SCORE_BITS: u32 = 21;
 /// `2.6 * 10^5`.
 const SCORE_BIAS: i32 = 1 << (SCORE_BITS - 1);
 /// Elements the rank count handles per scalar pass; AVX2 pads by 32 for tail passes.
-#[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "avx2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
 const LANES: usize = 8;
 const PAD_LANES: usize = 32;
 /// Longest list [`stable_sort_desc`] sorts by packed key: the index must fit
