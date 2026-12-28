@@ -1,43 +1,14 @@
-//! Quiescence search, ported from `Search::YaneuraOuWorker::qsearch`.
+//! Quiescence and main search, ported from `Search::YaneuraOuWorker`.
 //!
-//! Every structural detail is derived from the reference's **code**, not from
-//! the design-note comment block at the top of that function, which describes a
-//! `DEPTH_QS_CHECKS` / `DEPTH_QS_RECAPTURES` design that no longer exists.
+//! Structural details follow the reference code rather than outdated design comments.
+//! qsearch keeps `PvNode` and `ReadTT` on [`QSearch`] instead of threading them per call.
 //!
-//! qsearch always recurses with the *same* node type, unlike the main search,
-//! so `PvNode` and `ReadTT` are stored once on [`QSearch`] rather than threaded
-//! through every call.
+//! # Evaluation, History, and TT
 //!
-//! # Evaluation
-//!
-//! The NNUE accumulator is maintained **incrementally** across `do_move` /
-//! `undo_move` on a per-worker stack ([`QSearch::acc_stack`]): the root is
-//! refreshed once and every child is derived from its parent. `attic-eval`
-//! guarantees that is bit-identical to a from-scratch refresh, and a debug-only
-//! assertion in [`QSearch::static_eval`] re-checks the identity at every
-//! evaluation point. Whether a child is derived eagerly on `do_move` or lazily on
-//! first evaluation is behaviourally identical: most shapes queue a non-king
-//! move's delta, and threat32 and p2nnue defer every derive to the node's
-//! evaluation, from the nearest materialized ancestor (p2nnue carrying its
-//! path-dependent progress sum eagerly).
-//!
-//! # History tables
-//!
-//! qsearch reads the **one** live set of worker history tables the interior
-//! search updates, so an interior update is visible to every later leaf — the
-//! reference contract. qsearch itself never writes them, so with untouched
-//! tables its move ordering is pure MVV for captures and the capture bias for
-//! evasions, and its correction value is eval-neutral.
-//!
-//! # Transposition table
-//!
-//! The reference holds one `TTWriter` from the Step-3 probe and writes through
-//! it, including the *tail* write after the whole move loop. A borrowing writer
-//! cannot outlive the recursive calls that also mutate the table, so the node
-//! captures the entry's *location* instead and every write site targets that
-//! exact slot. Re-probing at the tail would re-run the replacement selection
-//! against a cluster the children have churned, could pick a different slot,
-//! and would drift the node counts of later probes.
+//! The NNUE accumulator is maintained incrementally on [`QSearch::acc_stack`] (bit-exact
+//! with from-scratch refresh; threat32/p2nnue defer derives to evaluation time). qsearch
+//! reads the worker's live history tables without mutating them, and captures the Step-3
+//! TT slot location so all writes (including the tail write) target the exact same slot.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -166,8 +137,8 @@ fn root_move_order(a: &RootMove, b: &RootMove) -> std::cmp::Ordering {
 }
 
 /// The LMR history divisor, smallest at depth 8 and flat from depth 16.
-fn lmr_divisor(depth: i32) -> i32 {
-    let d = depth.min(16);
+const fn lmr_divisor(depth: i32) -> i32 {
+    let d = if depth < 16 { depth } else { 16 };
     if crate::tune::YO10 {
         2989 + 6 * (d - 9) * (d - 8)
     } else {
@@ -175,18 +146,35 @@ fn lmr_divisor(depth: i32) -> i32 {
     }
 }
 
-/// The line through `(x0, y0)` and `(x1, y1)` evaluated at `x`, unclamped, in
-/// the reference's operation order so that the time formulas round alike.
+const LMR_DIV_MAGIC: [i64; 17] = {
+    let mut t = [0i64; 17];
+    let mut d = 0;
+    while d < 17 {
+        let div = match T.lmrdepth_div {
+            Some(c) => c as u64,
+            None => lmr_divisor(d as i32) as u64,
+        };
+        assert!(div > 2048 && div < 4096);
+        t[d] = (1u64 << 43).div_ceil(div) as i64;
+        d += 1;
+    }
+    t
+};
+
+#[inline(always)]
+fn div_lmr_history(history: i32, depth: i32) -> i32 {
+    let magic = LMR_DIV_MAGIC[depth.clamp(0, 16) as usize];
+    ((i64::from(history) * magic) >> 43) as i32 + (history as u32 >> 31) as i32
+}
+
+/// Linear interpolation through `(x0, y0)` and `(x1, y1)` in reference op order.
 #[cfg_attr(feature = "p2nnue", allow(dead_code))]
 fn interpolate(x: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
     debug_assert!(x0 != x1);
     y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 }
 
-/// The weights, out of 32, a root move's score averages give its new score:
-/// the more of the move's effort this search took, the heavier, within
-/// `12..=24`; the mean-squared average caps it at 16. `n` is the nodes this
-/// search took and `effort` the move's total including them.
+/// Root move score-average weights (out of 32) from node effort.
 fn root_score_weights(n: u64, effort: u64) -> (u64, u64) {
     let e_prev = (effort - n).max(1);
     let w = (32 * n * 2 / (n * 2 + 3 * e_prev)).clamp(12, 24);
@@ -3692,10 +3680,9 @@ impl QSearch<'_> {
                 r += T.lmr_ttpv_add;
             }
 
-            // Step 14. Pruning at shallow depths, skipped at the root, where
-            // every move must be searched.
+            // Step 14. Pruning at shallow depths (skipped at root).
             if !root_node && !is_loss(best_value) {
-                if move_count >= (3 + depth * depth) / (2 - improving as i32) {
+                if move_count >= (3 + depth * depth) >> (!improving as u32) {
                     mp.skip_quiet_moves();
                 }
                 let mut lmr_depth = new_depth - r / 1024;
@@ -3757,7 +3744,7 @@ impl QSearch<'_> {
                         continue;
                     }
                     history += T.conthist_main * self.histories.main.get(us, mv) / 32;
-                    lmr_depth += history / T.lmrdepth_div.unwrap_or_else(|| lmr_divisor(depth));
+                    lmr_depth += div_lmr_history(history, depth);
                     let futility_value = static_eval
                         + T.quietfut_base
                         + T.quietfut_nobest * (!best_move.is_ok()) as i32
