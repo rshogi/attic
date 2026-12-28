@@ -237,15 +237,12 @@ impl Emit<'_> {
     ) -> Result<(), Fail> {
         let base = ac_base + usize::from(tc) * 2;
         debug_assert!(base + 1 < self.model.bases.len());
-        let (b0, b1) = unsafe {
-            (
-                *self.model.bases.get_unchecked(base),
-                *self.model.bases.get_unchecked(base + 1),
-            )
-        };
+        let pair =
+            unsafe { core::ptr::read_unaligned(self.model.bases.as_ptr().add(base).cast::<u64>()) };
+        let (b0, b1) = (pair as i32, (pair >> 32) as i32);
         let black = i64::from(b0) + i64::from((relation >> self.shifts[0]) & 0xffff);
         let white = i64::from(b1) - i64::from((relation >> self.shifts[1]) & 0xffff);
-        if IS_ADD && ((black as u64) >= AUX_ROWS as u64 || (white as u64) >= AUX_ROWS as u64) {
+        if IS_ADD && (black as u64).max(white as u64) >= AUX_ROWS as u64 {
             return Err(Fail::Invalid);
         }
         let side = usize::from(IS_ADD);
@@ -337,19 +334,18 @@ impl Emit<'_> {
             let i = usize::from(s.index());
             let pc = b.codes[i];
             // 馬・龍の短い利きは上で処理済み。長い利きは旧新の到達点を比較。
-            let view = |x: &Snapshot| {
-                let ray = match pc & 15 {
-                    2 => lance_attacks(
-                        if pc < 16 { Color::Black } else { Color::White },
-                        s,
-                        x.occupied,
-                    ),
-                    5 | 13 => bishop_attacks(s, x.occupied),
-                    _ => rook_attacks(s, x.occupied),
-                };
-                ray & x.non_king
+            let (ra, rb) = match pc & 15 {
+                2 => {
+                    let c = if pc < 16 { Color::Black } else { Color::White };
+                    (
+                        lance_attacks(c, s, a.occupied),
+                        lance_attacks(c, s, b.occupied),
+                    )
+                }
+                5 | 13 => (bishop_attacks(s, a.occupied), bishop_attacks(s, b.occupied)),
+                _ => (rook_attacks(s, a.occupied), rook_attacks(s, b.occupied)),
             };
-            let (old, new) = (view(a), view(b));
+            let (old, new) = (ra & a.non_king, rb & b.non_king);
             let (sub, add) = (
                 old.and_not(new.and_not(changed)),
                 new.and_not(old.and_not(changed)),
