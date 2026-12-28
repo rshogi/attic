@@ -144,28 +144,26 @@ pub(super) fn primary_index(king: usize, piece: usize) -> usize {
     k * E_KING + p
 }
 
-/// Division-free `primary_index` for a board piece `code` on `sq` (`p`: 0 Black, 1 White),
-/// given pre-mirrored `k_base = (if mirror { mir(king) } else { king }) * E_KING`.
-#[inline(always)]
-pub(super) fn primary_board_index(
-    k_base: usize,
-    mirror: bool,
-    code: u8,
-    sq: usize,
-    p: usize,
-) -> usize {
-    let (fb, fw) = BOARD_INDEX[usize::from(code)];
-    let (plane, s) = if p == 0 {
-        (usize::from(fb), sq)
+/// What the piece of code `code` on `sq` attacks with `occ` on the board.
+#[inline]
+pub(super) fn attacks_by_code(code: u8, sq: Square, occ: Bitboard) -> Bitboard {
+    let c = if code >= 16 {
+        Color::White
     } else {
-        (usize::from(fw), inv(sq))
+        Color::Black
     };
-    let s = if mirror { mir(s) } else { s };
-    let mut bona = plane + s;
-    if bona >= E_KING {
-        bona -= SQ_NB;
+    match code & 15 {
+        1 => pawn_attacks(c, sq),
+        2 => lance_attacks(c, sq, occ),
+        3 => knight_attacks(c, sq),
+        4 => silver_attacks(c, sq),
+        5 => bishop_attacks(sq, occ),
+        6 => rook_attacks(sq, occ),
+        8 => king_attacks(c, sq),
+        13 => horse_attacks(sq, occ),
+        14 => dragon_attacks(sq, occ),
+        _ => gold_attacks(c, sq),
     }
-    k_base + bona
 }
 
 /// What `piece` on `sq` attacks with `occ` on the board (`Attacks::attacks_bb`).

@@ -11,14 +11,13 @@ use std::mem::MaybeUninit;
 
 use attic_state::Board;
 use attic_state::bitboard::{
-    bishop_attacks, bishop_step_effect, dragon_attacks, gold_attacks, horse_attacks, king_attacks,
-    knight_attacks, lance_attacks, lance_step_effect, pawn_attacks, rook_attacks, rook_step_effect,
-    silver_attacks,
+    bishop_attacks, bishop_step_effect, gold_attacks, king_attacks, knight_attacks, lance_attacks,
+    lance_step_effect, pawn_attacks, rook_attacks, rook_step_effect, silver_attacks,
 };
 use attic_state::board::pat;
 use attic_state::{Bitboard, Color, Square};
 
-use super::eval::{mir, primary_board_index, primary_index};
+use super::eval::{BOARD_INDEX, attacks_by_code, inv, mir, primary_index};
 use super::model::{ATTACK_CLASSES, AUX_ROWS, Model, SQ_NB};
 use super::simd::Delta;
 use super::snapshot::{HAND_BY_KIND, Snapshot, counted, king_bona, own_king};
@@ -122,9 +121,8 @@ impl Dirty {
             a_kings[0] < SQ_NB && a_kings[1] < SQ_NB && b_kings[0] < SQ_NB && b_kings[1] < SQ_NB;
         debug_assert!(kings_ok && model.attack_class.len() >= 32 && model.bases.len() >= 2048);
         unsafe { core::hint::assert_unchecked(kings_ok) };
-        for p in (0..2).filter(|&p| keep[p]) {
-            debug_assert_eq!(a_kings[p], b_kings[p]);
-            self.primary_rows(p, a, b, a_kings, b_kings, changed)?;
+        if keep[0] || keep[1] {
+            self.primary_rows(a, b, a_kings, b_kings, keep, changed)?;
         }
         let shifts = [
             if b_kings[0] > 44 { 16 } else { 0 },
@@ -142,32 +140,39 @@ impl Dirty {
 
     fn primary_rows(
         &mut self,
-        p: usize,
         a: &Snapshot,
         b: &Snapshot,
         a_kings: [usize; 2],
         b_kings: [usize; 2],
+        keep: [bool; 2],
         changed: Bitboard,
     ) -> Result<(), Fail> {
-        let king = own_king(b_kings, p);
-        let mirror = king >= 45;
-        let k_base = (if mirror { mir(king) } else { king }) * 1_629;
-        let [sub, add] = &mut self.primary[p];
+        let (k0, k1) = (own_king(b_kings, 0), own_king(b_kings, 1));
+        let (m0, m1) = (k0 >= 45, k1 >= 45);
+        let kb0 = (if m0 { mir(k0) } else { k0 }) * 1_629;
+        let kb1 = (if m1 { mir(k1) } else { k1 }) * 1_629;
         let mut ok = true;
+        let mut push2 = |side: usize, r0: usize, r1: usize| {
+            if keep[0] {
+                ok &= self.primary[0][side].push(r0 as u32);
+            }
+            if keep[1] {
+                ok &= self.primary[1][side].push(r1 as u32);
+            }
+        };
         for sq in changed.squares() {
             let sq = usize::from(sq.index());
             let (was, is) = (a.codes[sq], b.codes[sq]);
+            let s0 = if m0 { mir(sq) } else { sq };
+            let s1 = if m1 { mir(inv(sq)) } else { inv(sq) };
             if counted(was) {
-                ok &= sub.push(primary_board_index(k_base, mirror, was, sq, p) as u32);
+                let (fb, fw) = BOARD_INDEX[usize::from(was)];
+                push2(SUB, kb0 + usize::from(fb) + s0, kb1 + usize::from(fw) + s1);
             }
             if counted(is) {
-                ok &= add.push(primary_board_index(k_base, mirror, is, sq, p) as u32);
+                let (fb, fw) = BOARD_INDEX[usize::from(is)];
+                push2(ADD, kb0 + usize::from(fb) + s0, kb1 + usize::from(fw) + s1);
             }
-        }
-        let other = 1 - p;
-        if a_kings[other] != b_kings[other] {
-            ok &= sub.push(primary_index(king, king_bona(other, a_kings[other], p)) as u32);
-            ok &= add.push(primary_index(king, king_bona(other, b_kings[other], p)) as u32);
         }
         for c in 0..2 {
             let (ra, rb) = (a.hands[c].raw(), b.hands[c].raw());
@@ -176,16 +181,30 @@ impl Dirty {
                 let k = (diff.trailing_zeros() >> 3) as usize;
                 diff &= !(0xffu64 << (k * 8));
                 let (f, e) = unsafe { *HAND_BY_KIND.get_unchecked(k) };
-                let base = k_base + usize::from(if c == p { f } else { e });
-                let was = ((ra >> (k * 8)) & 0xff) as usize;
-                let is = ((rb >> (k * 8)) & 0xff) as usize;
+                let (b0, b1) = if c == 0 {
+                    (kb0 + usize::from(f), kb1 + usize::from(e))
+                } else {
+                    (kb0 + usize::from(e), kb1 + usize::from(f))
+                };
+                let (was, is) = (
+                    ((ra >> (k * 8)) & 0xff) as usize,
+                    ((rb >> (k * 8)) & 0xff) as usize,
+                );
                 for i in is..was {
-                    ok &= sub.push((base + i) as u32);
+                    push2(SUB, b0 + i, b1 + i);
                 }
                 for i in was..is {
-                    ok &= add.push((base + i) as u32);
+                    push2(ADD, b0 + i, b1 + i);
                 }
             }
+        }
+        if keep[0] && a_kings[1] != b_kings[1] {
+            ok &= self.primary[0][SUB].push(primary_index(k0, king_bona(1, a_kings[1], 0)) as u32);
+            ok &= self.primary[0][ADD].push(primary_index(k0, king_bona(1, b_kings[1], 0)) as u32);
+        }
+        if keep[1] && a_kings[0] != b_kings[0] {
+            ok &= self.primary[1][SUB].push(primary_index(k1, king_bona(0, a_kings[0], 1)) as u32);
+            ok &= self.primary[1][ADD].push(primary_index(k1, king_bona(0, b_kings[0], 1)) as u32);
         }
         if ok { Ok(()) } else { Err(Fail::Overflow) }
     }
@@ -349,29 +368,6 @@ impl Emit<'_> {
             }
         }
         Ok(())
-    }
-}
-
-/// What the piece of code `code` on `sq` attacks with `occ` on the board: the same
-/// sets as [`super::eval::attacks_of`].
-#[inline]
-pub(super) fn attacks_by_code(code: u8, sq: Square, occ: Bitboard) -> Bitboard {
-    let c = if code >= 16 {
-        Color::White
-    } else {
-        Color::Black
-    };
-    match code & 15 {
-        1 => pawn_attacks(c, sq),
-        2 => lance_attacks(c, sq, occ),
-        3 => knight_attacks(c, sq),
-        4 => silver_attacks(c, sq),
-        5 => bishop_attacks(sq, occ),
-        6 => rook_attacks(sq, occ),
-        8 => king_attacks(c, sq),
-        13 => horse_attacks(sq, occ),
-        14 => dragon_attacks(sq, occ),
-        _ => gold_attacks(c, sq),
     }
 }
 

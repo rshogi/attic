@@ -29,8 +29,8 @@
 
 use attic_state::Position;
 
-use super::dirty::{Dirty, Fail, MAX_CHANGED, attacks_by_code};
-use super::eval::{primary_index, score};
+use super::dirty::{Dirty, Fail, MAX_CHANGED};
+use super::eval::{attacks_by_code, primary_index, score};
 use super::finny::Finny;
 use super::model::{AUX_ROWS, Model, SQ_NB, WIDTH};
 use super::simd::{self, Delta};
