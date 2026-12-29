@@ -12,6 +12,12 @@
 //! Those ranges are disjoint, so [`key`] can set each independently. The
 //! side-to-move is OR-ed into cluster-index bit 0, so fixing `hi` **and**
 //! `side` keeps a family of keys in one cluster while the fragment varies.
+//!
+//! Under `sfnn_halfkahm2_threat_1024_32_32_progress8` a cluster is 64 bytes, so `resize(1)` holds 2¹⁴ clusters
+//! and the pre-side index is `key >> 50`: a fixed `hi` and `side` still share
+//! one cluster, and the full key (not 21 bits of it) is the stored signature.
+//! Tests that depend on the default layout's three-entry clusters or 21-bit
+//! tags are gated off there; `tt_threat32.rs` holds their threat32 counterparts.
 
 use attic_storage::{Bound, DEPTH_NONE, TTData, TranspositionTable};
 
@@ -21,6 +27,13 @@ fn key(hi: u64, frag: u16) -> u64 {
     assert!(hi < (1 << 15));
     (hi << 49) | frag as u64
 }
+
+/// Clusters per MiB: `2²⁰ / sizeof(Cluster)`.
+const CLUSTERS_PER_MB: usize = if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") {
+    16_384
+} else {
+    32_768
+};
 
 /// A probe's move check that accepts every stored move.
 fn any(_: u16) -> bool {
@@ -137,6 +150,7 @@ fn miss_on_wrong_key() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 fn replacement_evicts_lowest_priority_entry() {
     // Fill one three-entry cluster, all written at generation 0 so every
     // relative_age is 0 and replace_priority == depth8 == depth − DEPTH_NONE.
@@ -175,6 +189,7 @@ fn replacement_evicts_lowest_priority_entry() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 fn generation_aging_lowers_replacement_priority() {
     // A deep-but-old entry loses to a shallow-but-fresh one once enough
     // generations pass, because replace_priority = depth8 − 8·relative_age.
@@ -245,6 +260,10 @@ fn save_preserves_move_when_new_move_absent() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+#[cfg(not(any(
+    feature = "tt-v940",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+)))]
 fn tags_are_the_low_21_key_bits() {
     let mut tt = TranspositionTable::new();
     tt.resize(1);
@@ -312,6 +331,7 @@ fn tag_match_without_a_move_is_a_hit_whatever_the_check() {
 /// Store at `depth` with `bound` and `value`, then write the same key again at
 /// depth 0 with no move, a write the replacement rule refuses; returns the
 /// depth read back afterwards.
+#[cfg_attr(feature = "tt-v940", allow(dead_code))]
 fn depth_after_refused_write(depth: i32, bound: Bound, value: i32) -> i32 {
     let mut tt = TranspositionTable::new();
     tt.resize(1);
@@ -327,6 +347,7 @@ fn depth_after_refused_write(depth: i32, bound: Bound, value: i32) -> i32 {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+#[cfg(not(feature = "tt-v940"))]
 fn secondary_aging_shortens_a_kept_decisive_non_exact_entry() {
     let mate = 32000 - 10;
     let mated = -32000 + 10;
@@ -383,16 +404,16 @@ fn resize_sizes_by_formula_and_clears() {
     assert_eq!(tt.cluster_count(), 0, "fresh table is empty");
 
     tt.resize(1);
-    assert_eq!(tt.cluster_count(), 32_768);
+    assert_eq!(tt.cluster_count(), CLUSTERS_PER_MB);
     tt.resize(4);
-    assert_eq!(tt.cluster_count(), 4 * 32_768);
+    assert_eq!(tt.cluster_count(), 4 * CLUSTERS_PER_MB);
 
     let k = key(1, 0x1);
     store(&mut tt, k, 0, 5, false, Bound::Exact, 9, 0x1, 5);
     assert!(tt.probe(k, 0, any).0);
 
     tt.resize(2);
-    assert_eq!(tt.cluster_count(), 2 * 32_768);
+    assert_eq!(tt.cluster_count(), 2 * CLUSTERS_PER_MB);
     assert!(
         !tt.probe(k, 0, any).0,
         "resize to a new size clears the table"
@@ -414,7 +435,7 @@ fn resize_to_same_size_is_a_no_op() {
     // The same MiB yields the same cluster count, which the reference's early
     // return leaves untouched.
     tt.resize(1);
-    assert_eq!(tt.cluster_count(), 32_768);
+    assert_eq!(tt.cluster_count(), CLUSTERS_PER_MB);
     assert_eq!(
         tt.checksum(),
         before,
@@ -433,7 +454,7 @@ fn reallocate_to_same_size_clears() {
     assert!(tt.probe(k, 0, any).0);
 
     tt.reallocate(1);
-    assert_eq!(tt.cluster_count(), 32_768);
+    assert_eq!(tt.cluster_count(), CLUSTERS_PER_MB);
     assert!(
         !tt.probe(k, 0, any).0,
         "a forced reallocation starts from an empty table"
@@ -625,7 +646,7 @@ fn resize_grow_shrink_same_cycles_preserve_semantics() {
         let prev_count = tt.cluster_count();
         let prev_sum = tt.checksum();
         tt.resize(mb);
-        assert_eq!(tt.cluster_count(), mb * 32_768);
+        assert_eq!(tt.cluster_count(), mb * CLUSTERS_PER_MB);
 
         if tt.cluster_count() == prev_count {
             assert_eq!(tt.checksum(), prev_sum, "same-size resize must be a no-op");
@@ -753,6 +774,8 @@ fn miss_sentinel() -> TTData {
         depth: DEPTH_NONE,
         bound: Bound::None,
         is_pv: false,
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        proven: false,
     }
 }
 

@@ -12,7 +12,7 @@ use crate::seen::Seen;
 
 mod encode;
 
-#[cfg(all(test, not(any(feature = "sym", feature = "hce"))))]
+#[cfg(all(test, not(feature = "no_synthetic_net")))]
 mod dedup_tests;
 
 /// One position's contribution to the corpus.
@@ -671,7 +671,7 @@ mod resignation_tests {
 // there is no builder to reach for.
 // The hand-crafted shapes (`hce_*`) have no builder either, and no network for
 // one to build.
-#[cfg(all(test, not(any(feature = "sym", feature = "hce"))))]
+#[cfg(all(test, not(feature = "no_synthetic_net")))]
 mod resumed_budget_tests {
     use std::time::{Duration, Instant};
 
@@ -848,7 +848,7 @@ mod resumed_budget_tests {
 /// These share the zero-eval network of [`resumed_budget_tests`]: a search that
 /// prefers nothing still has to be *stopped* by something, and what stops it is
 /// exactly what is under test.
-#[cfg(all(test, not(any(feature = "sym", feature = "hce"))))]
+#[cfg(all(test, not(feature = "no_synthetic_net")))]
 mod played_ending_tests {
     use super::resumed_budget_tests::{options, play};
     use super::*;
@@ -901,7 +901,17 @@ mod played_ending_tests {
         // `--max-ply` and was written as a draw for the wrong reason — and
         // every real game that repeated did the same, playing on past the
         // point the result was settled.
-        let mut options = options(200);
+        //
+        // On the zero network the walk is decided by the corrected evaluation against the
+        // draw value. YaneuraOu's correction-history inits make the fresh correction exactly
+        // eval-neutral; Rijin's tuned ones (-6 and 4 for -5 and 5) leave it at -1, the draw
+        // value itself, so its kings shuffle longer before the fourth occurrence (349 plies).
+        let cap = if cfg!(feature = "sfnn_halfkahm2txd_768_15_32_k3k3") {
+            1000
+        } else {
+            200
+        };
+        let mut options = options(cap);
         options.entering_king = attic_search::EnteringKingRule::Point27;
         let game = play(
             Some(Start {
@@ -918,7 +928,7 @@ mod played_ending_tests {
             game.records.len(),
         );
         assert!(
-            game.records.len() < 200,
+            game.records.len() < usize::from(cap),
             "and it must end well short of the cap, or the cap is what ended it",
         );
     }

@@ -112,6 +112,27 @@ static PATTERN_OF_FIELD: [u8; 32] = {
     t
 };
 
+/// The attack-pattern slot of the piece a board move takes off its origin,
+/// indexed by the move's promote flag and piece field (bits 15..20): the moved
+/// piece itself, or for a promotion its unpromoted form. One past the last
+/// slot for a piece field no constructor produces, as in [`PATTERN_OF_FIELD`].
+static PATTERN_BEFORE_OF_FIELD: [u8; 64] = {
+    let mut t = [crate::board::PATTERN_COUNT as u8; 64];
+    let mut index = 0;
+    while index < 64 {
+        if let Some(after) = MOVED_PIECE_OF_FIELD[index >> 1] {
+            let before = if index & 1 != 0 {
+                Piece::new(after.kind, after.color)
+            } else {
+                after
+            };
+            t[index] = crate::board::pattern_of_const(before) as u8;
+        }
+        index += 1;
+    }
+    t
+};
+
 const fn piece_to_ref_code(piece: Piece) -> u32 {
     let pt = PIECE_KIND_TO_REF[piece.kind.index()];
     let promote_bit = if piece.promoted { PIECE_PROMOTE } else { 0 };
@@ -280,8 +301,21 @@ impl Move {
     /// A malformed move yields one past the last slot, so indexing a
     /// pattern-keyed table with it panics as `moved_piece_after` would.
     #[inline(always)]
-    pub(crate) fn moved_pattern(self) -> usize {
+    pub fn moved_pattern(self) -> usize {
         PATTERN_OF_FIELD[((self.0 >> 16) & 0x1F) as usize] as usize
+    }
+
+    /// The attack-pattern slot ([`crate::board::pat`]) of the piece a board
+    /// move takes off `from_sq()`: [`Self::moved_pattern`], or for a promotion
+    /// that of the unpromoted piece. Read off the move's bits, so it equals
+    /// the pattern of the piece on `from` in any position the move was
+    /// generated for. Meaningless for a drop.
+    ///
+    /// A malformed move yields one past the last slot, as
+    /// [`Self::moved_pattern`] does.
+    #[inline(always)]
+    pub fn moving_pattern(self) -> usize {
+        PATTERN_BEFORE_OF_FIELD[((self.0 >> 15) & 0x3F) as usize] as usize
     }
 }
 
@@ -681,6 +715,9 @@ mod tests {
                 if piece.kind != PieceKind::King {
                     moves.push(Move::make_drop(piece.kind, piece.color, to));
                 }
+            } else if piece.kind.can_promote() {
+                // An already promoted piece moves without the promote flag.
+                moves.push(Move::make(from, to, piece));
             }
             for m in moves {
                 assert_eq!(
@@ -688,6 +725,9 @@ mod tests {
                     crate::board::pattern_of(m.moved_piece_after()),
                     "{m:?}"
                 );
+                if !m.is_drop() {
+                    assert_eq!(m.moving_pattern(), crate::board::pattern_of(piece), "{m:?}");
+                }
             }
         }
     }
@@ -701,6 +741,7 @@ mod tests {
     #[test]
     fn moved_pattern_of_a_malformed_move_is_out_of_range() {
         assert_eq!(Move::none().moved_pattern(), crate::board::PATTERN_COUNT);
+        assert_eq!(Move::none().moving_pattern(), crate::board::PATTERN_COUNT);
     }
 
     #[test]
@@ -815,87 +856,7 @@ mod tests {
         assert_eq!(Move::win().to_bits(), (3 << 7) + 3);
     }
 
-    mod flip_move16 {
-        use super::super::flip_move16;
-        use crate::Color;
-        use crate::move_::Move;
-        use crate::piece::{Piece, PieceKind};
-        use crate::square::Square;
-
-        fn sq(file: u8, rank: u8) -> Square {
-            Square::new(file, rank).unwrap()
-        }
-
-        /// `Flip(sq) = 80 - sq` — the 180° rotation the reference `Flip` applies.
-        fn flip_sq(s: Square) -> Square {
-            Square::from_index(80 - s.index()).unwrap()
-        }
-
-        #[test]
-        fn normal_move_flips_from_and_to() {
-            let m = Move::make(
-                sq(6, 6),
-                sq(6, 5),
-                Piece::new(PieceKind::Pawn, Color::Black),
-            );
-            let f = flip_move16(m.move16());
-            let expected = Move::make(
-                flip_sq(sq(6, 6)),
-                flip_sq(sq(6, 5)),
-                Piece::new(PieceKind::Pawn, Color::Black),
-            );
-            assert_eq!(f, expected.move16());
-        }
-
-        #[test]
-        fn promote_move_flips_and_keeps_promote_flag() {
-            let m = Move::make_promote(
-                sq(7, 7),
-                sq(1, 1),
-                Piece::new(PieceKind::Bishop, Color::Black),
-            );
-            let f = flip_move16(m.move16());
-            let expected = Move::make_promote(
-                flip_sq(sq(7, 7)),
-                flip_sq(sq(1, 1)),
-                Piece::new(PieceKind::Bishop, Color::Black),
-            );
-            assert_eq!(f, expected.move16());
-            assert_ne!(f & (1 << 15), 0);
-        }
-
-        #[test]
-        fn drop_flips_to_and_keeps_piece_code() {
-            let m = Move::make_drop(PieceKind::Pawn, Color::Black, sq(4, 4));
-            let f = flip_move16(m.move16());
-            // The dropped-piece code and drop flag are color-independent, so the
-            // flipped fragment equals a same-kind drop on the flipped square.
-            let expected = Move::make_drop(PieceKind::Pawn, Color::White, flip_sq(sq(4, 4)));
-            assert_eq!(f, expected.move16());
-            assert_ne!(f & (1 << 14), 0);
-        }
-
-        #[test]
-        fn flip_is_an_involution() {
-            for m in [
-                Move::make(
-                    sq(0, 0),
-                    sq(8, 8),
-                    Piece::new(PieceKind::Rook, Color::Black),
-                )
-                .move16(),
-                Move::make_promote(
-                    sq(2, 6),
-                    sq(2, 8),
-                    Piece::new(PieceKind::Lance, Color::White),
-                )
-                .move16(),
-                Move::make_drop(PieceKind::Silver, Color::Black, sq(3, 3)).move16(),
-            ] {
-                assert_eq!(flip_move16(flip_move16(m)), m);
-            }
-        }
-    }
+    mod flip_move16;
 
     mod parse_usi_move {
         use super::*;

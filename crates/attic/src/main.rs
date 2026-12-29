@@ -1,9 +1,19 @@
-use std::io::{BufReader, stdin, stdout};
+#![cfg_attr(target_os = "emscripten", no_main)]
+
+#[cfg(not(target_os = "emscripten"))]
+use std::io::stdin;
+use std::io::{BufReader, stdout};
+
+#[cfg(target_os = "emscripten")]
+mod wasm;
+#[cfg(not(target_os = "emscripten"))]
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(target_os = "emscripten"))]
 use attic::perft;
 use attic_protocol::UsiDriver;
+#[cfg(not(target_os = "emscripten"))]
 use attic_state::{Position, parse_sfen, parse_usi_move};
 
 /// The engine binary allocates through mimalloc rather than the platform
@@ -13,10 +23,11 @@ use attic_state::{Position, parse_sfen, parse_usi_move};
 /// The `not(miri)` gate is required rather than defensive — mimalloc is C behind
 /// FFI, which miri cannot execute — so under miri the binary falls back to the
 /// default Rust allocator.
-#[cfg(not(miri))]
+#[cfg(not(any(miri, target_os = "emscripten")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+#[cfg(not(target_os = "emscripten"))]
 const USAGE: &str = "\
 usage:
   engine                                              # run USI event loop on stdin/stdout
@@ -25,6 +36,7 @@ usage:
   engine perft sfen <SFEN-LITERAL> moves <m1> [<m2> ...] <depth>
 ";
 
+#[cfg(not(target_os = "emscripten"))]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match dispatch(&args) {
@@ -37,15 +49,10 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(not(target_os = "emscripten"))]
 fn dispatch(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
-        // The writer is shared with the search worker and so must be
-        // `Send + 'static`: the owned `Stdout` handle, since a `StdoutLock` is
-        // not `Send`.
-        let writer = Arc::new(Mutex::new(stdout()));
-        return UsiDriver::new(BufReader::new(stdin()), writer)
-            .run()
-            .map_err(|e| format!("usi driver i/o error: {e}"));
+        return run_usi(stdin());
     }
     let mut it = args.iter().map(String::as_str);
     let cmd = it.next().ok_or("missing subcommand")?;
@@ -55,6 +62,28 @@ fn dispatch(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn run_usi(reader: impl std::io::Read) -> Result<(), String> {
+    // The writer is shared with the search workers, so use the owned Stdout.
+    let writer = Arc::new(Mutex::new(stdout()));
+    UsiDriver::new(BufReader::new(reader), writer)
+        .run()
+        .map_err(|e| format!("usi driver i/o error: {e}"))
+}
+
+// The proxy startup object invokes this on its application pthread.
+#[cfg(target_os = "emscripten")]
+#[unsafe(no_mangle)]
+pub extern "C" fn attic_run() -> i32 {
+    match run_usi(wasm::CommandReader::default()) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("{error}");
+            1
+        }
+    }
+}
+
+#[cfg(not(target_os = "emscripten"))]
 fn perft_cmd(args: &[&str]) -> Result<(), String> {
     let (mut pos, depth) = match args {
         ["startpos", depth] => (Position::startpos(), parse_depth(depth)?),
@@ -84,6 +113,7 @@ fn perft_cmd(args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "emscripten"))]
 fn parse_depth(s: &str) -> Result<u32, String> {
     s.parse::<u32>()
         .map_err(|_| format!("depth must be a non-negative integer, got `{s}`"))

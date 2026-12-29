@@ -4,6 +4,9 @@ use attic_search::FV_SCALE_DEFAULT;
 
 use crate::option_profile::BookOptionsVersion;
 
+mod threads;
+use threads::threads_default;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OptionDecl {
     Spin {
@@ -87,27 +90,12 @@ impl std::fmt::Display for OptionError {
 
 /// The reference's `MaxThreads`: `max(1024, 4 · cores)`, the upper bound of the
 /// `Threads` spin option.
-#[cfg(not(attic_single_thread))]
 fn max_threads() -> i64 {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1) as i64;
     std::cmp::max(1024, 4 * cores)
 }
-
-/// A single-threaded wasm build runs every search on its one thread.
-#[cfg(attic_single_thread)]
-fn max_threads() -> i64 {
-    1
-}
-
-/// The `Threads` default: the reference's 4, or 1 on a wasm build, whose host
-/// asks for the threads it wants and would otherwise pay for three workers it
-/// is about to tear down again.
-#[cfg(not(target_family = "wasm"))]
-const DEFAULT_THREADS: i64 = 4;
-#[cfg(target_family = "wasm")]
-const DEFAULT_THREADS: i64 = 1;
 
 // The declarations below follow the reference's own (yaneuraou-engine, NNUE
 // eval, 64-bit, non-Stockfish):
@@ -161,13 +149,14 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
     let mut decls = vec![
         OptionDecl::Spin {
             name: "USI_Hash",
-            default: if cfg!(target_family = "wasm") {
-                16
+            // wasm32's address space also holds the network, book and worker stacks.
+            default: if cfg!(any(target_os = "emscripten", target_os = "ios")) {
+                64
             } else {
                 1024
             },
             min: 1,
-            max: if cfg!(target_family = "wasm") {
+            max: if cfg!(target_os = "emscripten") {
                 1024
             } else {
                 33_554_432
@@ -175,7 +164,7 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
         },
         OptionDecl::Spin {
             name: "Threads",
-            default: DEFAULT_THREADS,
+            default: threads_default(),
             min: 1,
             max: max_threads(),
         },
@@ -190,8 +179,8 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
             default: "eval",
         },
         // NNUE fixed-point output scale. Suisho-family nets recommend 24 or
-        // more. The default is the evaluator's own: 16 for every shape but
-        // Sirius's, whose network is divided by 26.
+        // more. The default is the evaluator's own: 16 for most shapes, 26 for
+        // Sirius, and 24 for Rijin 1.0.
         OptionDecl::Spin {
             name: "FV_SCALE",
             default: FV_SCALE_DEFAULT as i64,
@@ -202,6 +191,10 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
 
     // Opening-book options, profile-dependent.
     decls.extend(book_declarations(v2));
+
+    // p2shogi v9's evaluator and search knobs, at the values it plays with.
+    #[cfg(feature = "p2nnue")]
+    decls.extend(p2_declarations());
 
     decls.extend([
         // Entering-king (nyugyoku) declaration rule.
@@ -265,7 +258,7 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
         // the default is effectively unreachable.
         OptionDecl::Spin {
             name: "ResignValue",
-            default: 99999,
+            default: if cfg!(feature = "rijin") { 3000 } else { 99999 },
             min: 0,
             max: 99999,
         },
@@ -329,6 +322,53 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
         },
     ]);
 
+    // Rijin 1.0's own options, with the values its release ships: the decay of the
+    // evaluation over a run without progress, and the opening time scale.
+    if cfg!(feature = "rijin") {
+        decls.extend([
+            OptionDecl::Check {
+                name: "QuietDecay",
+                default: true,
+            },
+            OptionDecl::Spin {
+                name: "QuietDecayStart",
+                default: 16,
+                min: 0,
+                max: 1000,
+            },
+            OptionDecl::Spin {
+                name: "QuietDecayEnd",
+                default: 24,
+                min: 1,
+                max: 1001,
+            },
+            OptionDecl::Spin {
+                name: "QuietDecayBucket",
+                default: 4,
+                min: 1,
+                max: 1000,
+            },
+            OptionDecl::Spin {
+                name: "OpeningTimeRatio",
+                default: 40,
+                min: 1,
+                max: 100,
+            },
+            OptionDecl::Spin {
+                name: "OpeningTimePly",
+                default: 30,
+                min: 0,
+                max: 1000,
+            },
+            OptionDecl::Spin {
+                name: "OpeningTimeEval",
+                default: 100,
+                min: 0,
+                max: 100000,
+            },
+        ]);
+    }
+
     decls
 }
 
@@ -339,7 +379,8 @@ fn declarations(book_options: BookOptionsVersion) -> Vec<OptionDecl> {
 fn book_declarations(v2: bool) -> Vec<OptionDecl> {
     let mut decls = vec![OptionDecl::Check {
         name: "USI_OwnBook",
-        default: true,
+        // p2shogi v9 ships with its own book off.
+        default: !cfg!(feature = "p2nnue"),
     }];
 
     // V1 only; V2 behaves as if it were always false.
@@ -473,6 +514,95 @@ fn book_declarations(v2: bool) -> Vec<OptionDecl> {
         },
     ]);
 
+    decls
+}
+
+/// p2shogi v9's options: the evaluator's scales, bucket offsets and opening-network
+/// blend (`attic_eval::p2nnue::params`) and the search's optimism
+/// (`attic_search::tune::optimism`), each at the value v9 runs with.
+#[cfg(feature = "p2nnue")]
+pub(crate) fn p2_declarations() -> Vec<OptionDecl> {
+    // Built once: the names are leaked to get the `&'static str` a declaration holds.
+    static DECLS: std::sync::OnceLock<Vec<OptionDecl>> = std::sync::OnceLock::new();
+    DECLS.get_or_init(p2_declarations_uncached).clone()
+}
+
+#[cfg(feature = "p2nnue")]
+fn p2_declarations_uncached() -> Vec<OptionDecl> {
+    let mut decls: Vec<OptionDecl> = attic_search::p2::eval_option_declarations()
+        .into_iter()
+        .map(|(name, default, min, max)| {
+            let name: &'static str = Box::leak(name.into_boxed_str());
+            if min == -1 && max == -1 {
+                OptionDecl::Check {
+                    name,
+                    default: default != 0,
+                }
+            } else {
+                OptionDecl::Spin {
+                    name,
+                    default,
+                    min,
+                    max,
+                }
+            }
+        })
+        .collect();
+    decls.extend([
+        OptionDecl::Spin {
+            name: "P2_OPT_US_CP",
+            default: 0,
+            min: -500,
+            max: 500,
+        },
+        OptionDecl::Spin {
+            name: "P2_OPT_THEM_CP",
+            default: 0,
+            min: -500,
+            max: 500,
+        },
+        OptionDecl::Spin {
+            name: "P2_OPT_DYN_SCALE",
+            default: 0,
+            min: 0,
+            max: 1000,
+        },
+        OptionDecl::Spin {
+            name: "P2_OPT_DYN_DIV",
+            default: 91,
+            min: 1,
+            max: 10000,
+        },
+        // Time management (`attic_search::tune::time`).
+        OptionDecl::Spin {
+            name: "MaxRatioX100",
+            default: 500,
+            min: 10,
+            max: 2000,
+        },
+        OptionDecl::Spin {
+            name: "SPSA_TM_MAX_BANK_PCT",
+            default: 45,
+            min: 10,
+            max: 100,
+        },
+        OptionDecl::Spin {
+            name: "SPSA_TM_RESERVE_INC_X10",
+            default: 20,
+            min: 0,
+            max: 80,
+        },
+        OptionDecl::Spin {
+            name: "SPSA_TM_LOW_BANK_MS",
+            default: 0,
+            min: 0,
+            max: 600000,
+        },
+        OptionDecl::Check {
+            name: "BookExitTimeFix",
+            default: true,
+        },
+    ]);
     decls
 }
 
@@ -717,10 +847,14 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(not(feature = "p2nnue"))]
     fn defaults_are_loaded_from_declarations() {
         let s = OptionStore::new();
         assert_eq!(s.get("USI_Hash"), Some(&OptionValue::Spin(1024)));
-        assert_eq!(s.get("Threads"), Some(&OptionValue::Spin(4)));
+        assert_eq!(
+            s.get("Threads"),
+            Some(&OptionValue::Spin(threads_default()))
+        );
         assert_eq!(s.get("MultiPV"), Some(&OptionValue::Spin(1)));
         assert_eq!(
             s.get("EvalDir"),
@@ -752,7 +886,10 @@ mod tests {
         assert_eq!(s.get("OutputFailLHPV"), Some(&OptionValue::Check(true)));
         assert_eq!(s.get("DrawValueBlack"), Some(&OptionValue::Spin(-2)));
         assert_eq!(s.get("DrawValueWhite"), Some(&OptionValue::Spin(-2)));
-        assert_eq!(s.get("ResignValue"), Some(&OptionValue::Spin(99999)));
+        assert_eq!(
+            s.get("ResignValue"),
+            Some(&OptionValue::Spin(RESIGN_DEFAULT))
+        );
         assert_eq!(
             s.get("GenerateAllLegalMoves"),
             Some(&OptionValue::Check(false))
@@ -760,6 +897,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "p2nnue"))]
     fn v2_profile_swaps_the_book_group() {
         let s = OptionStore::with_book_options(BookOptionsVersion::V2);
         assert!(s.book_options_v2());
@@ -798,8 +936,14 @@ mod tests {
         assert_eq!(s.get("FlippedBook"), Some(&OptionValue::Check(true)));
 
         assert_eq!(s.get("USI_Hash"), Some(&OptionValue::Spin(1024)));
-        assert_eq!(s.get("Threads"), Some(&OptionValue::Spin(4)));
-        assert_eq!(s.get("ResignValue"), Some(&OptionValue::Spin(99999)));
+        assert_eq!(
+            s.get("Threads"),
+            Some(&OptionValue::Spin(threads_default()))
+        );
+        assert_eq!(
+            s.get("ResignValue"),
+            Some(&OptionValue::Spin(RESIGN_DEFAULT))
+        );
     }
 
     #[test]
@@ -817,6 +961,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "p2nnue"))]
     fn v2_declaration_order_follows_the_reference() {
         let s = OptionStore::with_book_options(BookOptionsVersion::V2);
         let book: Vec<_> = s
@@ -1072,6 +1217,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "p2nnue"))]
     fn iter_declarations_yields_in_declaration_order() {
         let s = OptionStore::new();
         let names: Vec<_> = s.iter_declarations().map(|d| d.name()).collect();
@@ -1118,6 +1264,49 @@ mod tests {
                 "USI_Ponder",
                 "Stochastic_Ponder",
             ]
+            .into_iter()
+            .chain(
+                RIJIN_OPTIONS
+                    .iter()
+                    .copied()
+                    .filter(|_| cfg!(feature = "rijin"))
+            )
+            .collect::<Vec<_>>()
+        );
+    }
+
+    /// The options only Rijin's build declares, after every other.
+    #[cfg(not(feature = "p2nnue"))]
+    const RIJIN_OPTIONS: &[&str] = &[
+        "QuietDecay",
+        "QuietDecayStart",
+        "QuietDecayEnd",
+        "QuietDecayBucket",
+        "OpeningTimeRatio",
+        "OpeningTimePly",
+        "OpeningTimeEval",
+    ];
+
+    /// `ResignValue`'s default: YaneuraOu's 99999, Rijin's release 3000.
+    #[cfg(not(feature = "p2nnue"))]
+    const RESIGN_DEFAULT: i64 = if cfg!(feature = "rijin") { 3000 } else { 99999 };
+
+    #[test]
+    #[cfg(feature = "rijin")]
+    fn rijin_declares_its_release_defaults() {
+        let s = OptionStore::new();
+        assert_eq!(s.get("QuietDecay"), Some(&OptionValue::Check(true)));
+        assert_eq!(s.get("QuietDecayStart"), Some(&OptionValue::Spin(16)));
+        assert_eq!(s.get("QuietDecayEnd"), Some(&OptionValue::Spin(24)));
+        assert_eq!(s.get("QuietDecayBucket"), Some(&OptionValue::Spin(4)));
+        assert_eq!(s.get("OpeningTimeRatio"), Some(&OptionValue::Spin(40)));
+        assert_eq!(s.get("OpeningTimePly"), Some(&OptionValue::Spin(30)));
+        assert_eq!(s.get("OpeningTimeEval"), Some(&OptionValue::Spin(100)));
+        assert_eq!(s.get("FV_SCALE"), Some(&OptionValue::Spin(24)));
+        assert_eq!(s.get("ResignValue"), Some(&OptionValue::Spin(3000)));
+        assert_eq!(
+            s.get("BookFile"),
+            Some(&OptionValue::Combo("no_book".to_string()))
         );
     }
 }

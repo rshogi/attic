@@ -19,12 +19,25 @@ use std::path::Path;
 
 use crate::types::{NetDims, NetHeader, NnueError, NnueNetwork, NnueNetworkBuilder};
 
+#[cfg(all(
+    feature = "embedded",
+    feature = "sfnn_progress",
+    not(feature = "sfnn_ka2")
+))]
+mod embedded;
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+mod lanes;
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+use lanes::reorder_lanes_if_sparse;
+mod sha256;
+
 // One version word for every NNUE architecture, so it identifies the format
 // and never the shape — which is why the hashes below have to.
 const NNUE_VERSION: u32 = 0x7AF3_2F16;
 
 #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
 const NNUE_HASH_VALUE: u32 = 0x3C20_3B32;
+// Rijin's file carries the SFNN hash too, and an architecture string of its own.
 /// Sirius's header hash. Unlike the other SFNN shapes' it is not a warning when it differs:
 /// the file's layout depends on it (see [`parse_from_bytes`] under the threat shape).
 #[cfg(feature = "sfnn_threat")]
@@ -33,7 +46,12 @@ const NNUE_HASH_VALUE: u32 = 0x684F_7658;
 const FT_HASH: u32 = 0x5F13_4AB8;
 #[cfg(feature = "sfnn")]
 const NET_HASH: u32 = 0x6333_718A;
-#[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+#[cfg(feature = "sfnn_txd")]
+const ARCH_STRING: &str = "ModelType=SFNNWithoutPsqt;Features=HalfKA_hm2(Friend)[265945->768x2],Network=SFNN-768{LayerStack=9}";
+#[cfg(all(
+    feature = "sfnn",
+    not(any(feature = "sfnn_threat", feature = "sfnn_txd"))
+))]
 const ARCH_STRING: &str = "ModelType=SFNNWithoutPsqt;Features=HalfKA_hm(Friend)[73305->1536x2],Network=AffineTransform[1<-32](ClippedReLU[32](AffineTransform[32<-15](ClippedReLU[15](AffineTransform[15<-3072](InputSlice[3072(0:3072)]))))){LayerStack=9}";
 /// The architecture string Sirius's loader substitutes for the empty one its file carries.
 #[cfg(feature = "sfnn_threat")]
@@ -47,73 +65,11 @@ const THREAT_PROFILE: u32 = 23;
 // load of it has no warning to report. Only the architecture string differs
 // between the files, and it is read and never compared.
 
-// The standard shapes' hashes were read out of files YaneuraOu itself wrote —
-// `external/kp256.zip` and `assets/eval/halfkp256/hao/nn.bin` — rather than
-// derived from the C++ template parameters a second time. A mismatch here is
-// only a warning, so a wrong constant would not fail: it would quietly print
-// that every correct file is suspect.
-//
-// Note `AffineTransform[32<-512]` in the strings: a build with SSSE3 writes
-// `AffineTransformSparseInput` there, and the hash is the same either way.
-#[cfg(feature = "nnue_kp_256x2_32_32")]
-const NNUE_HASH_VALUE: u32 = 0x5C64_64A9;
-#[cfg(feature = "nnue_kp_256x2_32_32")]
-const FT_HASH: u32 = 0x3F57_15FF;
-#[cfg(feature = "nnue_kp_256x2_32_32")]
-const NET_HASH: u32 = 0x6333_7156;
-#[cfg(feature = "nnue_kp_256x2_32_32")]
-const ARCH_STRING: &str = "Features=K+P[1710->256x2],Network=AffineTransform[1<-32](ClippedReLU[32](AffineTransform[32<-32](ClippedReLU[32](AffineTransform[32<-512](InputSlice[512(0:512)])))))";
+#[cfg(feature = "nnue_standard")]
+mod standard_ids;
+#[cfg(feature = "nnue_standard")]
+use standard_ids::*;
 
-// No released network has this shape, so these were not read out of a file.
-// They follow from the three that were, each hash depending on one thing the
-// shapes vary: the transformer's is the feature set's constant xor `2 · width`
-// (KP256's `0x3F5715FF` gives `0x3F5716FF` at 128, as HalfKP's two agree), the
-// dense stack's depends on the width it reads and not the features (HalfKP128's
-// `0x63337136`), and the header's is their xor. Manaka's exporter writes the
-// same numbers.
-#[cfg(feature = "nnue_kp_128x2_32_32")]
-const NNUE_HASH_VALUE: u32 = 0x5C64_67C9;
-#[cfg(feature = "nnue_kp_128x2_32_32")]
-const FT_HASH: u32 = 0x3F57_16FF;
-#[cfg(feature = "nnue_kp_128x2_32_32")]
-const NET_HASH: u32 = 0x6333_7136;
-#[cfg(feature = "nnue_kp_128x2_32_32")]
-const ARCH_STRING: &str = "Features=K+P[1710->128x2],Network=AffineTransform[1<-32](ClippedReLU[32](AffineTransform[32<-32](ClippedReLU[32](AffineTransform[32<-256](InputSlice[256(0:256)])))))";
-
-#[cfg(feature = "nnue_halfkp_256x2_32_32")]
-const NNUE_HASH_VALUE: u32 = 0x3E5A_A6EE;
-#[cfg(feature = "nnue_halfkp_256x2_32_32")]
-const FT_HASH: u32 = 0x5D69_D7B8;
-#[cfg(feature = "nnue_halfkp_256x2_32_32")]
-const NET_HASH: u32 = 0x6333_7156;
-#[cfg(feature = "nnue_halfkp_256x2_32_32")]
-const ARCH_STRING: &str = "Features=HalfKP(Friend)[125388->256x2],Network=AffineTransform[1<-32](ClippedReLU[32](AffineTransform[32<-32](ClippedReLU[32](AffineTransform[32<-512](InputSlice[512(0:512)])))))";
-
-// The two files below were checked against the reference's own formulas: the
-// feature-transformer hash is `0x5D69D5B8 ^ (2 * width)`, the network hash folds
-// the layer widths into a chain, and the header hash is their xor. The hashes in
-// `halfkp128/kiouai/nn.bin` and `halfkp768/aoba/nn.bin` come out as written here.
-#[cfg(feature = "nnue_halfkp_128x2_32_32")]
-const NNUE_HASH_VALUE: u32 = 0x3E5A_A58E;
-#[cfg(feature = "nnue_halfkp_128x2_32_32")]
-const FT_HASH: u32 = 0x5D69_D4B8;
-#[cfg(feature = "nnue_halfkp_128x2_32_32")]
-const NET_HASH: u32 = 0x6333_7136;
-#[cfg(feature = "nnue_halfkp_128x2_32_32")]
-const ARCH_STRING: &str = "Features=HalfKP(Friend)[125388->128x2],Network=AffineTransform[1<-32](ClippedReLU[32](AffineTransform[32<-32](ClippedReLU[32](AffineTransform[32<-256](InputSlice[256(0:256)])))))";
-
-// The architecture string in AobaNNUE's file still says `256x2` and 256-wide
-// layers, a leftover of the network it was trained from. It is read and never
-// compared, so nothing here depends on it; the hashes and the size are what say
-// 768x2-16-64.
-#[cfg(feature = "nnue_halfkp_768x2_16_64")]
-const NNUE_HASH_VALUE: u32 = 0x3E5A_A222;
-#[cfg(feature = "nnue_halfkp_768x2_16_64")]
-const FT_HASH: u32 = 0x5D69_D3B8;
-#[cfg(feature = "nnue_halfkp_768x2_16_64")]
-const NET_HASH: u32 = 0x6333_719A;
-#[cfg(feature = "nnue_halfkp_768x2_16_64")]
-const ARCH_STRING: &str = "Features=HalfKP(Friend)[125388->768x2],Network=AffineTransform[1<-64](ClippedReLU[64](AffineTransform[64<-16](ClippedReLU[16](AffineTransform[16<-1536](InputSlice[1536(0:1536)])))))";
 const LEB128_MAGIC: &[u8; 17] = b"COMPRESSED_LEB128";
 
 /// Warning body for a feature-transformer or layer-stack hash mismatch,
@@ -150,7 +106,7 @@ pub fn load_network_with_dims(
     parse_from_bytes(&bytes, dims, sha256)
 }
 
-#[cfg(not(feature = "sfnn_threat"))]
+#[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd")))]
 fn parse_from_bytes(
     bytes: &[u8],
     dims: &NetDims,
@@ -159,6 +115,8 @@ fn parse_from_bytes(
     let mut warnings = Vec::new();
     let mut reader = ByteReader::new(bytes);
     let header = read_header(&mut reader, &mut warnings)?;
+    #[cfg(all(feature = "embedded", feature = "sfnn_progress_ek"))]
+    let declares_nine_stacks = header.arch_id.contains("{LayerStack=9}");
     // The builder allocates its arena up front and hands out mutable views, so
     // the ~215 MiB `ft_weights` is decoded straight into its final home.
     let mut builder = NnueNetworkBuilder::with_dims(header, sha256, dims);
@@ -171,11 +129,22 @@ fn parse_from_bytes(
     scale_ft_i16_x2_in_place(builder.ft_biases_mut())?;
     read_i16_block_into(&mut reader, builder.ft_weights_mut())?;
     scale_ft_i16_x2_in_place(builder.ft_weights_mut())?;
-    for i in 0..dims.layer_stacks {
+    #[cfg(all(feature = "embedded", feature = "sfnn_progress_ek"))]
+    embedded::fit_progress_stacks(&reader, &mut builder, dims, declares_nine_stacks)?;
+    for i in 0..builder.layer_stacks() {
         read_network_block(&mut reader, &mut builder, i, &mut warnings)?;
     }
+    #[cfg(all(
+        feature = "embedded",
+        feature = "sfnn_progress",
+        not(any(feature = "sfnn_progress_ek", feature = "sfnn_ka2"))
+    ))]
+    embedded::skip_ninth_stack(&mut reader, dims)?;
     reader.assert_eof()?;
-    Ok((builder.build(), warnings))
+    let net = builder.build();
+    #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+    let net = reorder_lanes_if_sparse(net, dims);
+    Ok((net, warnings))
 }
 
 /// Sirius's file: header, feature transformer (LEB128, at the scale the file holds), the
@@ -227,6 +196,129 @@ fn parse_from_bytes(
     Ok((builder.build(), warnings))
 }
 
+/// Rijin's file: the standard SFNN header and layout, with the feature transformer's
+/// weight block running on past the 73,305 HalfKA_hm2 rows into the 192,640 threat rows
+/// (`kWeightRows`), all in one LEB128 block. The HalfKA part is doubled, as every SFNN
+/// transformer is; of each threat row only the 256 lanes Rijin reads are kept, as the bytes
+/// the file holds (they are doubled where they are added, see [`crate::threat_txd`]).
+#[cfg(feature = "sfnn_txd")]
+fn parse_from_bytes(
+    bytes: &[u8],
+    dims: &NetDims,
+    sha256: [u8; 32],
+) -> Result<(NnueNetwork, Vec<String>), NnueError> {
+    use crate::threat_txd::{HALF_WIDTH, THREAT_WIDTH};
+
+    let mut warnings = Vec::new();
+    let mut reader = ByteReader::new(bytes);
+    let header = read_header(&mut reader, &mut warnings)?;
+    let mut builder = NnueNetworkBuilder::with_dims(header, sha256, dims);
+
+    let ft_hash = reader.read_u32_le()?;
+    if ft_hash != FT_HASH {
+        warnings.push(SECTION_HASH_WARNING.to_string());
+    }
+    read_leb128_i16_into(&mut reader, builder.ft_biases_mut())?;
+    scale_ft_i16_x2_in_place(builder.ft_biases_mut())?;
+
+    let hidden = dims.hidden_size;
+    let mut leb = Leb128Block::open(&mut reader, hidden * (dims.num_features + dims.threat_rows))?;
+    leb.read_into(builder.ft_weights_mut())?;
+    scale_ft_i16_x2_in_place(builder.ft_weights_mut())?;
+    let second = hidden / 2;
+    let mut row = vec![0i16; hidden];
+    let threat = builder.threat_weights_mut();
+    for (r, dst) in threat
+        .as_chunks_mut::<THREAT_WIDTH>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        leb.read_into(&mut row)?;
+        let lanes = row[..HALF_WIDTH]
+            .iter()
+            .chain(&row[second..second + HALF_WIDTH]);
+        for (slot, &v) in dst.iter_mut().zip(lanes) {
+            *slot = i8::try_from(v).map_err(|_| NnueError::InvalidFormat {
+                reason: format!("threat row {r} holds {v}, which does not fit a byte"),
+            })?;
+        }
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    crate::simd::avx2_post_ft::permute_threat_weights_avx2(threat);
+    leb.finish()?;
+
+    for i in 0..dims.layer_stacks {
+        read_network_block(&mut reader, &mut builder, i, &mut warnings)?;
+    }
+    reader.assert_eof()?;
+    crate::threat_txd::warm_up();
+    Ok((reorder_lanes_if_sparse(builder.build(), dims), warnings))
+}
+
+/// A LEB128 block read in pieces: the magic and the byte count up front, then the values
+/// into consecutive slices, then a check that exactly the payload was used.
+#[cfg(feature = "sfnn_txd")]
+struct Leb128Block<'a> {
+    payload: &'a [u8],
+    pos: usize,
+    remaining: usize,
+}
+
+#[cfg(feature = "sfnn_txd")]
+impl<'a> Leb128Block<'a> {
+    fn open(reader: &mut ByteReader<'a>, count: usize) -> Result<Self, NnueError> {
+        let magic = reader.read_slice(LEB128_MAGIC.len())?;
+        if magic != LEB128_MAGIC {
+            return Err(NnueError::InvalidFormat {
+                reason: "expected LEB128 magic for the feature transformer weights".to_string(),
+            });
+        }
+        let bytes_left = reader.read_u32_le()? as usize;
+        if bytes_left > count.saturating_mul(3) {
+            return Err(NnueError::InvalidFormat {
+                reason: format!(
+                    "LEB128 bytes_left {bytes_left} exceeds the bound for {count} values"
+                ),
+            });
+        }
+        Ok(Self {
+            payload: reader.read_slice(bytes_left)?,
+            pos: 0,
+            remaining: count,
+        })
+    }
+
+    fn read_into(&mut self, out: &mut [i16]) -> Result<(), NnueError> {
+        if out.len() > self.remaining {
+            return Err(NnueError::InvalidFormat {
+                reason: "LEB128 block has fewer values than the shape needs".to_string(),
+            });
+        }
+        self.remaining -= out.len();
+        for slot in out.iter_mut() {
+            let v = read_signed_leb128(self.payload, &mut self.pos)?;
+            *slot = i16::try_from(v).map_err(|_| NnueError::InvalidFormat {
+                reason: format!("LEB128 value {v} out of i16 range"),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(), NnueError> {
+        if self.remaining != 0 || self.pos != self.payload.len() {
+            return Err(NnueError::InvalidFormat {
+                reason: format!(
+                    "LEB128 block: {} values unread, {} bytes unused",
+                    self.remaining,
+                    self.payload.len() - self.pos
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Sirius's header: the version, the hash `0x684f7658`, and an architecture string of
 /// length zero (its loader then uses a built-in one, which [`ARCH_STRING`] spells).
 #[cfg(feature = "sfnn_threat")]
@@ -242,7 +334,7 @@ fn read_threat_header(reader: &mut ByteReader) -> Result<NetHeader, NnueError> {
         return Err(NnueError::InvalidFormat {
             reason: format!(
                 "header hash {hash:#010x} is not {NNUE_HASH_VALUE:#010x}: this build reads only \
-                 Sirius's threat network (sfnn_halfkahm2_threat_1024_15_64_8gp)"
+                 sfnn_halfkahm2_threat_1024_15_64_8gp"
             ),
         });
     }
@@ -251,7 +343,7 @@ fn read_threat_header(reader: &mut ByteReader) -> Result<NetHeader, NnueError> {
         return Err(NnueError::InvalidFormat {
             reason: format!(
                 "architecture string of {arch_size} bytes: this build reads only the file \
-                 that leaves it empty, as Sirius's does"
+                 that leaves it empty"
             ),
         });
     }
@@ -300,7 +392,7 @@ fn read_header(
 
 /// Decode one signed-LEB128 block straight into `out`, whose length is the
 /// value count.
-#[cfg(not(feature = "sfnn_threat"))]
+#[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd")))]
 fn read_i16_block_into(reader: &mut ByteReader, out: &mut [i16]) -> Result<(), NnueError> {
     if reader.peek_slice(LEB128_MAGIC.len()) == Some(&LEB128_MAGIC[..]) {
         return read_leb128_i16_into(reader, out);
@@ -494,7 +586,7 @@ impl<'a> ByteReader<'a> {
     ///
     /// `None` when fewer than `n` remain, which is an ordinary answer here and
     /// not an error: the only caller is asking whether a magic is present.
-    #[cfg(not(feature = "sfnn_threat"))]
+    #[cfg(not(any(feature = "sfnn_threat", feature = "sfnn_txd")))]
     fn peek_slice(&self, n: usize) -> Option<&'a [u8]> {
         self.bytes.get(self.pos..self.pos.checked_add(n)?)
     }
@@ -516,178 +608,11 @@ impl<'a> ByteReader<'a> {
     }
 }
 
-mod sha256 {
-    const K: [u32; 64] = [
-        0x428a_2f98,
-        0x7137_4491,
-        0xb5c0_fbcf,
-        0xe9b5_dba5,
-        0x3956_c25b,
-        0x59f1_11f1,
-        0x923f_82a4,
-        0xab1c_5ed5,
-        0xd807_aa98,
-        0x1283_5b01,
-        0x2431_85be,
-        0x550c_7dc3,
-        0x72be_5d74,
-        0x80de_b1fe,
-        0x9bdc_06a7,
-        0xc19b_f174,
-        0xe49b_69c1,
-        0xefbe_4786,
-        0x0fc1_9dc6,
-        0x240c_a1cc,
-        0x2de9_2c6f,
-        0x4a74_84aa,
-        0x5cb0_a9dc,
-        0x76f9_88da,
-        0x983e_5152,
-        0xa831_c66d,
-        0xb003_27c8,
-        0xbf59_7fc7,
-        0xc6e0_0bf3,
-        0xd5a7_9147,
-        0x06ca_6351,
-        0x1429_2967,
-        0x27b7_0a85,
-        0x2e1b_2138,
-        0x4d2c_6dfc,
-        0x5338_0d13,
-        0x650a_7354,
-        0x766a_0abb,
-        0x81c2_c92e,
-        0x9272_2c85,
-        0xa2bf_e8a1,
-        0xa81a_664b,
-        0xc24b_8b70,
-        0xc76c_51a3,
-        0xd192_e819,
-        0xd699_0624,
-        0xf40e_3585,
-        0x106a_a070,
-        0x19a4_c116,
-        0x1e37_6c08,
-        0x2748_774c,
-        0x34b0_bcb5,
-        0x391c_0cb3,
-        0x4ed8_aa4a,
-        0x5b9c_ca4f,
-        0x682e_6ff3,
-        0x748f_82ee,
-        0x78a5_636f,
-        0x84c8_7814,
-        0x8cc7_0208,
-        0x90be_fffa,
-        0xa450_6ceb,
-        0xbef9_a3f7,
-        0xc671_78f2,
-    ];
-
-    const INIT: [u32; 8] = [
-        0x6a09_e667,
-        0xbb67_ae85,
-        0x3c6e_f372,
-        0xa54f_f53a,
-        0x510e_527f,
-        0x9b05_688c,
-        0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
-
-    pub fn digest(data: &[u8]) -> [u8; 32] {
-        let mut h = INIT;
-        let bit_len: u64 = (data.len() as u64).wrapping_mul(8);
-
-        let full_blocks = data.len() / 64;
-        for i in 0..full_blocks {
-            let mut block = [0u8; 64];
-            block.copy_from_slice(&data[i * 64..(i + 1) * 64]);
-            compress(&mut h, &block);
-        }
-
-        let remainder = &data[full_blocks * 64..];
-        let mut tail = [0u8; 128];
-        tail[..remainder.len()].copy_from_slice(remainder);
-        tail[remainder.len()] = 0x80;
-        if remainder.len() < 56 {
-            tail[56..64].copy_from_slice(&bit_len.to_be_bytes());
-            let mut block = [0u8; 64];
-            block.copy_from_slice(&tail[..64]);
-            compress(&mut h, &block);
-        } else {
-            tail[120..128].copy_from_slice(&bit_len.to_be_bytes());
-            let mut b1 = [0u8; 64];
-            b1.copy_from_slice(&tail[..64]);
-            compress(&mut h, &b1);
-            let mut b2 = [0u8; 64];
-            b2.copy_from_slice(&tail[64..128]);
-            compress(&mut h, &b2);
-        }
-
-        let mut out = [0u8; 32];
-        for (i, word) in h.iter().enumerate() {
-            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-        }
-        out
-    }
-
-    fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                block[i * 4],
-                block[i * 4 + 1],
-                block[i * 4 + 2],
-                block[i * 4 + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
-        for i in 0..64 {
-            let big_s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let temp1 = hh
-                .wrapping_add(big_s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let big_s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = big_s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
-    }
-}
-
-#[cfg(all(test, not(feature = "sfnn_threat")))]
+#[cfg(all(test, not(any(feature = "sfnn_threat", feature = "sfnn_txd"))))]
 mod tests {
     use super::*;
 
-    const TEST_DIMS: NetDims = NetDims {
+    pub(super) const TEST_DIMS: NetDims = NetDims {
         hidden_size: 4,
         num_features: 2,
         layer_stacks: 1,
@@ -700,7 +625,7 @@ mod tests {
         threat_rows: 0,
     };
 
-    fn build_valid_bytes(dims: &NetDims, arch: &str) -> Vec<u8> {
+    pub(super) fn build_valid_bytes(dims: &NetDims, arch: &str) -> Vec<u8> {
         build_valid_bytes_arch(dims, arch.as_bytes())
     }
 
@@ -1099,7 +1024,7 @@ mod tests {
     /// Skipped unless `ATTIC_HALFKA2304_NN` names a file — the network is
     /// 180MB and lives outside this repository.
     #[test]
-    fn loads_sfnn_halfkahm2_2304_15_64_network() {
+    fn loads_sfnn_halfkahm2_2304_15_64_progress8ek_network() {
         let Ok(path) = std::env::var("ATTIC_HALFKA2304_NN") else {
             return;
         };
@@ -1145,7 +1070,7 @@ mod tests {
             "arch_id={}",
             net.header.arch_id
         );
-        assert_eq!(net.stacks.len(), 9);
+        assert_eq!(net.stacks.len(), NetDims::HALFKA1024.layer_stacks);
         assert!(warnings.is_empty(), "hash mismatches: {warnings:?}");
     }
 }

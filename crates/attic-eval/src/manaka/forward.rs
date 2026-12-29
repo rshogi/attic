@@ -11,18 +11,16 @@
 //! the row's output as it is: there is no norm, no `tanh` and no unbounded
 //! activation anywhere in it.
 
-use std::cell::RefCell;
-
 use attic_state::Color;
 
 use super::dense;
 use super::{
-    Accumulator, BLOCK_LEN, DIM, DOUBLED, DUAL, FEATURE_LEN, FIELD_AT, FIELD_LEN, FirstLayer,
-    HAS_FIELD, HAS_MOMENT, HAS_PAIR, HEAD_AT, HIDDEN, HIDDEN2, MOMENT_AT, MOMENT_LEN, NOSQR, ORDER,
-    PAIR, PAIR_AT, POWER_LEN, SymNetwork,
+    Accumulator, BLOCK_LEN, DIM, FEATURE_LEN, FIELD_AT, FIELD_LEN, FirstLayer, HAS_FIELD,
+    HAS_MOMENT, HAS_PAIR, HIDDEN, HIDDEN2, MOMENT_AT, MOMENT_LEN, ORDER, PAIR, PAIR_AT, POWER_LEN,
+    SymNetwork,
 };
 
-pub(super) use dense::{dense_clip, dense_pre};
+pub(super) use dense::dense_clip;
 
 /// The group of channels `power_blocks` works on at once: an AVX2 register of `f32`.
 const LANES: usize = 8;
@@ -54,9 +52,60 @@ fn power_blocks(p: &[f32], gamma: &[f32], out: &mut [f32]) {
         // SAFETY: the `cfg` above is the build enabling AVX2 for the CPU it runs on.
         unsafe { power_blocks_avx2(p, gamma, out) }
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2")))]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        // SAFETY: `simd128` is enabled on this wasm32 build.
+        unsafe { power_blocks_wasm(p, gamma, out) }
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     {
         power_blocks_scalar(p, gamma, out);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(clippy::needless_range_loop)]
+#[target_feature(enable = "simd128")]
+unsafe fn power_blocks_wasm(p: &[f32], gamma: &[f32], out: &mut [f32]) {
+    use std::arch::wasm32::*;
+
+    assert_eq!(p.len(), ORDER * DIM);
+    assert_eq!(gamma.len(), ORDER * DIM);
+    assert_eq!(out.len(), ORDER * DIM);
+    let zero = f32x4_splat(0.0);
+    let one = f32x4_splat(1.0);
+    for at in (0..DIM).step_by(4) {
+        let mut pj = [zero; ORDER];
+        for j in 0..ORDER {
+            // SAFETY: `j * DIM + at + 4 <= ORDER * DIM`.
+            pj[j] = unsafe { v128_load(p.as_ptr().add(j * DIM + at).cast()) };
+        }
+        let mut e = [one; ORDER + 1];
+        for k in 1..=ORDER {
+            let mut acc = zero;
+            for j in 1..=k {
+                let term = f32x4_mul(e[k - j], pj[j - 1]);
+                acc = if j % 2 == 1 {
+                    f32x4_add(acc, term)
+                } else {
+                    f32x4_sub(acc, term)
+                };
+            }
+            e[k] = f32x4_div(acc, f32x4_splat(k as f32));
+        }
+        for k in 1..=ORDER {
+            let base = (k - 1) * DIM + at;
+            // SAFETY: `base + 4 <= ORDER * DIM`.
+            let g = unsafe { v128_load(gamma.as_ptr().add(base).cast()) };
+            let v = f32x4_mul(e[k], g);
+            let low = v128_bitselect(zero, v, f32x4_lt(v, zero));
+            let clipped = v128_bitselect(one, low, f32x4_gt(low, one));
+            // SAFETY: `base + 4 <= ORDER * DIM`.
+            unsafe { v128_store(out.as_mut_ptr().add(base).cast(), clipped) };
+        }
     }
 }
 
@@ -285,166 +334,27 @@ pub(super) fn features_from_sums(
 /// output: a row of weights over activations that are themselves clipped to
 /// `[0, 1]`.
 pub(super) fn value_from_sums(net: &SymNetwork, acc: &Accumulator, stm: Color) -> f32 {
-    FEATURES.with_borrow_mut(|features| {
-        // An entry the blocks leave unwritten would be the last evaluation's here, and not the zero a fresh
-        // array has; a debug build makes it a NaN, which the value carries through to every test.
-        #[cfg(debug_assertions)]
-        features.fill(f32::NAN);
-        features_from_sums(net, acc, stm, features);
+    let mut features = [0.0f32; FEATURE_LEN];
+    features_from_sums(net, acc, stm, &mut features);
 
-        if DUAL {
-            return dual_value(net, features);
-        }
-
-        let mut hidden = [0.0f32; HIDDEN];
-        match &net.first {
-            FirstLayer::F32 => dense_clip(&net.w1, &net.b1, features, &mut hidden),
-            FirstLayer::I16(q) => q.layer_clip(features, &net.b1, &mut hidden),
-            FirstLayer::I8(q) => q.layer_clip(features, &net.b1, &mut hidden),
-        }
-
-        let mut second = [0.0f32; HIDDEN2];
-        dense_clip(&net.w2, &net.b2, &hidden, &mut second);
-
-        // Reads the three arrays and writes nothing, so the value below is the one it would be.
-        #[cfg(feature = "clip_stats")]
-        super::clip_stats::record(&net.first, features, &hidden, &second);
-
-        // The value row's sum is the dense layers' too: eight lanes, as Manaka's is.
-        net.value_b + dense::dot(&net.value_w, &second)
-    })
-}
-
-thread_local! {
-    /// The head's input, one buffer a thread. [`features_from_sums`] writes every entry, each block whole,
-    /// before anything reads it, so the buffer is not cleared between evaluations. A fresh array would be:
-    /// at this size the clear is a call to the C library's `memset`, musl's in the static build the lab
-    /// plays, and with the `i16` layer's own buffer it came to two percent of a node.
-    static FEATURES: RefCell<[f32; FEATURE_LEN]> = const { RefCell::new([0.0; FEATURE_LEN]) };
-}
-
-/// `clamp(z², 0, 1)`: Stockfish's `SqrClippedReLU`. `z²` is not negative, so the lower bound
-/// never fires; it is written as the clip it is.
-#[inline]
-pub(super) fn sqr_clip(z: f32) -> f32 {
-    (z * z).clamp(0.0, 1.0)
-}
-
-/// `[clamp(z², 0, 1) ‖ clamp(z, 0, 1)]` into `out`, which is twice as long as `z`. In the `nosqr`
-/// ablation the first half is the plain clip again.
-fn double(z: &[f32], out: &mut [f32]) {
-    debug_assert_eq!(out.len(), 2 * z.len());
-    let (firsts, clips) = out.split_at_mut(z.len());
-    for ((first, clip), &z) in firsts.iter_mut().zip(clips).zip(z) {
-        *first = if NOSQR {
-            z.clamp(0.0, 1.0)
-        } else {
-            sqr_clip(z)
-        };
-        *clip = z.clamp(0.0, 1.0);
-    }
-}
-
-/// The dual head: both hidden layers read as a square clip beside a plain clip, and the value
-/// row over the activations of both, `[a1 ‖ a2]`.
-///
-/// The first layer is whichever [`FirstLayer`] the network runs, asked for its sum before any
-/// clip; the rest is `f32` in the same lanes as the single head's. The trainer's
-/// `manaka_core::eval` is the definition, and this is its arithmetic step for step.
-fn dual_value(net: &SymNetwork, features: &[f32; FEATURE_LEN]) -> f32 {
-    let mut z1 = [0.0f32; HIDDEN];
+    let mut hidden = [0.0f32; HIDDEN];
     match &net.first {
-        FirstLayer::F32 => dense_pre(&net.w1, &net.b1, features, &mut z1),
-        FirstLayer::I16(q) => q.layer_pre(features, &net.b1, &mut z1),
-        FirstLayer::I8(q) => q.layer_pre(features, &net.b1, &mut z1),
+        FirstLayer::F32 => dense_clip(&net.w1, &net.b1, &features, &mut hidden),
+        FirstLayer::I16(q) => q.layer_clip(&features, &net.b1, &mut hidden),
+        FirstLayer::I8(q) => q.layer_clip(&features, &net.b1, &mut hidden),
     }
 
-    let mut head = [0.0f32; DOUBLED];
-    let (first, second) = head.split_at_mut(2 * HIDDEN);
-    double(&z1, first);
+    let mut second = [0.0f32; HIDDEN2];
+    dense_clip(&net.w2, &net.b2, &hidden, &mut second);
 
-    let mut z2 = [0.0f32; HIDDEN2];
-    dense_pre(&net.w2, &net.b2, first, &mut z2);
-    double(&z2, second);
+    // Reads the three arrays and writes nothing, so the value below is the one it would be.
+    #[cfg(feature = "clip_stats")]
+    super::clip_stats::record(&net.first, &features, &hidden, &second);
 
-    // The value row reads `[a1 ‖ a2]`, or the second layer's half alone under `noskip`.
-    net.value_b + dense::dot(&net.value_w, &head[HEAD_AT..])
+    // The value row's sum is the dense layers' too: eight lanes, as Manaka's is.
+    net.value_b + dense::dot(&net.value_w, &second)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The Newton identities as they were written with the channel as the outer
-    /// loop, then the gain and the clip as a pass of their own: the form the
-    /// fused pass replaced, kept to hold it to the same bits.
-    fn channel_outer(p: &[f32], gamma: &[f32]) -> [f32; ORDER * DIM] {
-        let mut out = [0.0f32; ORDER * DIM];
-        for channel in 0..DIM {
-            let mut e = [1.0f32; ORDER + 1];
-            for k in 1..=ORDER {
-                let mut acc = 0.0f32;
-                let mut sign = 1.0f32;
-                for j in 1..=k {
-                    acc += sign * e[k - j] * p[(j - 1) * DIM + channel];
-                    sign = -sign;
-                }
-                e[k] = acc / k as f32;
-                let at = (k - 1) * DIM + channel;
-                out[at] = (e[k] * gamma[at]).clamp(0.0, 1.0);
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn the_fused_blocks_are_the_channel_at_a_time_ones_to_the_last_bit() {
-        let mut state = 9u64;
-        let mut next = |scale: f32| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            // Sums over forty tokens, so a few units either way, with the
-            // occasional exact zero and negative zero.
-            match (state >> 33) % 17 {
-                0 => 0.0,
-                1 => -0.0,
-                _ => ((state >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * scale,
-            }
-        };
-        for round in 0..50 {
-            let p: Vec<f32> = (0..ORDER * DIM).map(|_| next(12.0)).collect();
-            let gamma: Vec<f32> = (0..ORDER * DIM).map(|_| next(3.0)).collect();
-            let want = channel_outer(&p, &gamma);
-            let mut scalar = [0.0f32; ORDER * DIM];
-            power_blocks_scalar(&p, &gamma, &mut scalar);
-            let mut dispatched = [0.0f32; ORDER * DIM];
-            power_blocks(&p, &gamma, &mut dispatched);
-            #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-            let avx2 = {
-                let mut out = [0.0f32; ORDER * DIM];
-                // SAFETY: the `cfg` is the build enabling AVX2.
-                unsafe { power_blocks_avx2(&p, &gamma, &mut out) };
-                out
-            };
-            for (at, w) in want.iter().enumerate() {
-                assert_eq!(
-                    scalar[at].to_bits(),
-                    w.to_bits(),
-                    "scalar, round {round} entry {at}"
-                );
-                assert_eq!(
-                    dispatched[at].to_bits(),
-                    w.to_bits(),
-                    "dispatched, round {round} entry {at}"
-                );
-                #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-                assert_eq!(
-                    avx2[at].to_bits(),
-                    w.to_bits(),
-                    "avx2, round {round} entry {at}"
-                );
-            }
-        }
-    }
-}
+#[path = "forward_tests.rs"]
+mod tests;

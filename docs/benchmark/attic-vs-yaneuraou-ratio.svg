@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="1498" viewBox="0 0 1060 1498" role="img" aria-labelledby="title">
+<title id="title">Search speed · Attic 10.0.1 / 10.0.3 vs YaneuraOu AVX2 = 1.00×</title>
+<rect width="1060" height="1498" rx="12" fill="#f8fafc"/>
+<g font-family="system-ui,sans-serif" fill="#163047">
+<text x="22" y="33" font-size="20" font-weight="600">Search speed · Attic 10.0.1 / 10.0.3 vs YaneuraOu AVX2 = 1.00×</text>
+<rect x="24" y="51" width="13" height="13" rx="2" fill="#40688d"/>
+<text x="45" y="63" font-size="14">YaneuraOu AVX2 (1.00×)</text>
+<rect x="290" y="51" width="13" height="13" rx="2" fill="#087b70"/>
+<text x="311" y="63" font-size="14">Attic AVX2</text>
+<rect x="520" y="51" width="13" height="13" rx="2" fill="#4caf9d"/>
+<text x="541" y="63" font-size="14">Attic WASM (SIMD128)</text>
+<text x="1036" y="63" font-size="14" text-anchor="end">Attic 10.0.1; labeled rows: Attic 10.0.3</text>
+<rect x="13" y="82" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="132" font-family="monospace" font-size="14.5">nnue_kp_256x2_32_32</text>
+<rect x="415" y="94" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="107" font-size="14">1.00×</text>
+<rect x="415" y="117" width="276.21" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="701.21" y="130" font-size="14">1.36×</text>
+<rect x="415" y="140" width="167.57" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="592.57" y="153" font-size="14">0.82×</text>
+<rect x="13" y="176" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="226" font-family="monospace" font-size="14.5">nnue_halfkp_128x2_32_32</text>
+<rect x="415" y="188" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="201" font-size="14">1.00×</text>
+<rect x="415" y="211" width="250.94" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="675.94" y="224" font-size="14">1.23×</text>
+<rect x="415" y="234" width="161.25" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="586.25" y="247" font-size="14">0.79×</text>
+<rect x="13" y="270" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="320" font-family="monospace" font-size="14.5">nnue_halfkp_256x2_32_32</text>
+<rect x="415" y="282" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="295" font-size="14">1.00×</text>
+<rect x="415" y="305" width="264.73" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="689.73" y="318" font-size="14">1.30×</text>
+<rect x="415" y="328" width="162.66" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="587.66" y="341" font-size="14">0.80×</text>
+<rect x="13" y="364" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="414" font-family="monospace" font-size="14.5">nnue_halfkp_768x2_16_64</text>
+<rect x="415" y="376" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="389" font-size="14">1.00×</text>
+<rect x="415" y="399" width="298.78" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="723.78" y="412" font-size="14">1.47×</text>
+<rect x="415" y="422" width="182.11" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="607.11" y="435" font-size="14">0.89×</text>
+<rect x="13" y="458" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="508" font-family="monospace" font-size="14.5">sfnn_halfkahm2_1024_15_64_progress8kpabs</text>
+<rect x="415" y="470" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="483" font-size="14">1.00×</text>
+<rect x="415" y="493" width="326.05" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="751.05" y="506" font-size="14">1.60×</text>
+<rect x="415" y="516" width="190.36" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="615.36" y="529" font-size="14">0.93×</text>
+<rect x="13" y="552" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="602" font-family="monospace" font-size="14.5">sfnn_halfkahm2_1024_15_64_progress8ek</text>
+<rect x="415" y="564" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="577" font-size="14">1.00×</text>
+<rect x="415" y="587" width="323.93" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="748.93" y="600" font-size="14">1.59×</text>
+<rect x="415" y="610" width="190.36" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="615.36" y="623" font-size="14">0.93×</text>
+<rect x="13" y="646" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="696" font-family="monospace" font-size="14.5">sfnn_halfkahm2_1536_15_32_k3k3</text>
+<rect x="415" y="658" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="671" font-size="14">1.00×</text>
+<rect x="415" y="681" width="333.64" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="758.64" y="694" font-size="14">1.64×</text>
+<rect x="415" y="704" width="172.98" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="597.98" y="717" font-size="14">0.85×</text>
+<rect x="13" y="740" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="790" font-family="monospace" font-size="14.5">sfnn_halfkahm2_2304_15_64_progress8ek</text>
+<rect x="415" y="752" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="765" font-size="14">1.00×</text>
+<rect x="415" y="775" width="390.96" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="815.96" y="788" font-size="14">1.92×</text>
+<rect x="415" y="798" width="219.28" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="644.28" y="811" font-size="14">1.08×</text>
+<rect x="13" y="834" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="884" font-family="monospace" font-size="14.5">sfnn_ka2_2048_8_64_progress8x</text>
+<rect x="415" y="846" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="859" font-size="14">1.00×</text>
+<rect x="415" y="869" width="420.69" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="845.69" y="882" font-size="14">2.06×</text>
+<rect x="415" y="892" width="237.34" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="662.34" y="905" font-size="14">1.16×</text>
+<rect x="13" y="928" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="978" font-family="monospace" font-size="14.5">sfnn_ka2_4096_8_64_progress8x</text>
+<rect x="415" y="940" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="953" font-size="14">1.00×</text>
+<rect x="415" y="963" width="510.00" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="935.00" y="976" font-size="14">2.50×</text>
+<rect x="415" y="986" width="271.24" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="696.24" y="999" font-size="14">1.33×</text>
+<rect x="13" y="1022" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="1072" font-family="monospace" font-size="14.5">sfnn_halfkahm2_threat_1024_15_64_8gp</text>
+<rect x="415" y="1034" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="1047" font-size="14">1.00×</text>
+<rect x="415" y="1057" width="294.65" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="719.65" y="1070" font-size="14">1.45×</text>
+<rect x="415" y="1080" width="177.44" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="602.44" y="1093" font-size="14">0.87×</text>
+<rect x="13" y="1116" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="1166" font-family="monospace" font-size="14.5">sfnn_halfkahm2txd_768_15_32_k3k3</text>
+<rect x="415" y="1128" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="1141" font-size="14">1.00×</text>
+<rect x="415" y="1151" width="211.32" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="636.32" y="1164" font-size="14">1.04×</text>
+<rect x="415" y="1174" width="128.66" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="553.66" y="1187" font-size="14">0.63×</text>
+<rect x="13" y="1210" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="1260" font-family="monospace" font-size="14.5">p2nnue_halfkahm_1024_15_32_opn_kh</text>
+<rect x="415" y="1222" width="203.84" height="16" rx="3" fill="#40688d"/>
+<text class="value" x="628.84" y="1235" font-size="14">1.00×</text>
+<rect x="415" y="1245" width="175.83" height="16" rx="3" fill="#087b70"/>
+<text class="value" x="600.83" y="1258" font-size="14">0.86×</text>
+<rect x="415" y="1268" width="112.73" height="16" rx="3" fill="#4caf9d"/>
+<text class="value" x="537.73" y="1281" font-size="14">0.55×</text>
+<rect x="13" y="1304" width="1034" height="88" rx="5" fill="#f8fafc"/>
+<text x="24" y="1342" font-size="15" font-weight="600">A-only · 10.0.3</text>
+<text x="24" y="1364" font-family="monospace" font-size="14.5">aonly_1024_i8_progress8</text>
+<text x="415" y="1354" font-size="14" font-style="italic">Ratio unavailable (no reference measurement for this network)</text>
+<rect x="13" y="1398" width="1034" height="88" rx="5" fill="#edf3f8"/>
+<text x="24" y="1436" font-size="15" font-weight="600">HalfKP · 10.0.3</text>
+<text x="24" y="1458" font-family="monospace" font-size="14.5">nnue_halfkp_128x2_32_32</text>
+<text x="415" y="1448" font-size="14" font-style="italic">Ratio unavailable (no reference measurement for this network)</text>
+</g>
+</svg>

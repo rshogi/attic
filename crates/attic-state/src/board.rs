@@ -5,12 +5,12 @@ use crate::square::Square;
 
 /// The number of distinct attack patterns tracked by [`Board`]'s per-colour
 /// piece sets (see [`pattern_of`]).
-pub(crate) const PATTERN_COUNT: usize = 10;
+pub const PATTERN_COUNT: usize = 10;
 
 /// The attack-pattern slot indices, named. The four promoted minors collapse to
 /// [`pat::GOLD`]; horse and dragon are distinct. This is the reference
-/// `type_of(...)` index into `st->checkSquares[]`.
-pub(crate) mod pat {
+/// `type_of(...)` index into `st->checkSquares[]`, and what [`Board::pieces_pattern`] takes.
+pub mod pat {
     pub const PAWN: usize = 0;
     pub const LANCE: usize = 1;
     pub const KNIGHT: usize = 2;
@@ -60,6 +60,38 @@ pub(crate) fn pattern_of(piece: Piece) -> usize {
     PATTERN_OF_CODE[piece.code()] as usize
 }
 
+#[cfg(feature = "board_piece_codes")]
+static YO_CODE: [u8; Piece::CODES] = {
+    let mut table = [0u8; Piece::CODES];
+    let mut code = 0;
+    while code < Piece::CODES {
+        let piece = Piece::from_code(code);
+        let base = match piece.kind {
+            PieceKind::Pawn => 1,
+            PieceKind::Lance => 2,
+            PieceKind::Knight => 3,
+            PieceKind::Silver => 4,
+            PieceKind::Bishop => 5,
+            PieceKind::Rook => 6,
+            PieceKind::Gold => 7,
+            PieceKind::King => 8,
+        };
+        let promoted = if piece.promoted && piece.kind.can_promote() {
+            8
+        } else {
+            0
+        };
+        let white = if matches!(piece.color, Color::White) {
+            16
+        } else {
+            0
+        };
+        table[code] = base + promoted + white;
+        code += 1;
+    }
+    table
+};
+
 /// The 81-square board and the piece-set bitboards maintained incrementally
 /// alongside it. `squares` is the source of truth; `occupied`, `by_color`, and
 /// `by_pattern` are derived caches, and [`Board::set`] is the single mutation
@@ -68,6 +100,9 @@ pub(crate) fn pattern_of(piece: Piece) -> usize {
 #[derive(Debug, Clone, Copy)]
 pub struct Board {
     squares: [Option<Piece>; Square::COUNT],
+    /// 駒を置き換えるときだけ更新する。末尾7バイトは常にゼロ。
+    #[cfg(feature = "board_piece_codes")]
+    threat_codes: [u8; 88],
     /// Every occupied square.
     occupied: Bitboard,
     /// Occupied squares per colour, indexed by [`Color::index`].
@@ -90,6 +125,8 @@ impl Board {
     pub const fn empty() -> Self {
         Self {
             squares: [None; Square::COUNT],
+            #[cfg(feature = "board_piece_codes")]
+            threat_codes: [0; 88],
             occupied: Bitboard::EMPTY,
             by_color: [Bitboard::EMPTY; Color::COUNT],
             by_pattern: [[Bitboard::EMPTY; PATTERN_COUNT]; Color::COUNT],
@@ -100,12 +137,22 @@ impl Board {
         self.squares[sq.index() as usize]
     }
 
+    #[cfg(feature = "board_piece_codes")]
+    #[inline]
+    pub fn threat_codes(&self) -> &[u8; 88] {
+        &self.threat_codes
+    }
+
     pub fn set(&mut self, sq: Square, piece: Option<Piece>) {
         let i = sq.index() as usize;
         if let Some(old) = self.squares[i] {
             self.toggle_sets(old, sq);
         }
         self.squares[i] = piece;
+        #[cfg(feature = "board_piece_codes")]
+        {
+            self.threat_codes[i] = piece.map_or(0, |pc| YO_CODE[pc.code()]);
+        }
         if let Some(new) = piece {
             self.toggle_sets(new, sq);
         }
@@ -126,13 +173,14 @@ impl Board {
         self.occupied
     }
 
-    pub(crate) fn pieces_color(&self, color: Color) -> Bitboard {
+    /// Every `color` piece on the board.
+    pub fn pieces_color(&self, color: Color) -> Bitboard {
         self.by_color[color.index()]
     }
 
     /// The `color` pieces whose attack pattern is `pattern` (a [`pattern_of`]
     /// slot).
-    pub(crate) fn pieces_pattern(&self, color: Color, pattern: usize) -> Bitboard {
+    pub fn pieces_pattern(&self, color: Color, pattern: usize) -> Bitboard {
         self.by_pattern[color.index()][pattern]
     }
 }

@@ -18,6 +18,20 @@ use attic_state::{Color, Move, Piece, PieceKind, Position, Square};
 
 use crate::types::NUM_FEATURES;
 
+mod delta;
+#[cfg(feature = "nnue_halfkpe9")]
+mod halfkpe9;
+#[cfg(not(any(feature = "sym", feature = "nnue_halfkpe9")))]
+mod set;
+
+pub use delta::{MoveDelta, PerspectiveDelta};
+#[cfg(all(test, feature = "nnue_halfkpe9"))]
+pub(crate) use halfkpe9::diff_feature_sets;
+#[cfg(feature = "nnue_halfkpe9")]
+pub(crate) use halfkpe9::{AttackCounts, FeatureDiff, FeatureSet};
+#[cfg(not(any(feature = "sym", feature = "nnue_halfkpe9")))]
+pub(crate) use set::{FeatureSet, diff_feature_sets};
+
 // The tables above (`BOARD_PLANE`, `HAND_PLANE`, `FE_END`) are BonaPiece's own
 // numbering and are shared by all four shapes — the promoted minors fold into
 // gold in every one of them. What differs is only how a piece code is crossed
@@ -33,8 +47,10 @@ const _: () = assert!(FEATURE_DIMENSION == NUM_FEATURES);
 const _: () = assert!(NUM_FEATURES == FE_END + 2 * SQ_NB);
 #[cfg(feature = "nnue_halfkp")]
 const _: () = assert!(NUM_FEATURES == SQ_NB * FE_END);
+#[cfg(feature = "nnue_halfkpe9")]
+const _: () = assert!(NUM_FEATURES == SQ_NB * FE_END * 9);
 
-/// A single active input-feature index into the `HalfKA_hm2` feature space.
+/// A single row index in the selected feature transformer.
 pub type FeatureIndex = u32;
 
 /// The feature-space origin the reference initialises empty piece slots to
@@ -88,22 +104,29 @@ const SQ_NB: usize = Square::COUNT;
 /// so a king-plane is `FE_END + 81` wide.
 // Manaka's shapes cross nothing on a king plane, so outside the tests they
 // never read it.
-#[cfg(any(test, not(feature = "sym")))]
+#[cfg(any(test, not(any(feature = "sym", feature = "nnue_halfkpe9"))))]
 const E_KING: usize = FE_END + SQ_NB;
 
 /// Number of distinct mirrored king squares (files 1–5 × 9 ranks).
-#[cfg(feature = "sfnn")]
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
 const SQ_K_COUNT: usize = 5 * 9;
 
-/// Total `HalfKA_hm2` feature dimension, kept equal to
+/// SFNN feature dimension, kept equal to
 /// [`crate::types::NUM_FEATURES`].
-#[cfg(feature = "sfnn")]
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
 pub const FEATURE_DIMENSION: usize = SQ_K_COUNT * E_KING;
+#[cfg(feature = "sfnn_ka2")]
+pub const FEATURE_DIMENSION: usize = E_KING + 2 * SQ_NB;
 
 /// Maximum number of simultaneously active features (`PIECE_NUMBER_NB`). Every
 /// legal shogi position has exactly 40 pieces across board and hands.
-#[cfg(any(feature = "sfnn", feature = "nnue_kp", feature = "sym"))]
+#[cfg(all(
+    any(feature = "sfnn", feature = "nnue_kp", feature = "sym"),
+    not(feature = "sfnn_ka2")
+))]
 pub const MAX_ACTIVE_FEATURES: usize = 40;
+#[cfg(feature = "sfnn_ka2")]
+pub const MAX_ACTIVE_FEATURES: usize = 42;
 
 /// HalfKP stops at `PIECE_NUMBER_KING`.
 ///
@@ -112,7 +135,7 @@ pub const MAX_ACTIVE_FEATURES: usize = 40;
 /// king, so the reference walks thirty-eight and leaves them out. Manaka
 /// numbers forty and points both kings at a padding row, which is the row its
 /// table has and this one does not — see [`crate::types::NUM_FEATURES`].
-#[cfg(feature = "nnue_halfkp")]
+#[cfg(any(feature = "nnue_halfkp", feature = "nnue_halfkpe9"))]
 pub const MAX_ACTIVE_FEATURES: usize = 38;
 
 /// The seven piece kinds that can sit in a hand, in `BonaPiece` plane order.
@@ -139,7 +162,7 @@ pub(crate) fn from_persp(sq: Square, persp: Color) -> Square {
 
 /// The `hm` trigger: mirror when the (perspective-relative) king sits on files
 /// 6–9, i.e. file index `>= 5`. Matches the C++ `sq_k >= SQ_61` test.
-#[cfg(feature = "sfnn")]
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
 #[inline]
 fn needs_mirror(king_sq_persp: Square) -> bool {
     king_sq_persp.file() >= 5
@@ -202,6 +225,13 @@ pub(crate) fn board_plane(kind: PieceKind, promoted: bool, is_friend: bool) -> u
     if is_friend { friend } else { enemy }
 }
 
+/// [`board_plane`] for `const` tables (the progress sum builds one per piece code).
+#[cfg(not(feature = "sym"))]
+pub(crate) const fn board_plane_const(kind: PieceKind, promoted: bool, is_friend: bool) -> usize {
+    let (friend, enemy) = BOARD_PLANE[kind.index()][promoted as usize];
+    if is_friend { friend } else { enemy }
+}
+
 /// Friend/enemy hand-plane base for a held piece kind. Kings are never held in
 /// hand, so passing one is a caller bug.
 #[inline]
@@ -212,7 +242,7 @@ pub(crate) fn hand_plane(kind: PieceKind, is_friend: bool) -> usize {
 }
 
 /// Combine the mirrored king code with a plane-adjusted piece code.
-#[cfg(feature = "sfnn")]
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
 #[inline]
 fn encode_feature(sq_k_code: usize, p_adj: usize) -> FeatureIndex {
     debug_assert!(sq_k_code < SQ_K_COUNT);
@@ -223,7 +253,11 @@ fn encode_feature(sq_k_code: usize, p_adj: usize) -> FeatureIndex {
 }
 
 /// Locate `color`'s king.
-#[cfg(any(feature = "nnue_halfkp", feature = "sym_halfkp"))]
+#[cfg(any(
+    feature = "nnue_halfkp",
+    feature = "nnue_halfkpe9",
+    feature = "sym_halfkp"
+))]
 #[inline]
 fn encode_feature(sq_k_code: usize, p_adj: usize) -> FeatureIndex {
     debug_assert!(sq_k_code < SQ_NB);
@@ -232,7 +266,7 @@ fn encode_feature(sq_k_code: usize, p_adj: usize) -> FeatureIndex {
     debug_assert!(idx < NUM_FEATURES);
     idx as FeatureIndex
 }
-#[cfg(any(feature = "nnue_kp", feature = "sym_kp"))]
+#[cfg(any(feature = "nnue_kp", feature = "sym_kp", feature = "sfnn_ka2"))]
 #[inline]
 fn encode_feature(_sq_k_code: usize, p_adj: usize) -> FeatureIndex {
     debug_assert!(p_adj < NUM_FEATURES);
@@ -241,20 +275,24 @@ fn encode_feature(_sq_k_code: usize, p_adj: usize) -> FeatureIndex {
 
 /// The king code pieces are crossed on, and whether the board is mirrored to
 /// keep that king on the left five files.
-#[cfg(feature = "sfnn")]
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
 fn king_code(pos: &Position, perspective: Color) -> (usize, bool) {
     let own = from_persp(king_square(pos, perspective), perspective);
     let mirror = needs_mirror(own);
     (mirror_if_needed(own, mirror).index() as usize, mirror)
 }
-#[cfg(any(feature = "nnue_halfkp", feature = "sym_halfkp"))]
+#[cfg(any(
+    feature = "nnue_halfkp",
+    feature = "nnue_halfkpe9",
+    feature = "sym_halfkp"
+))]
 fn king_code(pos: &Position, perspective: Color) -> (usize, bool) {
     (
         from_persp(king_square(pos, perspective), perspective).index() as usize,
         false,
     )
 }
-#[cfg(any(feature = "nnue_kp", feature = "sym_kp"))]
+#[cfg(any(feature = "nnue_kp", feature = "sym_kp", feature = "sfnn_ka2"))]
 fn king_code(_pos: &Position, _perspective: Color) -> (usize, bool) {
     (0, false)
 }
@@ -265,18 +303,30 @@ fn king_code(_pos: &Position, _perspective: Color) -> (usize, bool) {
 /// Above the piece-code level because not every shape's king lands somewhere
 /// `encode_feature` can reach: Manaka's HalfKP points both kings at a padding
 /// row past the end of the crossed table, which is an index and not a plane.
-#[cfg(feature = "sfnn")]
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
 #[inline]
 fn king_feature(_is_friend: bool, sq_code: usize, sq_k_code: usize) -> Option<FeatureIndex> {
     Some(encode_feature(sq_k_code, FE_END + sq_code))
 }
+#[cfg(feature = "sfnn_ka2")]
+#[inline]
+fn king_feature(_is_friend: bool, sq_code: usize, _sq_k_code: usize) -> Option<FeatureIndex> {
+    Some((FE_END + sq_code) as FeatureIndex)
+}
+
+#[cfg(feature = "sfnn_ka2")]
+#[inline]
+fn ka2_side_king_feature(is_friend: bool, sq_code: usize) -> FeatureIndex {
+    (E_KING + if is_friend { 0 } else { SQ_NB } + sq_code) as FeatureIndex
+}
+
 #[cfg(any(feature = "nnue_kp", feature = "sym_kp"))]
 #[inline]
 fn king_feature(is_friend: bool, sq_code: usize, sq_k_code: usize) -> Option<FeatureIndex> {
     let side = if is_friend { 0 } else { SQ_NB };
     Some(encode_feature(sq_k_code, FE_END + side + sq_code))
 }
-#[cfg(feature = "nnue_halfkp")]
+#[cfg(any(feature = "nnue_halfkp", feature = "nnue_halfkpe9"))]
 #[inline]
 fn king_feature(_is_friend: bool, _sq_code: usize, _sq_k_code: usize) -> Option<FeatureIndex> {
     None
@@ -293,7 +343,10 @@ fn king_feature(_is_friend: bool, _sq_code: usize, _sq_k_code: usize) -> Option<
 /// # Panics
 /// Panics if `color` has no king: every position fed to the evaluator must have
 /// both, as the reference's `pos.king_square` contract requires.
-#[cfg(any(test, not(any(feature = "nnue_kp", feature = "sym_kp"))))]
+#[cfg(any(
+    test,
+    not(any(feature = "nnue_kp", feature = "sym_kp", feature = "sfnn_ka2"))
+))]
 pub(crate) fn king_square(pos: &Position, color: Color) -> Square {
     pos.king_square(color)
         .unwrap_or_else(|| panic!("position has no {color:?} king"))
@@ -314,14 +367,14 @@ fn king_square_scan(pos: &Position, color: Color) -> Square {
     panic!("position has no {color:?} king");
 }
 
-/// Active `HalfKA_hm2` feature indices for one `perspective` of `pos`: one per
-/// board piece, one per held-piece instance, then `BONA_PIECE_ZERO` padding for
-/// every empty piece slot. Always exactly [`MAX_ACTIVE_FEATURES`] indices, each
+/// Active feature indices for one perspective: board pieces, held-piece
+/// instances and `BONA_PIECE_ZERO` padding for empty piece slots.
+/// K-A2 also emits one side-specific feature for each king. Always exactly [`MAX_ACTIVE_FEATURES`] indices, each
 /// `< FEATURE_DIMENSION`, with the padding features the only duplicates.
 ///
 /// The padding is load-bearing. The reference iterates a *fixed* 40 piece-number
 /// slots and initialises every unused one to `BONA_PIECE_ZERO`, so each absent
-/// piece contributes the feature `E_KING * sq_k_code + 0`. The accumulator sums
+/// piece contributes the zero feature in its bucket. The accumulator sums
 /// feature columns, so those repeated zero-features shift the result: omitting
 /// them diverges from ground truth on any sparse position.
 ///
@@ -370,13 +423,31 @@ fn scan_active(
     perspective: Color,
     sq_k_code: usize,
     mirror: bool,
+    emit: impl FnMut(FeatureIndex),
+) {
+    #[cfg(not(feature = "nnue_halfkpe9"))]
+    let block = |_| 0;
+    #[cfg(feature = "nnue_halfkpe9")]
+    let counts = AttackCounts::of(pos);
+    #[cfg(feature = "nnue_halfkpe9")]
+    let block = |sq| counts.first_row(perspective, sq);
+    scan_active_in_blocks(pos, perspective, sq_k_code, mirror, block, emit);
+}
+
+/// [`scan_active`], with the feature of a piece on the board moved up by `block` of its square:
+/// zero but in HalfKPE9, whose table is nine HalfKP blocks. Hand pieces stay in the first.
+#[inline(always)]
+fn scan_active_in_blocks(
+    pos: &Position,
+    perspective: Color,
+    sq_k_code: usize,
+    mirror: bool,
+    block: impl Fn(Square) -> FeatureIndex,
     mut emit: impl FnMut(FeatureIndex),
 ) {
-    for index in 0..Square::COUNT as u8 {
-        let sq = Square::from_index(index).expect("index < Square::COUNT is valid");
-        let Some(piece) = pos.board().get(sq) else {
-            continue;
-        };
+    let board = pos.board();
+    for sq in board.occupied().squares() {
+        let piece = board.get(sq).expect("occupied square holds a piece");
         let is_friend = piece.color == perspective;
         let sq_persp = mirror_if_needed(from_persp(sq, perspective), mirror);
         let sq_code = sq_persp.index() as usize;
@@ -386,10 +457,12 @@ fn scan_active(
             if let Some(feature) = king_feature(is_friend, sq_code, sq_k_code) {
                 emit(feature);
             }
+            #[cfg(feature = "sfnn_ka2")]
+            emit(ka2_side_king_feature(is_friend, sq_code));
             continue;
         }
         let p_adj = board_plane(piece.kind, piece.promoted, is_friend) + sq_code;
-        emit(encode_feature(sq_k_code, p_adj));
+        emit(encode_feature(sq_k_code, p_adj) + block(sq));
     }
 
     // The k-th held piece of a kind lands at `base + k`.
@@ -427,7 +500,11 @@ pub fn requires_full_refresh(mv: Move, perspective: Color) -> bool {
     // A KP index does not embed the own king at all (`king_code` is a constant
     // there and the kings are ordinary features of the shared king plane), so
     // there a king move is an add/sub like any other.
-    const INDEX_EMBEDS_KING: bool = !cfg!(any(feature = "nnue_kp", feature = "sym_kp"));
+    const INDEX_EMBEDS_KING: bool = !cfg!(any(
+        feature = "nnue_kp",
+        feature = "sym_kp",
+        feature = "sfnn_ka2"
+    ));
     if !INDEX_EMBEDS_KING || mv.is_drop() {
         return false;
     }
@@ -436,147 +513,13 @@ pub fn requires_full_refresh(mv: Move, perspective: Color) -> bool {
     piece.kind == PieceKind::King && piece.color == perspective
 }
 
-/// Offsets a feature can have within one own-king bucket: every shape's index
-/// is `bucket_base + offset` with the offset below this (`encode_feature` adds
-/// `p_adj < FE_END + 2 * SQ_NB` to a base that depends only on the own king).
-#[cfg(not(feature = "sym"))]
-const BUCKET_FEATURES: usize = FE_END + 2 * SQ_NB;
-#[cfg(not(feature = "sym"))]
-const BUCKET_WORDS: usize = BUCKET_FEATURES.div_ceil(64);
-#[cfg(not(feature = "sym"))]
-const _: () = assert!(E_KING <= BUCKET_FEATURES);
-
-/// The active-feature multiset of one position and perspective, as a bitset over
-/// the offsets within its own-king bucket, plus the count of padding copies.
-///
-/// The multiset difference of two such sets is a few word operations, where the
-/// list form had to sort both lists first. That is possible because the only
-/// repeated feature is the `BONA_PIECE_ZERO` padding (see
-/// [`active_features`]), which is offset `0` and counted rather than stored; a
-/// real feature never has offset `0`, and no two real ones coincide.
-///
-/// Only two sets from the **same bucket** (same perspective and own-king
-/// square, hence the same `base`) can be compared, which is exactly how the
-/// finny table uses them.
-#[cfg(not(feature = "sym"))]
-#[derive(Clone, Debug)]
-pub(crate) struct FeatureSet {
-    bits: [u64; BUCKET_WORDS],
-    /// Index of offset `0`: the bucket's `BONA_PIECE_ZERO` feature.
-    base: FeatureIndex,
-    /// Copies of the offset-`0` padding feature in the multiset.
-    padding: u32,
-}
-
-#[cfg(not(feature = "sym"))]
-impl FeatureSet {
-    pub(crate) fn new() -> Self {
-        FeatureSet {
-            bits: [0; BUCKET_WORDS],
-            base: 0,
-            padding: 0,
-        }
-    }
-
-    /// Overwrite `self` with the multiset [`active_features`] would list for
-    /// `pos` and `perspective`.
-    ///
-    /// # Panics
-    /// Panics if `pos` is missing `perspective`'s king, or (an invariant
-    /// violation) if a feature falls outside its bucket's offset range.
-    pub(crate) fn fill(&mut self, pos: &Position, perspective: Color) {
-        let (sq_k_code, mirror) = king_code(pos, perspective);
-        let base = encode_feature(sq_k_code, BONA_PIECE_ZERO);
-        let bits = &mut self.bits;
-        *bits = [0; BUCKET_WORDS];
-        let mut real = 0usize;
-        scan_active(pos, perspective, sq_k_code, mirror, |feature| {
-            // An index below `base` wraps to a huge offset and trips the bounds
-            // check below rather than setting a wrong bit.
-            let offset = feature.wrapping_sub(base) as usize;
-            debug_assert!(offset != 0, "a real feature coincides with the padding");
-            debug_assert_eq!(
-                bits[offset / 64] >> (offset % 64) & 1,
-                0,
-                "two real features coincide"
-            );
-            bits[offset / 64] |= 1u64 << (offset % 64);
-            real += 1;
-        });
-        debug_assert!(real <= MAX_ACTIVE_FEATURES);
-        self.base = base;
-        self.padding = MAX_ACTIVE_FEATURES.saturating_sub(real) as u32;
-    }
-
-    /// The multiset as an ascending list, padding first -- the order
-    /// [`changed_indices_into`] works in.
-    #[cfg(test)]
-    pub(crate) fn to_indices(&self) -> Vec<FeatureIndex> {
-        let mut out = vec![self.base; self.padding as usize];
-        for (word_index, &word) in self.bits.iter().enumerate() {
-            let mut word = word;
-            while word != 0 {
-                let offset = word_index * 64 + word.trailing_zeros() as usize;
-                out.push(self.base + offset as FeatureIndex);
-                word &= word - 1;
-            }
-        }
-        out
-    }
-}
-
-/// Multiset difference of two [`FeatureSet`]s of the same bucket:
-/// `removed = before - after`, `added = after - before`. Both come out in
-/// ascending index order with the padding first, which is exactly what
-/// [`changed_indices_into`] returns for the two equivalent lists, so a caller
-/// can swap one for the other without the result changing in any way.
-///
-/// # Panics
-/// Panics if the sets are from different buckets.
-#[cfg(not(feature = "sym"))]
-pub(crate) fn diff_feature_sets(
-    before: &FeatureSet,
-    after: &FeatureSet,
-    removed: &mut Vec<FeatureIndex>,
-    added: &mut Vec<FeatureIndex>,
-) {
-    assert_eq!(
-        before.base, after.base,
-        "feature sets from different buckets"
-    );
-    removed.clear();
-    added.clear();
-    let base = before.base;
-    for _ in after.padding..before.padding {
-        removed.push(base);
-    }
-    for _ in before.padding..after.padding {
-        added.push(base);
-    }
-    for word_index in 0..BUCKET_WORDS {
-        let (b, a) = (before.bits[word_index], after.bits[word_index]);
-        let mut gone = b & !a;
-        let mut new = a & !b;
-        while gone != 0 {
-            let offset = word_index * 64 + gone.trailing_zeros() as usize;
-            removed.push(base + offset as FeatureIndex);
-            gone &= gone - 1;
-        }
-        while new != 0 {
-            let offset = word_index * 64 + new.trailing_zeros() as usize;
-            added.push(base + offset as FeatureIndex);
-            new &= new - 1;
-        }
-    }
-}
-
 /// Multiset difference of two active-feature lists: `(removed, added)` such
 /// that applying them to the `before` multiset yields `after`.
 ///
 /// The inputs carry their `BONA_PIECE_ZERO` padding, but a legal move conserves
 /// total piece count, so for any perspective updated incrementally the padding
 /// multiplicity is equal on both sides and cancels.
-#[cfg(any(test, not(feature = "sym")))]
+#[cfg(any(test, not(any(feature = "sym", feature = "nnue_halfkpe9"))))]
 pub(crate) fn changed_indices(
     before: &[FeatureIndex],
     after: &[FeatureIndex],
@@ -588,7 +531,7 @@ pub(crate) fn changed_indices(
 
 /// Reusable buffers for [`changed_indices_into`], owned by the finny-table cache
 /// so that a cached rebuild allocates nothing.
-#[cfg(any(test, not(feature = "sym")))]
+#[cfg(any(test, not(any(feature = "sym", feature = "nnue_halfkpe9"))))]
 #[derive(Debug, Default)]
 pub(crate) struct DiffScratch {
     sorted_before: Vec<FeatureIndex>,
@@ -601,7 +544,7 @@ pub(crate) struct DiffScratch {
 
 /// [`changed_indices`] writing into caller-owned buffers. This is the single
 /// implementation; `changed_indices` is a thin allocating wrapper.
-#[cfg(any(test, not(feature = "sym")))]
+#[cfg(any(test, not(any(feature = "sym", feature = "nnue_halfkpe9"))))]
 pub(crate) fn changed_indices_into(
     before: &[FeatureIndex],
     after: &[FeatureIndex],
@@ -644,310 +587,57 @@ pub(crate) fn changed_indices_into(
     added.extend_from_slice(&sorted_after[j..]);
 }
 
-// The hot search path cannot afford [`active_features`]'s full 40-slot scan and
-// merge at every `do_move`, so the reference instead tracks the handful of
-// "dirty" pieces a move touches and rewrites only their feature columns.
-// [`MoveDelta::from_move`] reads those straight off the move and the pre-move
-// position.
-//
-// The result is bit-exact, not approximate: the only `active_features` entries
-// that differ between the pre- and post-move positions are exactly these dirty
-// pieces, every legal move conserving the total piece count so that the
-// `BONA_PIECE_ZERO` padding multiplicity cancels.
-
-/// One board or hand slot a move touches, in a perspective-independent form.
-#[derive(Clone, Copy)]
-enum Dirty {
-    /// A piece sitting on `sq` (a king is encoded via the shared king plane).
-    Board { sq: Square, piece: Piece },
-    /// The `count`-th (1-based) held piece of `kind` in `color`'s hand.
-    Hand {
-        color: Color,
-        kind: PieceKind,
-        count: usize,
-    },
-}
-
-impl Dirty {
-    /// Encode this slot into the feature index for `persp`, whose own-king code
-    /// is `(sq_k_code, mirror)`.
-    #[inline]
-    fn encode(self, persp: Color, sq_k_code: usize, mirror: bool) -> Option<FeatureIndex> {
-        match self {
-            Dirty::Board { sq, piece } => {
-                let sq_code = mirror_if_needed(from_persp(sq, persp), mirror).index() as usize;
-                if piece.kind == PieceKind::King {
-                    return king_feature(piece.color == persp, sq_code, sq_k_code);
-                }
-                let p_adj = board_plane(piece.kind, piece.promoted, piece.color == persp) + sq_code;
-                Some(encode_feature(sq_k_code, p_adj))
-            }
-            Dirty::Hand { color, kind, count } => Some(encode_feature(
-                sq_k_code,
-                hand_plane(kind, color == persp) + count,
-            )),
-        }
-    }
-}
-
-/// The add/sub feature delta for one perspective across a move. At most two
-/// columns change per side, so the lists are fixed two-slot arrays.
-///
-/// Plain data, written field by field and read back field by field at the same
-/// width. It used to be built zero-initialised, counted in `usize`s, wrapped in
-/// an `Option` and moved by value, and the compiled code copied it with 32-byte
-/// vector moves out of a stack slot that had just been written with 4-byte
-/// stores -- a load spanning several recent stores cannot be store-forwarded
-/// (the old profile's hottest instructions in `from_move` were exactly those
-/// loads).
-#[derive(Clone, Copy)]
-pub struct PerspectiveDelta {
-    removed: [FeatureIndex; 2],
-    added: [FeatureIndex; 2],
-    n_removed: u8,
-    n_added: u8,
-    /// This perspective's own king moved: no add/sub delta exists and its half
-    /// must be rebuilt from scratch.
-    rebuild: bool,
-}
-
-impl PerspectiveDelta {
-    /// The marker for a half that is rebuilt rather than updated.
-    const REBUILD: PerspectiveDelta = PerspectiveDelta {
-        removed: [0; 2],
-        added: [0; 2],
-        n_removed: 0,
-        n_added: 0,
-        rebuild: true,
-    };
-
-    /// Feature columns to subtract from the pre-move accumulator half.
-    #[inline]
-    pub fn removed(&self) -> &[FeatureIndex] {
-        &self.removed[..self.n_removed as usize]
-    }
-
-    /// Feature columns to add to the pre-move accumulator half.
-    #[inline]
-    pub fn added(&self) -> &[FeatureIndex] {
-        &self.added[..self.n_added as usize]
-    }
-}
-
-/// The per-perspective feature delta a move induces, computed straight from the
-/// pre-move position without the [`active_features`] scan.
-#[derive(Clone, Copy)]
-pub struct MoveDelta {
-    halves: [PerspectiveDelta; Color::COUNT],
-}
-
-impl MoveDelta {
-    /// This move's delta for `perspective`, or `None` if that perspective's own
-    /// king moved and its half must be refreshed from scratch.
-    #[inline]
-    pub fn half(&self, perspective: Color) -> Option<&PerspectiveDelta> {
-        let half = &self.halves[perspective.index()];
-        if half.rebuild { None } else { Some(half) }
-    }
-
-    /// Compute the delta for `mv` from the **pre-move** `pos`, which is not
-    /// mutated.
-    ///
-    /// # Panics
-    /// Panics if a non-drop move has no piece on its origin square, or if an
-    /// incrementally-updated perspective is missing its king.
-    #[inline]
-    pub fn from_move(pos: &Position, mv: Move) -> MoveDelta {
-        let mover = pos.side_to_move();
-        let to = mv.to_sq();
-
-        // The three shapes a move can take are spelled out so that each
-        // `assemble` sees its slots, and their arities, as constants.
-        if mv.is_drop() {
-            // The top held slot leaves the hand and an unpromoted board piece
-            // appears at `to`.
-            let kind = mv.dropped_piece_kind();
-            let count = pos.hand(mover).count(kind) as usize;
-            return Self::assemble(
-                pos,
-                mv,
-                [Dirty::Hand {
-                    color: mover,
-                    kind,
-                    count,
-                }],
-                [Dirty::Board {
-                    sq: to,
-                    piece: Piece::new(kind, mover),
-                }],
-            );
-        }
-
-        let from = mv.from_sq();
-        // The `Move` encoding already carries the moving piece, so there is no
-        // need to re-read the board. `before` undoes any promotion.
-        let after = mv.moved_piece_after();
-        let before = if mv.is_promote() {
-            Piece {
-                promoted: false,
-                ..after
-            }
-        } else {
-            after
-        };
-        debug_assert_eq!(
-            pos.board().get(from),
-            Some(before),
-            "Move encoding disagrees with the board on the mover at {from:?}",
-        );
-        let lifted = Dirty::Board {
-            sq: from,
-            piece: before,
-        };
-        let placed = Dirty::Board {
-            sq: to,
-            piece: after,
-        };
-
-        match pos.board().get(to) {
-            None => Self::assemble(pos, mv, [lifted], [placed]),
-            // The victim leaves the board and enters the mover's hand as its
-            // unpromoted kind, at the next count slot.
-            Some(captured) => {
-                let base = captured.kind;
-                let count = pos.hand(mover).count(base) as usize + 1;
-                Self::assemble(
-                    pos,
-                    mv,
-                    [
-                        lifted,
-                        Dirty::Board {
-                            sq: to,
-                            piece: captured,
-                        },
-                    ],
-                    [
-                        placed,
-                        Dirty::Hand {
-                            color: mover,
-                            kind: base,
-                            count,
-                        },
-                    ],
-                )
-            }
-        }
-    }
-
-    /// Encode the dirty slots for both perspectives.
-    #[inline(always)]
-    fn assemble<const R: usize, const A: usize>(
-        pos: &Position,
-        mv: Move,
-        removed: [Dirty; R],
-        added: [Dirty; A],
-    ) -> MoveDelta {
-        MoveDelta {
-            halves: [
-                Self::encode_half(pos, mv, Color::Black, &removed, &added),
-                Self::encode_half(pos, mv, Color::White, &removed, &added),
-            ],
-        }
-    }
-
-    #[inline(always)]
-    fn encode_half<const R: usize, const A: usize>(
-        pos: &Position,
-        mv: Move,
-        persp: Color,
-        removed: &[Dirty; R],
-        added: &[Dirty; A],
-    ) -> PerspectiveDelta {
-        if requires_full_refresh(mv, persp) {
-            return PerspectiveDelta::REBUILD;
-        }
-        // The perspective's own king did not move, so its `(sq_k_code,
-        // mirror)` is the same pre- and post-move; read it from `pos`.
-        //
-        // Through `king_code`, not `needs_mirror` spelled out again: which
-        // king code a shape crosses its pieces on, and whether it mirrors
-        // at all, is exactly what differs between the feature sets. This
-        // used to recompute the `hm` mirror unconditionally, so the KP
-        // shapes -- whose `king_code` is `(0, false)` and whose
-        // `active_features` therefore never mirrors -- got a delta whose
-        // squares were file-mirrored whenever that perspective's king stood
-        // on files 6-9. The incremental accumulator then walked away from a
-        // full refresh, silently, from that move on.
-        let (sq_k_code, mirror) = king_code(pos, persp);
-
-        let mut pd = PerspectiveDelta {
-            removed: [0; 2],
-            added: [0; 2],
-            n_removed: 0,
-            n_added: 0,
-            rebuild: false,
-        };
-        // A slot that encodes to nothing is dropped rather than counted.
-        // Only HalfKP produces one, and only for a king -- whose move that
-        // space answers with a full refresh anyway.
-        for d in removed {
-            if let Some(index) = d.encode(persp, sq_k_code, mirror) {
-                pd.removed[pd.n_removed as usize] = index;
-                pd.n_removed += 1;
-            }
-        }
-        for d in added {
-            if let Some(index) = d.encode(persp, sq_k_code, mirror) {
-                pd.added[pd.n_added as usize] = index;
-                pd.n_added += 1;
-            }
-        }
-        pd
-    }
-}
-
 #[cfg(test)]
+#[allow(unused_imports, dead_code)]
 mod tests {
     use super::*;
     use attic_state::{parse_sfen, parse_usi_move};
     use std::collections::HashSet;
 
-    const STARTPOS: &str = "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
+    pub(super) const STARTPOS: &str =
+        "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1";
     // Sparse and hand-heavy: 6 board pieces and 6 held ones.
-    const DROP_HEAVY: &str = "k8/1P7/G8/1N2P4/9/9/9/9/8K b 2PG2pg 1";
+    pub(super) const DROP_HEAVY: &str = "k8/1P7/G8/1N2P4/9/9/9/9/8K b 2PG2pg 1";
 
     /// Startpos puts forty pieces on distinct squares, so the list carries
     /// forty distinct features — except under Manaka's HalfKP, where both kings
     /// land on the one padding row it appends and the duplicate is deliberate.
     #[cfg(not(feature = "sym_halfkp"))]
-    const DISTINCT_AT_STARTPOS: usize = MAX_ACTIVE_FEATURES;
+    pub(super) const DISTINCT_AT_STARTPOS: usize = MAX_ACTIVE_FEATURES;
     #[cfg(feature = "sym_halfkp")]
-    const DISTINCT_AT_STARTPOS: usize = MAX_ACTIVE_FEATURES - 1;
+    pub(super) const DISTINCT_AT_STARTPOS: usize = MAX_ACTIVE_FEATURES - 1;
 
     /// How many distinct feature values those twelve pieces produce. The two
     /// that move between shapes are the kings: YaneuraOu's HalfKP has no row
     /// for them at all, and Manaka's HalfKP sends both to the same padding row.
-    #[cfg(not(any(feature = "nnue_halfkp", feature = "sym_halfkp")))]
-    const DISTINCT_REAL_IN_DROP_HEAVY: usize = 12;
-    #[cfg(feature = "nnue_halfkp")]
-    const DISTINCT_REAL_IN_DROP_HEAVY: usize = 10;
+    #[cfg(not(any(
+        feature = "nnue_halfkp",
+        feature = "nnue_halfkpe9",
+        feature = "sym_halfkp",
+        feature = "sfnn_ka2"
+    )))]
+    pub(super) const DISTINCT_REAL_IN_DROP_HEAVY: usize = 12;
+    #[cfg(feature = "sfnn_ka2")]
+    pub(super) const DISTINCT_REAL_IN_DROP_HEAVY: usize = 14;
+    #[cfg(any(feature = "nnue_halfkp", feature = "nnue_halfkpe9"))]
+    pub(super) const DISTINCT_REAL_IN_DROP_HEAVY: usize = 10;
     #[cfg(feature = "sym_halfkp")]
-    const DISTINCT_REAL_IN_DROP_HEAVY: usize = 11;
+    pub(super) const DISTINCT_REAL_IN_DROP_HEAVY: usize = 11;
 
-    fn sorted(list: &[FeatureIndex]) -> Vec<FeatureIndex> {
+    pub(super) fn sorted(list: &[FeatureIndex]) -> Vec<FeatureIndex> {
         let mut v = list.to_vec();
         v.sort_unstable();
         v
     }
 
-    fn distinct(list: &[FeatureIndex]) -> usize {
+    pub(super) fn distinct(list: &[FeatureIndex]) -> usize {
         list.iter().copied().collect::<HashSet<_>>().len()
     }
 
     // Against `NUM_FEATURES`, the width of the transformer's weight table, and
     // not `FEATURE_DIMENSION`, which is `HalfKA_hm2`'s crossed size and is far
     // wider than the table the KP shapes actually index.
-    fn assert_in_bounds(list: &[FeatureIndex]) {
+    pub(super) fn assert_in_bounds(list: &[FeatureIndex]) {
         for &idx in list {
             assert!(
                 (idx as usize) < NUM_FEATURES,
@@ -962,8 +652,8 @@ mod tests {
     /// Only `HalfKA_hm2` canonicalizes on the mirror; K, P and HalfKP all
     /// number the squares absolutely, so a mirrored position is simply a
     /// different position to them.
-    #[cfg(feature = "sfnn")]
-    fn mirror_position(pos: &Position) -> Position {
+    #[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
+    pub(super) fn mirror_position(pos: &Position) -> Position {
         let mut mirrored = Position::empty();
         for index in 0..Square::COUNT as u8 {
             let sq = Square::from_index(index).unwrap();
@@ -1008,7 +698,7 @@ mod tests {
         // `FEATURE_DIMENSION` is the crossed `HalfKA_hm2` table, so only that
         // shape's `NUM_FEATURES` is it. The other three size their tables in
         // `types.rs`, and `num_features_matches_shape` there pins each one.
-        #[cfg(feature = "sfnn")]
+        #[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
         {
             assert_eq!(FEATURE_DIMENSION, NUM_FEATURES);
             assert_eq!(FEATURE_DIMENSION, SQ_K_COUNT * E_KING);
@@ -1034,7 +724,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "sfnn")]
+    #[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
     #[test]
     fn startpos_both_kings_share_one_plane() {
         let pos = parse_sfen(STARTPOS).unwrap();
@@ -1165,7 +855,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "sfnn")]
+    #[cfg(all(feature = "sfnn", not(feature = "sfnn_ka2")))]
     #[test]
     fn mirror_property_preserves_feature_set() {
         // Both kings sit off the centre file, so the mirror flag flips between
@@ -1185,7 +875,7 @@ mod tests {
 
     /// Reconstruct the `after` multiset from `before + added - removed`, an
     /// independent oracle for [`changed_indices`].
-    fn apply_multiset(
+    pub(super) fn apply_multiset(
         before: &[FeatureIndex],
         removed: &[FeatureIndex],
         added: &[FeatureIndex],
@@ -1214,7 +904,7 @@ mod tests {
     /// Diff the pre- and post-move feature lists for a perspective, as the
     /// accumulator does, and confirm the delta reconstructs the post-move
     /// multiset.
-    fn check_diff_invariant(sfen: &str, usi: &str) {
+    pub(super) fn check_diff_invariant(sfen: &str, usi: &str) {
         let mut pos = parse_sfen(sfen).unwrap();
         let mv = parse_usi_move(usi, &pos).unwrap();
         for persp in [Color::Black, Color::White] {
@@ -1242,7 +932,11 @@ mod tests {
         let king_move = parse_usi_move("5i5h", &pos).unwrap();
         // Where the index embeds the own king the mover's half rebuilds; where
         // it does not (KP) a king move is an ordinary add/sub.
-        let embeds_king = !cfg!(any(feature = "nnue_kp", feature = "sym_kp"));
+        let embeds_king = !cfg!(any(
+            feature = "nnue_kp",
+            feature = "sym_kp",
+            feature = "sfnn_ka2"
+        ));
         assert_eq!(requires_full_refresh(king_move, Color::Black), embeds_king);
         assert!(!requires_full_refresh(king_move, Color::White));
 
@@ -1279,7 +973,7 @@ mod tests {
     /// than taking it from `king_code`, so under a shape that does not mirror,
     /// a perspective whose own king stood on files 6 to 9 accumulated
     /// file-mirrored columns and never came back.
-    fn check_move_delta_invariant(sfen: &str, usi: &str) {
+    pub(super) fn check_move_delta_invariant(sfen: &str, usi: &str) {
         let mut pos = parse_sfen(sfen).unwrap();
         let mv = parse_usi_move(usi, &pos).unwrap();
 
@@ -1305,6 +999,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "nnue_halfkpe9"))]
     #[test]
     fn move_delta_reconstructs_after_for_all_move_types() {
         // Quiet, capture, drop, promotion, capture-promotion, king move.
@@ -1315,170 +1010,8 @@ mod tests {
         check_move_delta_invariant("4k4/2p6/9/9/9/9/9/1B7/4K4 b - 1", "8h7b+");
         check_move_delta_invariant(STARTPOS, "5i5h");
     }
-
-    /// Every legal move of a spread of positions, not a hand-picked few: both
-    /// sides to move, hands full and empty, promoted pieces, drops, captures
-    /// (including a capture of a promoted piece), promotions and king moves.
-    /// Each is held against the `active_features` scan by the same invariant.
-    ///
-    /// Every position must be legal for the side it names: with the other king
-    /// en prise the generator offers to capture it, and the shapes that read
-    /// the king square (HalfKP, SFNN) then panic on a position with no king.
-    #[test]
-    fn move_delta_reconstructs_after_for_every_legal_move() {
-        let positions = [
-            STARTPOS,
-            DROP_HEAVY,
-            "lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL w - 1",
-            "pnsg1k2l/l1rg2s2/+P1p3n1p/Pp2pp3/L2p2pp1/1B2P2P1/NP1PGPPRP/3S1K2L/3G1S1N1 b B 55",
-            "pnsg1k2l/l1rg2s2/+P1p3n1p/Pp2pp3/L2p2pp1/1B2P2P1/NP1PGPPRP/3S1K2L/3G1S1N1 w B 56",
-            "4k4/2pP5/9/3+r5/9/6+b2/9/1R1+B5/4K4 b 2G2S2N2L8Pgsnl 1",
-            "4k4/2pP5/9/3+r5/9/6+b2/9/1R1+B5/4K4 w 2G2S2N2L8Pgsnl 1",
-            "k8/9/9/9/9/9/9/9/8K b RB2G2S2N2L9Prb2g2s2n2l9p 1",
-            "1k7/9/9/9/9/9/9/9/7K1 w 3P3p 1",
-        ];
-        let mut checked = 0;
-        for sfen in positions {
-            let pos = parse_sfen(sfen).unwrap();
-            let mut moves = Vec::new();
-            pos.generate_legal_all(&mut moves);
-            assert!(!moves.is_empty(), "no legal moves in {sfen}");
-            for mv in moves {
-                check_move_delta_invariant(sfen, &attic_state::format_usi_move(mv));
-                checked += 1;
-            }
-        }
-        assert!(checked > 600, "only {checked} moves were checked");
-    }
-
-    /// The bitset difference is the sorted-merge difference, element for element
-    /// and in the same order -- on real games (full 40-piece positions, same
-    /// bucket revisited many times) and on sparse positions, where the padding
-    /// count differs between the two sides.
-    #[cfg(not(feature = "sym"))]
-    #[test]
-    fn feature_set_diff_equals_the_sorted_merge() {
-        use std::collections::HashMap;
-
-        fn check(persp: Color, before: &Position, after: &Position, what: &str) {
-            let (kb, ka) = (before.king_square(persp), after.king_square(persp));
-            assert_eq!(kb, ka, "test bug: not the same bucket");
-            let (list_b, list_a) = (
-                active_features(before, persp),
-                active_features(after, persp),
-            );
-            let (want_removed, want_added) = changed_indices(&list_b, &list_a);
-
-            let (mut set_b, mut set_a) = (FeatureSet::new(), FeatureSet::new());
-            set_b.fill(before, persp);
-            set_a.fill(after, persp);
-            assert_eq!(set_b.to_indices(), sorted(&list_b), "{what}: before set");
-            assert_eq!(set_a.to_indices(), sorted(&list_a), "{what}: after set");
-
-            let (mut removed, mut added) = (Vec::new(), Vec::new());
-            diff_feature_sets(&set_b, &set_a, &mut removed, &mut added);
-            assert_eq!(removed, want_removed, "{what}: removed");
-            assert_eq!(added, want_added, "{what}: added");
-        }
-
-        // 1. Random games: remember the last position seen per (perspective,
-        // own-king square) and diff against it whenever the bucket recurs.
-        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut next = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        let mut compared = 0;
-        let mut last: HashMap<(usize, u8), Position> = HashMap::new();
-        for _ in 0..30 {
-            let mut pos = parse_sfen(STARTPOS).unwrap();
-            for ply in 0..120 {
-                for persp in [Color::Black, Color::White] {
-                    let king = pos.king_square(persp).unwrap().index();
-                    if let Some(prev) = last.get(&(persp.index(), king)) {
-                        check(persp, prev, &pos, &format!("game ply {ply}"));
-                        compared += 1;
-                    }
-                    last.insert((persp.index(), king), pos.clone());
-                }
-                let mut moves = Vec::new();
-                pos.generate_legal_all(&mut moves);
-                if moves.is_empty() {
-                    break;
-                }
-                let mv = moves[(next() % moves.len() as u64) as usize];
-                let _ = pos.do_move(mv);
-            }
-        }
-        assert!(
-            compared > 500,
-            "only {compared} same-bucket pairs were compared"
-        );
-
-        // 2. Sparse positions with the kings fixed: the padding count differs
-        // (5 pieces vs 12 vs 2), pieces appear and vanish, hands change.
-        let sparse = [
-            "4k4/9/9/9/9/9/9/9/4K4 b - 1",
-            "4k4/9/9/9/9/9/9/9/4K4 b P 1",
-            "4k4/9/9/9/9/9/9/9/4K4 w 3P3p 1",
-            "4k4/2p+P5/9/3+r5/9/6+b2/9/1R1+B5/4K4 w 2G2S2N2L8Pgsnl 1",
-            "4k4/9/4p4/9/9/9/4P4/9/4K4 b 2G 1",
-            "4k4/9/9/9/9/9/9/9/4K4 b RB2G2S2N2L9Prb2g2s2n2l9p 1",
-        ];
-        let positions: Vec<Position> = sparse.iter().map(|f| parse_sfen(f).unwrap()).collect();
-        for persp in [Color::Black, Color::White] {
-            for a in &positions {
-                for b in &positions {
-                    check(persp, a, b, "sparse pair");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn move_delta_holds_with_a_king_off_the_left_five_files() {
-        // Black's king on 8i: file index 7, which is what `needs_mirror` fires
-        // on. Under `HalfKA_hm2` the mirror is real and both sides of this
-        // equality carry it; under K, P and HalfKP there is no mirror, and a
-        // delta that applied one anyway would land on the wrong columns here
-        // and nowhere else. Both kings are covered: White's is on 5a, a file
-        // that mirrors from its own perspective too.
-        check_move_delta_invariant("4k4/9/9/9/9/9/9/9/1K7 b P 1", "P*5e");
-        check_move_delta_invariant("1k7/9/9/9/9/9/9/9/7K1 b P 1", "P*5e");
-
-        // A real position from the KP256 divergence hunt, where the two engines
-        // first disagreed.
-        check_move_delta_invariant(
-            "pnsg1k2l/l1rg2s2/+P1p3n1p/Pp2pp3/L2p2pp1/1B2P2P1/NP1PGPPRP/3S1K2L/3G1S1N1 b B 55",
-            "2f2e",
-        );
-    }
-
-    #[test]
-    fn changed_indices_of_identical_lists_is_empty() {
-        let pos = parse_sfen(STARTPOS).unwrap();
-        let feats = active_features(&pos, Color::Black);
-        let (removed, added) = changed_indices(&feats, &feats);
-        assert!(removed.is_empty() && added.is_empty());
-    }
-
-    #[cfg(feature = "sfnn")]
-    #[test]
-    fn mirror_property_needs_mirror_flag_actually_flips() {
-        // Exactly one of the two positions must trigger the mirror path for each
-        // perspective, so that the test above is not a trivial no-op.
-        let sfen = "2k6/9/4+R4/8P/9/1n7/9/9/6K2 b B2Pgp 1";
-        let pos = parse_sfen(sfen).unwrap();
-        let mirrored = mirror_position(&pos);
-        for persp in [Color::Black, Color::White] {
-            let m_pos = needs_mirror(from_persp(king_square(&pos, persp), persp));
-            let m_mir = needs_mirror(from_persp(king_square(&mirrored, persp), persp));
-            assert_ne!(
-                m_pos, m_mir,
-                "perspective {persp:?}: mirror flag did not flip"
-            );
-        }
-    }
 }
+
+#[cfg(test)]
+#[path = "features_delta_tests.rs"]
+mod features_delta_tests;

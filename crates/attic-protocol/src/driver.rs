@@ -23,11 +23,17 @@ use crate::option_profile::{ENGINE_OPTION_PROFILE_FILE, read_engine_option_profi
 use crate::options::{OptionError, OptionStore, OptionValue};
 use crate::parser::{Command, GoLimits, MATE_UNLIMITED_MS, PositionSfen, parse_line};
 
-/// The `id name` value. Its version tracks how far upstream YaneuraOu has been
-/// ported and nothing else — it moves only on an upstream catch-up, never for a
-/// divergence, fix, or addition. The `git` suffix marks a build past the last
-/// tagged release; a tagged release snapshot carries the plain `Attic 9.96`.
-pub const ENGINE_NAME: &str = "Attic 9.96git";
+mod book_names;
+#[cfg(feature = "embedded")]
+mod embedded;
+use book_names::*;
+
+/// The `id name` value. Major.minor (`9.96`) tracks upstream YaneuraOu
+/// compatibility; the patch digit versions Attic's own releases.
+#[cfg(feature = "yo10")]
+pub const ENGINE_NAME: &str = "Attic 10.00beta";
+#[cfg(not(feature = "yo10"))]
+pub const ENGINE_NAME: &str = "Attic 9.96.1";
 pub const ENGINE_AUTHOR: &str = "Kei Ishida <ishida.kei@gmail.com>";
 
 /// The largest iterative-deepening depth a `go` ever requests: one below
@@ -68,7 +74,12 @@ fn format_score(v: Value) -> String {
         let mate = if v > 0 { distance } else { -distance };
         format!("mate {mate}")
     } else {
-        format!("cp {}", 100 * v / PAWN_VALUE)
+        let cp = 100 * v / PAWN_VALUE;
+        // p2shogi prints centipawns at `FV_SCALE_DISPLAY`, rescaled from the
+        // scale its search divided by.
+        #[cfg(feature = "p2nnue")]
+        let cp = attic_search::p2::display_cp(cp, attic_search::p2::root_eff_fv());
+        format!("cp {cp}")
     }
 }
 
@@ -119,29 +130,12 @@ struct LoadedBook {
     ignore_book_ply: bool,
 }
 
-/// What `ActiveSearch` joins: the search worker's thread.
-#[cfg(not(attic_single_thread))]
-type SearchJoin = JoinHandle<SearchState>;
-
-/// A single-threaded wasm build has no thread to spawn, so `go` runs the whole
-/// search inside the command that issued it and keeps the finished state here;
-/// `join` then hands it back at once.
-#[cfg(attic_single_thread)]
-struct SearchJoin(SearchState);
-
-#[cfg(attic_single_thread)]
-impl SearchJoin {
-    fn join(self) -> thread::Result<SearchState> {
-        Ok(self.0)
-    }
-}
-
 /// A search worker running on its own thread. The main thread keeps reading USI
 /// lines while this runs; `stop` / `quit` set [`Self::stop`], which the search
 /// polls at the reference `check_time` granularity. The worker emits its own
 /// `info` / `bestmove`.
 struct ActiveSearch {
-    handle: SearchJoin,
+    handle: JoinHandle<SearchState>,
     stop: Arc<AtomicBool>,
     /// The shared `go ponder` state. A plain `ponderhit` clears it, turning the
     /// pondering search into a normal time-managed one; when `None`, a stray
@@ -173,38 +167,6 @@ struct SearchState {
     time_state: Option<(Value, Value, Option<f64>)>,
     /// The main worker's `callsCnt` down-counter as the search left it.
     calls_cnt: i32,
-}
-
-/// The command table, shared by [`UsiDriver::run`] and the line-at-a-time entry
-/// a single-threaded wasm build uses instead. A macro, not a method both call,
-/// so that `run`'s machine code is exactly what it was before the second entry
-/// point existed. `$on_quit` is the statement that leaves the caller after a
-/// `quit`.
-macro_rules! dispatch_command {
-    ($driver:ident, $command:expr, $on_quit:stmt) => {
-        match $command {
-            Command::Usi => $driver.handle_usi()?,
-            Command::IsReady => $driver.handle_isready()?,
-            Command::SetOption { name, value } => $driver.handle_setoption(&name, &value)?,
-            Command::UsiNewGame => $driver.handle_usinewgame(),
-            Command::Position { sfen, moves } => $driver.handle_position(sfen, &moves)?,
-            Command::Go(limits) => $driver.handle_go(limits, None)?,
-            Command::Stop => $driver.handle_stop(),
-            Command::GameOver => $driver.handle_gameover(),
-            Command::PonderHit => $driver.handle_ponderhit()?,
-            Command::Bench(tokens) => $driver.handle_bench(&tokens)?,
-            Command::ClipStats(tokens) => $driver.handle_clipstats(&tokens)?,
-            Command::CriticalError { command, reason } => {
-                $driver.handle_critical_error(&command, &reason)?
-            }
-            Command::Quit => {
-                $driver.finish_search_join();
-                $on_quit
-            }
-            Command::Unknown(line) => $driver.handle_unknown(&line)?,
-            Command::TooLong => $driver.handle_too_long()?,
-        }
-    };
 }
 
 pub struct UsiDriver<R: BufRead, W: Write + Send + 'static> {
@@ -347,6 +309,15 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
         profile_path: &Path,
     ) -> Self {
         let options = OptionStore::with_book_options(read_engine_option_profile(profile_path));
+        Self::with_options(reader, writer, book_seed, options)
+    }
+
+    fn with_options(
+        reader: R,
+        writer: Arc<Mutex<W>>,
+        book_seed: u64,
+        options: OptionStore,
+    ) -> Self {
         let threads = options.threads();
         // The engine default policy.
         let numa_config = numa_config_from_policy("auto", &real_sysfs_options())
@@ -406,18 +377,29 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
                 self.finish_search_join();
                 return Ok(());
             }
-            dispatch_command!(self, parse_line(&buf), return Ok(()));
+            match parse_line(&buf) {
+                Command::Usi => self.handle_usi()?,
+                Command::IsReady => self.handle_isready()?,
+                Command::SetOption { name, value } => self.handle_setoption(&name, &value)?,
+                Command::UsiNewGame => self.handle_usinewgame(),
+                Command::Position { sfen, moves } => self.handle_position(sfen, &moves)?,
+                Command::Go(limits) => self.handle_go(limits, None)?,
+                Command::Stop => self.handle_stop(),
+                Command::GameOver => self.handle_gameover(),
+                Command::PonderHit => self.handle_ponderhit()?,
+                Command::Bench(tokens) => self.handle_bench(&tokens)?,
+                Command::ClipStats(tokens) => self.handle_clipstats(&tokens)?,
+                Command::CriticalError { command, reason } => {
+                    self.handle_critical_error(&command, &reason)?
+                }
+                Command::Quit => {
+                    self.finish_search_join();
+                    return Ok(());
+                }
+                Command::Unknown(line) => self.handle_unknown(&line)?,
+                Command::TooLong => self.handle_too_long()?,
+            }
         }
-    }
-
-    /// Run one command line and report whether it was `quit`.
-    ///
-    /// A single-threaded wasm build has no thread to block on a reader, so its
-    /// host feeds the driver one line at a time instead of calling [`Self::run`].
-    #[cfg(attic_single_thread)]
-    pub fn run_line(&mut self, line: &str) -> io::Result<bool> {
-        dispatch_command!(self, parse_line(line), return Ok(true));
-        Ok(false)
     }
 
     /// Lock the shared output sink, recovering from a poisoned mutex: a worker
@@ -551,9 +533,15 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
         // Every pool rebuild resets the shared tables, matching the reference.
         // The coordinator's own game-scoped per-worker tables persist, so only
         // its shared handle is swapped.
-        self.worker_shared = build_worker_shared(&self.numa_config, &self.numa_bound, requested);
-        if let Some(h) = self.histories.as_mut() {
-            h.set_shared(Arc::clone(&self.worker_shared[0]));
+        #[cfg(feature = "embedded")]
+        self.replace_shared_tables(requested);
+        #[cfg(not(feature = "embedded"))]
+        {
+            self.worker_shared =
+                build_worker_shared(&self.numa_config, &self.numa_bound, requested);
+            if let Some(h) = self.histories.as_mut() {
+                h.set_shared(Arc::clone(&self.worker_shared[0]));
+            }
         }
         let plan = bind_plan(&self.numa_config, &self.numa_bound);
         self.pool.set_with_binding(requested, plan);
@@ -744,8 +732,12 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
             match opened {
                 Ok(book) => {
                     let count = book.record_count();
+                    #[cfg(feature = "embedded")]
+                    let unit = embedded::record_unit(&book);
+                    #[cfg(not(feature = "embedded"))]
+                    let unit = "positions";
                     books.push(book);
-                    self.info_string(&format!("book loaded : {count} positions"))?;
+                    self.info_string(&format!("book loaded : {count} {unit}"))?;
                 }
                 Err(e) => {
                     self.info_string(&format!("book load failed : {e}"))?;
@@ -853,6 +845,8 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
             let _keep_alive = KeepAlive::spawn(Arc::clone(&self.writer), self.keep_alive_interval);
             self.isready_heavy_job()?
         };
+        #[cfg(feature = "p2nnue")]
+        attic_search::p2::root_result_reset();
 
         match outcome {
             IsreadyOutcome::Ready => self.readyok(),
@@ -964,6 +958,10 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
                 }
             },
         };
+        #[cfg(feature = "p2nnue")]
+        let setup = scratch.clone();
+        #[cfg(feature = "p2nnue")]
+        let mut played: Vec<Move> = Vec::with_capacity(moves.len());
         let mut legal_buf: Vec<Move> = Vec::new();
         for s in moves {
             let parsed = match parse_usi_move(s, &scratch) {
@@ -978,7 +976,11 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
                 return self.info_string(&format!("illegal move: {s}"));
             }
             scratch.do_move(parsed);
+            #[cfg(feature = "p2nnue")]
+            played.push(parsed);
         }
+        #[cfg(feature = "p2nnue")]
+        attic_search::p2::set_game(&setup, &played);
         self.pos = scratch;
         self.last_position = (sfen, moves.to_vec());
         Ok(())
@@ -1075,16 +1077,14 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
     fn handle_go(&mut self, limits: GoLimits, start_time: Option<Instant>) -> io::Result<()> {
         self.finish_search_join();
 
-        // `go infinite` and `go ponder` hold their reply until a `stop` or
-        // `ponderhit` arrives, which a build that runs the search inside the
-        // command can never deliver.
-        #[cfg(attic_single_thread)]
-        if limits.infinite || limits.ponder {
-            self.info_string("go infinite and go ponder need threads; this build has none")?;
+        self.last_go = Some(limits.clone());
+
+        if self.pos.opponent_in_check() {
+            self.info_string(
+                "invalid position: side to move is already attacking the opposing king",
+            )?;
             return self.bestmove("resign");
         }
-
-        self.last_go = Some(limits.clone());
 
         // Stochastic_Ponder ponders one move earlier than the retained
         // position; `ponderMode` stays set.
@@ -1104,18 +1104,14 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
         let stop_for_active = Arc::clone(&job.stop);
         let ponder_for_active = job.ponder.as_ref().map(Arc::clone);
         let suppress_for_active = Arc::clone(&job.suppress_bestmove);
-        let search = move || {
+        let handle = std::thread::spawn(move || {
             let outcome = run_coordinated(job);
             SearchState {
                 histories: outcome.histories,
                 time_state: outcome.time_state,
                 calls_cnt: outcome.calls_cnt,
             }
-        };
-        #[cfg(not(attic_single_thread))]
-        let handle = std::thread::spawn(search);
-        #[cfg(attic_single_thread)]
-        let handle = SearchJoin(search());
+        });
 
         self.search = Some(ActiveSearch {
             handle,
@@ -1163,6 +1159,16 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
         // of every search, so a `setoption` issued mid-search leaves the running
         // search — which read the scale at its own start — unperturbed.
         set_fv_scale(self.options.spin("FV_SCALE") as i32);
+        // p2shogi's knobs, read the same way: once per search, at its start.
+        #[cfg(feature = "p2nnue")]
+        for decl in crate::options::p2_declarations() {
+            let name = decl.name();
+            let value = match decl {
+                crate::options::OptionDecl::Check { .. } => self.options.check(name) as i64,
+                _ => self.options.spin(name),
+            };
+            attic_search::p2::set_option(name, value);
+        }
 
         // An explicit `go` token wins over the option. A seeded depth disables
         // the parallel-search vote below just as an explicit one does: the
@@ -1259,6 +1265,25 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
             );
             if tm.mtg_error {
                 let _ = self.info_string("Error! : MaxMovesToDraw is too small.");
+            }
+            // Rijin's opening time scale, judged on the previous search's score as it was
+            // reported (its magnitude, so the side it was reported for does not matter).
+            let mut tm = tm;
+            if cfg!(feature = "rijin") {
+                let prev = match self.best_previous_score {
+                    VALUE_INFINITE => 0,
+                    s => s,
+                };
+                tm.apply_opening_scale(
+                    attic_search::OpeningTimeScale {
+                        ratio: self.options.spin("OpeningTimeRatio") as i32,
+                        plies: self.options.spin("OpeningTimePly") as i32,
+                        eval: self.options.spin("OpeningTimeEval") as i32,
+                    },
+                    use_time_management,
+                    self.pos.ply() as i32,
+                    prev,
+                );
             }
             Some(TimeControl {
                 tm,
@@ -1369,11 +1394,37 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
         // `drawValueTable[REPETITION_DRAW][us]` for the root side to move; the
         // search negates it for the opponent, the reference's symmetric
         // `±draw_value`.
-        let draw_option = match self.pos.side_to_move() {
+        //
+        // Rijin: a Stochastic_Ponder search that really rewound a move has the opponent to
+        // move at the root, so the draw value is that of the side the engine plays, and the
+        // root side gets its negation.
+        let rewound = cfg!(feature = "rijin") && self.stochastic_ponder_rewound;
+        let me = if rewound {
+            self.pos.side_to_move().flip()
+        } else {
+            self.pos.side_to_move()
+        };
+        let draw_option = match me {
             attic_state::Color::Black => self.options.spin("DrawValueBlack"),
             attic_state::Color::White => self.options.spin("DrawValueWhite"),
         };
         let draw_contempt: Value = (draw_option as Value) * PAWN_VALUE / 100;
+        let draw_contempt = if rewound {
+            -draw_contempt
+        } else {
+            draw_contempt
+        };
+
+        // Rijin's QuietDecay settings, read by every search this `go` starts.
+        if cfg!(feature = "rijin") {
+            attic_search::QuietDecay {
+                on: self.options.check("QuietDecay"),
+                start: self.options.spin("QuietDecayStart") as i32,
+                end: self.options.spin("QuietDecayEnd") as i32,
+                bucket: self.options.spin("QuietDecayBucket") as i32,
+            }
+            .install();
+        }
 
         // The post-search resign threshold in centipawns, consumed at emit
         // time.
@@ -1607,6 +1658,9 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
             "CRITICAL ERROR: Command `{command}` failed. Reason: {reason}\n"
         ))?;
         let _ = self.lock_writer().flush();
+        #[cfg(feature = "embedded")]
+        return self.end_on_critical_error(reason);
+        #[cfg(not(feature = "embedded"))]
         std::process::exit(1);
     }
 }
@@ -1614,7 +1668,10 @@ impl<R: BufRead, W: Write + Send + 'static> UsiDriver<R, W> {
 /// Write one PV `info` line — the reference `on_update_full`, carrying every
 /// field the reference prints, in its order. A zero `seldepth` is left off the
 /// line, as the reference does — it only ever holds zero on a search that never
-/// ran a node, whose line reads better without the field.
+/// ran a node, whose line reads better without the field. threat32 prints it for
+/// a depth-0 `resign` too (`info.depth == 0 && info.pv == "resign"`); that line
+/// is the terminal one `run_root` writes itself, never a [`PvInfo`], so nothing
+/// here changes for it.
 ///
 /// `nps` and `time` are wall-clock derived, so two searches over the identical
 /// node sequence print different values for them.
@@ -1672,110 +1729,6 @@ fn remap_max_moves_to_draw(option_value: i64) -> i32 {
     }
 }
 
-/// The two book extensions the reference's name resolution knows about.
-const BOOK_EXT_YBB: &str = "ybb";
-const BOOK_EXT_DB: &str = "db";
-
-/// True when `path` carries extension `ext`.
-///
-/// The reference compares the raw suffix and is therefore case-sensitive; this
-/// test is case-insensitive, one convention for every book path in the module.
-fn has_book_ext(path: &Path, ext: &str) -> bool {
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-}
-
-/// Strip a trailing `.db` / `.ybb` from a book name, returning the stem
-/// (`book_name_without_extension`).
-///
-/// Any other name — notably the `no_book` sentinel — yields `None`, the
-/// reference's empty stem: this name has no numbered priority series.
-fn book_name_without_extension(name: &Path) -> Option<PathBuf> {
-    if has_book_ext(name, BOOK_EXT_DB) || has_book_ext(name, BOOK_EXT_YBB) {
-        Some(name.with_extension(""))
-    } else {
-        None
-    }
-}
-
-/// `<stem>-<index zero-padded to 3><extension>`. An index past 999 grows past
-/// three digits, as the reference's padding loop does.
-fn priority_book_filename(stem: &Path, index: usize, extension: &str) -> PathBuf {
-    let mut name = stem.as_os_str().to_os_string();
-    name.push(format!("-{index:03}.{extension}"));
-    PathBuf::from(name)
-}
-
-/// Resolve priority book `index` for `base` (`resolve_priority_book_filename`).
-///
-/// The primary extension is the base name's own; the secondary is the other one,
-/// and the primary wins when both files exist, producing the reference's
-/// `priority book file exists twice` notice as the second tuple element.
-///
-/// `None` means neither extension exists at this index, which ends the series.
-fn resolve_priority_book_filename(base: &Path, index: usize) -> Option<(PathBuf, Option<String>)> {
-    let stem = book_name_without_extension(base)?;
-
-    let (primary_ext, secondary_ext) = if has_book_ext(base, BOOK_EXT_YBB) {
-        (BOOK_EXT_YBB, BOOK_EXT_DB)
-    } else {
-        (BOOK_EXT_DB, BOOK_EXT_YBB)
-    };
-    let primary = priority_book_filename(&stem, index, primary_ext);
-    let secondary = priority_book_filename(&stem, index, secondary_ext);
-
-    if primary.exists() {
-        let notice = secondary.exists().then(|| {
-            format!(
-                "priority book file exists twice. use : {}",
-                primary.display()
-            )
-        });
-        return Some((primary, notice));
-    }
-    if secondary.exists() {
-        return Some((secondary, None));
-    }
-    None
-}
-
-/// The Multiple Book priority list for `base`: `<stem>-000`, `<stem>-001`, …
-/// stopping at the first index where neither extension exists — a gap ends the
-/// series, so a `-003` after a missing `-002` is never reached — then the plain
-/// `base` last.
-///
-/// The second tuple element carries the notices the enumeration produced, in
-/// list order, for the caller to emit.
-fn book_names(base: &Path) -> (Vec<PathBuf>, Vec<String>) {
-    let mut names = Vec::new();
-    let mut notices = Vec::new();
-    for index in 0.. {
-        let Some((name, notice)) = resolve_priority_book_filename(base, index) else {
-            break;
-        };
-        names.push(name);
-        notices.extend(notice);
-    }
-    names.push(base.to_path_buf());
-    (names, notices)
-}
-
-/// Resolve `<name>.db` whose file is absent to its `<name>.ybb` sibling
-/// (`resolve_book_filename_with_ybb_fallback`). Returns the original path when
-/// it exists, or when no `.ybb` sibling is present.
-fn resolve_book_filename_with_ybb_fallback(requested: &Path) -> PathBuf {
-    if requested.exists() {
-        return requested.to_path_buf();
-    }
-    if has_book_ext(requested, BOOK_EXT_DB) {
-        let sibling = requested.with_extension(BOOK_EXT_YBB);
-        if sibling.exists() {
-            return sibling;
-        }
-    }
-    requested.to_path_buf()
-}
-
 /// Rebuild a [`Position`] from a parsed `position` command, returning `None` on
 /// any parse or legality failure — the Stochastic_Ponder rewind / re-issue paths
 /// need the reconstruction without the diagnostic side effects of
@@ -1798,8 +1751,7 @@ fn build_position_from(sfen: &PositionSfen, moves: &[String]) -> Option<Position
     Some(pos)
 }
 
-/// Emit a bare `bestmove <mv>` for the resign / declaration-win short-circuits,
-/// which produce no `info` line. Best-effort: a broken pipe must not panic the
+/// Emit a bare `bestmove <mv>`. A broken pipe must not panic the
 /// coordinator.
 fn emit_bestmove<W: Write>(writer: &Arc<Mutex<W>>, mv: &str) {
     let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
@@ -1834,7 +1786,6 @@ struct KeepAlive {
 #[derive(Default)]
 struct KeepAliveFlags {
     /// Set by the helper once it runs (`thread_started`).
-    #[cfg_attr(attic_single_thread, allow(dead_code))]
     started: bool,
     /// Set on drop to stop the helper (`thread_end`).
     end: bool,
@@ -1847,48 +1798,40 @@ impl KeepAlive {
     /// for the same reason.
     fn spawn<W: Write + Send + 'static>(writer: Arc<Mutex<W>>, interval: Duration) -> Self {
         let shared = Arc::new((Mutex::new(KeepAliveFlags::default()), Condvar::new()));
-        #[cfg(not(attic_single_thread))]
-        let handle = {
-            let handle = thread::spawn({
-                let shared = Arc::clone(&shared);
-                move || {
-                    let (lock, cv) = &*shared;
-                    let mut flags = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    flags.started = true;
-                    cv.notify_all();
-                    loop {
-                        flags = cv
-                            .wait_timeout_while(flags, interval, |f| !f.end)
-                            .unwrap_or_else(|e| e.into_inner())
-                            .0;
-                        if flags.end {
-                            break;
-                        }
-                        // A bare newline with no `info string` prefix, holding the
-                        // output lock so it cannot interleave mid-line with the
-                        // heavy work's own output.
-                        let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
-                        let _ = Formatter::new(&mut *guard).raw_line("");
+        let handle = thread::spawn({
+            let shared = Arc::clone(&shared);
+            move || {
+                let (lock, cv) = &*shared;
+                let mut flags = lock.lock().unwrap_or_else(|e| e.into_inner());
+                flags.started = true;
+                cv.notify_all();
+                loop {
+                    flags = cv
+                        .wait_timeout_while(flags, interval, |f| !f.end)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                    if flags.end {
+                        break;
                     }
+                    // A bare newline with no `info string` prefix, holding the
+                    // output lock so it cannot interleave mid-line with the
+                    // heavy work's own output.
+                    let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = Formatter::new(&mut *guard).raw_line("");
                 }
-            });
-            let (lock, cv) = &*shared;
-            drop(
-                cv.wait_while(lock.lock().unwrap_or_else(|e| e.into_inner()), |f| {
-                    !f.started
-                })
-                .unwrap_or_else(|e| e.into_inner()),
-            );
-            Some(handle)
-        };
-        // No thread to run a keep-alive on, and nothing to keep alive: the host
-        // sees every line the moment it is written.
-        #[cfg(attic_single_thread)]
-        let handle = {
-            let _ = (&writer, interval);
-            None
-        };
-        Self { shared, handle }
+            }
+        });
+        let (lock, cv) = &*shared;
+        drop(
+            cv.wait_while(lock.lock().unwrap_or_else(|e| e.into_inner()), |f| {
+                !f.started
+            })
+            .unwrap_or_else(|e| e.into_inner()),
+        );
+        Self {
+            shared,
+            handle: Some(handle),
+        }
     }
 }
 
@@ -2195,13 +2138,6 @@ impl ThreadPool {
     /// any running search first, so every helper is parked when this runs.
     fn set_with_binding(&mut self, size: usize, plan: Option<Arc<NumaBindPlan>>) {
         self.shutdown();
-        // A single-threaded wasm build has no helper threads.
-        #[cfg(attic_single_thread)]
-        let size = {
-            let _ = size;
-            1
-        };
-        #[cfg(not(attic_single_thread))]
         let size = size.max(1);
         for worker_id in 1..size {
             let slot = Arc::new(HelperSlot::new());
@@ -2578,6 +2514,13 @@ struct CoordinatedOutcome {
 /// book probe never writes `rootMoves`. Only `previousTimeReduction` is left
 /// untouched, since its sole writer `iterative_deepening` did not run.
 fn skip_search_carry() -> Option<(Value, Value, Option<f64>)> {
+    // p2shogi's `BookExitTimeFix`: carry "no previous score" (`VALUE_INFINITE`,
+    // as at the start of a game) instead, so the first searched move after the
+    // book does not read the skip as a fall from -infinity.
+    #[cfg(feature = "p2nnue")]
+    if attic_search::p2::book_exit_time_fix() {
+        return Some((VALUE_INFINITE, VALUE_INFINITE, None));
+    }
     Some((-VALUE_INFINITE, -VALUE_INFINITE, None))
 }
 
@@ -2629,11 +2572,29 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
     // helper is dispatched, as `start_searching` exits before
     // `threads.start_searching()`.
     let root_moves = generate_root_moves(&pos, generate_all_legal_moves);
+    // 10.00beta reports a zero-node PV even when the outcome is known
+    // before the first iteration. No searched root move exists in this case.
+    let emit_terminal = |mv: &str, mate: i32| {
+        if cfg!(feature = "yo10") {
+            let time = pv_config.start_time.elapsed().as_millis().max(1);
+            let hashfull = tt.hashfull(0);
+            let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+            // threat32 (`on_update_full`) also prints `seldepth` on this zero-depth `resign`
+            // line, with a value of 0; every other build leaves a zero `seldepth` off.
+            let seldepth =
+                if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") && mv == "resign" {
+                    " seldepth 0"
+                } else {
+                    ""
+                };
+            let _ = Formatter::new(&mut *guard).info(&format!(
+                "depth 0{seldepth} multipv 1 score mate {mate} nodes 0 nps 0 hashfull {hashfull} time {time} pv {mv}"
+            ));
+        }
+        emit_bestmove(&writer, mv);
+    };
     if root_moves.is_empty() {
-        let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
-        let mut output = Formatter::new(&mut *guard);
-        let _ = output.info("depth 0 multipv 1 score mate -1 nodes 0 pv resign");
-        let _ = output.bestmove("resign");
+        emit_terminal("resign", -1);
         return CoordinatedOutcome {
             histories,
             nodes: 0,
@@ -2646,9 +2607,9 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
     // must be emitted verbatim so the host plays it.
     if let Some(mv) = declaration_win(&pos, &entering_king) {
         if mv == Move::win() {
-            emit_bestmove(&writer, "win");
+            emit_terminal("win", 1);
         } else {
-            emit_bestmove(&writer, &format_usi_move(mv));
+            emit_terminal(&format_usi_move(mv), 1);
         }
         return CoordinatedOutcome {
             histories,
@@ -2780,6 +2741,28 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
     };
     let chosen_result = &results[chosen];
     let mut best = chosen_result.best.clone();
+    // p2shogi records the root's displayed score for the next search's choice
+    // of bucket-offset table (`P2_SENTE_TABLE_SWITCH_CP`).
+    #[cfg(feature = "p2nnue")]
+    {
+        let v = best.score;
+        let ok = v != -VALUE_INFINITE && v != VALUE_INFINITE && v != 32002;
+        let cp = if !ok {
+            None
+        } else if v.abs() >= VALUE_TB_WIN_IN_MAX_PLY {
+            Some(if v > 0 {
+                attic_search::p2::PREV_MATE_CP
+            } else {
+                -attic_search::p2::PREV_MATE_CP
+            })
+        } else {
+            Some(attic_search::p2::display_cp(
+                to_cp(v),
+                attic_search::p2::root_eff_fv(),
+            ))
+        };
+        attic_search::p2::note_root_result(&pos, cp);
+    }
     let mut pv_lines = chosen_result.pv_lines.clone();
     let root_depth = chosen_result.root_depth;
     let ponder_candidate = chosen_result.ponder_candidate;
@@ -2826,7 +2809,7 @@ fn run_coordinated<W: Write + Send + 'static>(job: CoordinatorJob<W>) -> Coordin
     // Final PV output before `bestmove`.
     if !uci_pv_sent || resign_by_value {
         let n = pv_lines.len();
-        let infos = qs.build_pv_infos(&pos, &pv_lines, root_depth, n, total_nodes);
+        let infos = qs.build_final_pv_infos(&pos, &pv_lines, root_depth, n, total_nodes);
         let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
         for info in &infos {
             let _ = write_pv_info(&mut *guard, info);
@@ -2877,6 +2860,22 @@ mod tests {
         driver.run().expect("driver run");
         let bytes = output.lock().expect("output lock").clone();
         String::from_utf8(bytes).expect("utf-8")
+    }
+
+    #[test]
+    fn go_rejects_a_position_with_the_opposing_king_in_check() {
+        for sfen in [
+            "4k4/9/4R4/9/9/9/9/9/4K4 b - 1",
+            "4k4/9/9/9/9/9/4r4/9/4K4 w - 1",
+            "9/9/9/9/4k4/4K4/9/9/9 b - 1",
+        ] {
+            let output = run_with(&format!("position sfen {sfen}\ngo nodes 100\nquit\n"));
+            assert_eq!(
+                output,
+                "info string invalid position: side to move is already attacking the opposing king\n\
+                 bestmove resign\n",
+            );
+        }
     }
 
     /// A fixed `PvInfo`, so the emitted line is byte-comparable.
@@ -3292,23 +3291,6 @@ mod tests {
         assert_eq!(bestmoves, vec!["bestmove resign"]);
     }
 
-    #[cfg(feature = "hce")]
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn go_reports_mate_score_when_no_legal_move_exists() {
-        let out = run_with(
-            "setoption name USI_Hash value 16\nisready\n\
-             position sfen 4k4/4G4/4G4/9/9/9/9/9/4K4 w - 1\n\
-             go nodes 100000\nquit\n",
-        );
-        assert!(
-            out.contains(
-                "info depth 0 multipv 1 score mate -1 nodes 0 pv resign\nbestmove resign\n"
-            ),
-            "unexpected terminal search output: {out:?}"
-        );
-    }
-
     #[test]
     #[cfg_attr(miri, ignore)]
     fn go_with_limit_subtokens_still_emits_one_bestmove() {
@@ -3355,7 +3337,14 @@ mod tests {
 
         assert!(d.apply_resource_options());
         assert_eq!(d.pool.size(), 1);
-        assert_eq!(d.tt.cluster_count(), 2 * 32_768);
+        assert_eq!(
+            d.tt.cluster_count(),
+            if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") {
+                32_768
+            } else {
+                65_536
+            }
+        );
         assert_eq!(d.numa_policy, "none");
         assert!(d.pending_numa.is_none());
         assert!(d.numa_bound.is_empty(), "none policy must not bind");
@@ -3409,7 +3398,14 @@ mod tests {
         // A thread-count change forces the reallocation.
         d.handle_setoption("Threads", "2").unwrap();
         assert!(d.apply_resource_options());
-        assert_eq!(d.tt.cluster_count(), 2 * 32_768);
+        assert_eq!(
+            d.tt.cluster_count(),
+            if cfg!(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8") {
+                32_768
+            } else {
+                65_536
+            }
+        );
         assert!(!marked(&d), "a Threads change reallocates the table");
 
         // So does a NUMA layout applied at an unchanged thread count.
@@ -3737,10 +3733,16 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn skip_search_carry_updates_scores_and_ply_but_not_time_reduction() {
+        // p2shogi's `BookExitTimeFix` (on by default) carries `+VALUE_INFINITE`.
+        let sentinel = if cfg!(feature = "p2nnue") {
+            VALUE_INFINITE
+        } else {
+            -VALUE_INFINITE
+        };
         assert_eq!(
             skip_search_carry(),
-            Some((-VALUE_INFINITE, -VALUE_INFINITE, None)),
-            "the short-circuit carry is the -VALUE_INFINITE sentinel with no tr"
+            Some((sentinel, sentinel, None)),
+            "the short-circuit carry is the sentinel with no tr"
         );
 
         let output = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -3764,8 +3766,8 @@ mod tests {
         });
         driver.finish_search_join();
 
-        assert_eq!(driver.best_previous_score, -VALUE_INFINITE);
-        assert_eq!(driver.best_previous_average_score, -VALUE_INFINITE);
+        assert_eq!(driver.best_previous_score, sentinel);
+        assert_eq!(driver.best_previous_average_score, sentinel);
         assert_eq!(
             driver.last_game_ply, 20,
             "ply advances to the short-circuit's"

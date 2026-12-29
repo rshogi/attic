@@ -4,7 +4,8 @@
 //!
 //! It also carries two evaluators that are not NNUE, selected by shape like the
 //! rest: `manaka` for the `synn_*` shapes and `hce` for the hand-crafted ones.
-//! Neither loads an `nn.bin`.
+//! Neither loads an `nn.bin`. `p2nnue` (p2shogi v9), `threat32` and `aonly` are
+//! ports of those engines' own evaluators, each with its own file format.
 //!
 //! It may import State and Storage, never Protocol or Search.
 
@@ -14,7 +15,14 @@ mod aligned;
 // this module to hand them. Manaka's own token space is numbered in a space
 // that is not BonaPiece's either, and takes `tokens` in its place: the two
 // modules offer the search the same names.
-#[cfg(not(any(feature = "hce", feature = "sym_token")))]
+#[cfg(not(any(
+    feature = "hce",
+    feature = "sym_token",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 mod features;
 mod scale;
 #[cfg(feature = "sym_token")]
@@ -27,18 +35,68 @@ mod types;
 pub mod gp;
 #[cfg(feature = "sfnn_threat")]
 pub mod threat;
+// Rijin 1.0's threat features: which piece attacks which, and whether the target is defended,
+// summed afresh at every evaluation. Public for the tests outside the crate.
+#[cfg(feature = "sfnn_txd")]
+pub mod threat_txd;
 
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 mod finny;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 mod loader;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+// The load-time lane renumbering that makes fc_0's sparse input sparser (every SFNN shape but
+// Sirius's, whose threat rows span all lanes).
+#[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+mod lane_order;
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 mod network;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 pub mod progress;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 mod simd;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 mod transformer;
 
 #[cfg(feature = "sym")]
@@ -46,6 +104,18 @@ pub mod manaka;
 
 #[cfg(feature = "hce")]
 pub mod hce;
+
+#[cfg(feature = "p2nnue")]
+pub mod p2nnue;
+
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+pub mod threat32;
+
+#[cfg(feature = "aonly")]
+pub mod aonly;
+
+#[cfg(feature = "threat16")]
+pub mod threat16;
 
 // Under a Manaka shape these are what the search binds to. The names are
 // NNUE's because the search is written against them and the two evaluators
@@ -66,13 +136,51 @@ pub use hce::{
     evaluate_with, load_network, load_network_with_warnings,
 };
 
+// Threat32's evaluation, behind the same names again. Its accumulator is derived from an
+// ancestor's by the two positions' difference (see `threat32::incremental`); the deltas
+// carry nothing.
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+pub use threat32::{
+    Accumulator, FinnyCache, MoveDelta, PerspectiveDelta, Threat32Network as NnueNetwork, evaluate,
+    evaluate_with, load_network, load_network_with_warnings,
+};
+
+// The A-only evaluation, behind the same names again. Its deltas are the atoms a move
+// changes, replayed only when a node evaluates.
+#[cfg(feature = "aonly")]
+pub use aonly::{
+    AOnlyNetwork as NnueNetwork, Accumulator, FinnyCache, MoveDelta, PerspectiveDelta, evaluate,
+    evaluate_with, layer_stack_index, load_network, load_network_with_warnings,
+};
+
+// HalfKaHmMerged + Full Threat DenseConcat 1024x16x64 (11-bucket) evaluation.
+#[cfg(feature = "threat16")]
+pub use threat16::{
+    Accumulator, FinnyCache, MoveDelta, PerspectiveDelta, Threat16Network as NnueNetwork, evaluate,
+    evaluate_with, layer_stack_index, load_network, load_network_with_warnings,
+};
+
+// p2shogi v9's evaluation, behind the same names again.
+#[cfg(feature = "p2nnue")]
+pub use p2nnue::{
+    Accumulator, FinnyCache, MoveDelta, P2Network as NnueNetwork, PerspectiveDelta, evaluate,
+    evaluate_with, load_network, load_network_with_warnings,
+};
+
 #[cfg(all(feature = "clip_stats", not(feature = "sym")))]
 compile_error!(
     "`clip_stats` counts the head of a SYNN shape (`synn_*`); this shape has no counters"
 );
 
 pub use aligned::Aligned64;
-#[cfg(not(any(feature = "hce", feature = "sym_token")))]
+#[cfg(not(any(
+    feature = "hce",
+    feature = "sym_token",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 pub use features::{
     FeatureIndex, MAX_ACTIVE_FEATURES, active_features, active_features_both, requires_full_refresh,
 };
@@ -88,28 +196,78 @@ pub use tokens::{
 pub use scale::{FV_SCALE_DEFAULT, fv_scale, set_fv_scale};
 pub use types::{NUM_FEATURES, NnueError};
 
-// `FEATURE_DIMENSION` is HalfKA_hm2's own product and means nothing to the
-// shapes that do not cross a piece on a mirrored king.
+// The SFNN feature-space size, before transformation.
 #[cfg(feature = "sfnn")]
 pub use features::FEATURE_DIMENSION;
 
-#[cfg(not(any(feature = "hce", feature = "sym_token")))]
+#[cfg(not(any(
+    feature = "hce",
+    feature = "sym_token",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 pub use features::{MoveDelta, PerspectiveDelta};
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 pub use finny::FinnyCache;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 pub use loader::{load_network, load_network_with_dims, load_network_with_warnings};
-#[cfg(feature = "sfnn_threat")]
+#[cfg(any(feature = "sfnn_threat", feature = "sfnn_txd"))]
 pub use network::SCORE_LIMIT;
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(feature = "sfnn_txd")]
+pub use network::evaluate_with_txd_rows;
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 pub use network::{evaluate, evaluate_with, layer_stack_index};
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 pub use simd::{Backend, active_backend};
 #[cfg(feature = "sym_token")]
 pub use tokens::{MoveDelta, PerspectiveDelta};
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 pub use transformer::{Accumulator, FT_OUTPUT_DIMS};
-#[cfg(not(any(feature = "sym", feature = "hce")))]
+#[cfg(not(any(
+    feature = "sym",
+    feature = "hce",
+    feature = "p2nnue",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8",
+    feature = "aonly",
+    feature = "threat16"
+)))]
 pub use types::{
     FC_0_INPUT_DIMS, FC_0_OUTPUT_DIMS, FC_0_PADDED_INPUT_DIMS, FC_1_INPUT_DIMS, FC_1_OUTPUT_DIMS,
     FC_1_PADDED_INPUT_DIMS, FC_2_INPUT_DIMS, FC_2_OUTPUT_DIMS, FC_2_PADDED_INPUT_DIMS, HIDDEN_SIZE,

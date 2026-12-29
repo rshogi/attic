@@ -8,12 +8,22 @@ publish = false
 [dependencies]
 attic-state = { path = "../attic-state", default-features = false }
 attic-storage = { path = "../attic-storage" }
+# Optional: only the loaders of the `sfnn_halfkahm2_threat_1024_32_32_progress8` and
+# `aonly_1024_i8_progress8` shapes use them, so no other build compiles them.
+sha2 = { version = "~0.10", optional = true }
+serde_json = { version = "~1.0", optional = true }
 
 # Pass-through of `attic-state/quick-draw`. Cargo unifies features per crate, so
 # every path dependency on `attic-state` has to opt out of default features and
 # re-export the switch, or `--no-default-features` on one member would be
 # silently overridden by another.
 [features]
+# Embedded host (the Apple bridge): NAGISA V3 and V4 files load as published, with nine layer
+# stacks. V4 (`progress8ek`) sends mutual entering kings to the ninth, V3 steps over it. Without
+# it both want the ninth cut off, as 10.00beta does. See `src/loader/embedded.rs`.
+embedded = []
+# Also turns on `attic-state/yo10`: the position key and the layer-stack count must agree.
+yo10 = ["attic-state/yo10"]
 default = ["quick-draw"]
 quick-draw = ["attic-state/quick-draw"]
 # Exactly one network shape must be selected; there is no default. The kernels
@@ -21,48 +31,106 @@ quick-draw = ["attic-state/quick-draw"]
 #
 # SFNN shapes: HalfKA_hm2, the two perspectives multiplied element-wise, nine
 # layer stacks in the file. The name ends with the rule that picks a stack for a
-# position. `k3k3` uses the two kings' ranks. The progress modes cut game
-# progress into eight buckets using `progress.bin` beside `nn.bin`.
-# `progress8ek` sends mutual entering kings to the ninth stack. The other
-# modes always use the game-progress bucket.
+# position. `k3k3` is the two kings' ranks. `progress8ek` and `progress8kpabs`
+# are game progress cut into eight buckets (the coefficients are in a
+# `progress.bin` beside `nn.bin`), and they differ in one thing: `ek` sends
+# mutual entering kings to the ninth stack, `kpabs` has no such case.
 #
-# At each width the modes read the same file layout. NAGISA V3 ships with
-# `progress8kpabs` at width 1024 and NAGISA V4 with `progress8ek` at width 2304
-# (the `LS_BUCKET_MODE` of each distribution's `eval_options.txt`). `progress8`
-# at width 2304 is V4 read without the entering-king stack, which is how
-# YaneuraOu reads it when told `progress8kpabs`.
-sfnn_halfkahm2_1536_15_32_k3k3 = ["sfnn"]
-sfnn_halfkahm2_1024_15_64_progress8kpabs = ["sfnn_progress"]
-sfnn_halfkahm2_1024_15_64_progress8ek = ["sfnn_progress_ek"]
-sfnn_halfkahm2_2304_15_64_progress8 = ["sfnn_halfka2304"]
-sfnn_halfkahm2_2304_15_64_progress8ek = ["sfnn_halfka2304", "sfnn_progress_ek"]
+# The two 1024 shapes read the same file layout and differ in that rule alone. The
+# file does not say which one it was trained for (a net trained with the ninth
+# stack and one trained without carry the same header), so the build does.
+sfnn_halfkahm2_1536_15_32_k3k3 = ["sfnn", "yo10"]
+sfnn_halfkahm2_1024_15_64_progress8kpabs = ["sfnn_progress", "yo10"]
+sfnn_halfkahm2_1024_15_64_progress8ek = ["sfnn_progress_ek", "yo10"]
+sfnn_halfkahm2_2304_15_64_progress8ek = ["sfnn_progress_ek", "yo10"]
+sfnn_ka2_2048_8_64_progress8x = ["sfnn_ka2", "yo10"]
+sfnn_ka2_4096_8_64_progress8x = ["sfnn_ka2", "yo10"]
 # Sirius's network, read as it ships: HalfKA_hm2 plus the threat features (the
 # attacks between the pieces on the board), eight layer stacks chosen by an
 # integer game-phase sum and blended across a stack boundary. It has no
 # `progress.bin`, and its output scale is 26. See `src/threat.rs` and `src/gp.rs`.
-sfnn_halfkahm2_threat_1024_15_64_8gp = ["sfnn_threat"]
+sfnn_halfkahm2_threat_1024_15_64_8gp = ["sfnn_threat", "yo10"]
+# Rijin 1.0's network (BulletOu, `SFNN_halfkahm2txd_768_15_32_k3k3`): HalfKA_hm2 at 768,
+# the two perspectives multiplied, nine stacks by the kings' ranks as the 1536 shape picks
+# them, plus Rijin's threat features (`ThreatProfile 10` with the defended flag, 192,640
+# rows) summed afresh at every evaluation onto the first 128 lanes of each half. Its output
+# scale is 24. See `src/threat_txd.rs`.
+sfnn_halfkahm2txd_768_15_32_k3k3 = ["sfnn_txd"]
 # YaneuraOu's standard shapes. One dense stack, no bucketing, and the
 # perspectives concatenated rather than multiplied — see `NetDims::KP256`. The
 # name spells the architecture the way YaneuraOu does: feature set, transformer
 # width by two perspectives, then the two hidden widths.
-nnue_kp_256x2_32_32 = ["nnue_standard", "nnue_kp"]
-nnue_kp_128x2_32_32 = ["nnue_standard", "nnue_kp"]
-nnue_halfkp_256x2_32_32 = ["nnue_standard", "nnue_halfkp"]
-nnue_halfkp_128x2_32_32 = ["nnue_standard", "nnue_halfkp"]
-nnue_halfkp_768x2_16_64 = ["nnue_standard", "nnue_halfkp"]
+# p2shogi v9 (pekoshi), read as it ships: HalfKA_hm(Friend) 1024x2 with PSQT and
+# the full threat profile (64 columns, four bucket groups), the KH rows of
+# `kh.bin`, and the opening network `opn.bin` (HalfKA_hmK16 2048x2) that alone
+# decides the positions early in progress buckets 0 and 1. Eight layer stacks of
+# 15 + 1 then 64, picked by the f32 progress of `progress.bin`. All four files
+# come from `EvalDir`. See `src/p2nnue/`.
+p2nnue_halfkahm_1024_15_32_opn_kh = ["p2nnue"]
+# Threat32 (HalfKA_hm2 1024 plus 216,720 threat rows, eight progress-picked
+# stacks of 1024 -> 32 -> 32): its own evaluator, read from an NNUE-format `EvalDir/nn.bin`
+# (the standard NNUE layout with the architecture string ending
+# `Network=SFNN_HALFKA_HM2_THREAT_1024_32_32_PROGRESS8{LayerStack=8}`, or the older
+# `Network=NAGISA_V5_1024_32_32{LayerStack=8}`, not a stock YaneuraOu NNUE file) plus the
+# four side tables beside it, or as a single file whose architecture string adds `;Tables=1`
+# and which carries the four tables and their SHA-256 after the eighth stack. No weights are
+# built in.
+# Behind the names the search binds to, like `sym`, `hce` and `p2nnue`; `sha2` and
+# `serde_json` are pulled in only for its loader. See `src/threat32/`.
+# It is a 10.00beta shape only: selecting it also turns on `yo10` here and in `attic-state`.
+sfnn_halfkahm2_threat_1024_32_32_progress8 = [
+    "dep:sha2",
+    "dep:serde_json",
+    "standalone_eval",
+    "yo10",
+    "quick-draw",
+    "attic-state/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "attic-storage/sfnn_halfkahm2_threat_1024_32_32_progress8",
+]
+# HalfKaHmMerged (102,504 piece + entering-king state rows) + Full Threat (216,720 i8 rows)
+# + DenseConcat 1024 -> 16 -> 64 -> 1 with 11 buckets (8 progress + 3 entering-king).
+# Reads `EvalDir/nn.bin` (version 0x7AF32F21) and `EvalDir/progress.bin` (125,388 f64s).
+# See `src/threat16/`.
+sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3 = [
+    "threat16",
+    "yo10",
+    "attic-state/board_piece_codes",
+]
+# The A-only network (`aonly1024_i8_progress8_v1`, the format of rsshogi-nnue-mini):
+# 2,344 piece-square rows that no king position enters, 1024 lanes of `i8` weights a
+# perspective, a PSQT, and eight stacks of 1024 -> 32 -> 32 -> 1 picked by an integer
+# king-piece progress sum. Everything, the progress table included, is in the one
+# `EvalDir/nn.bin`, an `RSNNPKG` container whose digests and numeric ranges are all checked.
+# Its evaluator divides by a fixed 16. See `src/aonly/`.
+aonly_1024_i8_progress8 = ["aonly", "dep:sha2", "dep:serde_json", "yo10"]
+nnue_kp_256x2_32_32 = ["nnue_standard", "nnue_kp", "yo10"]
+nnue_kp_128x2_32_32 = ["nnue_standard", "nnue_kp", "yo10"]
+nnue_halfkp_256x2_32_32 = ["nnue_standard", "nnue_halfkp", "yo10"]
+nnue_halfkp_128x2_32_32 = ["nnue_standard", "nnue_halfkp", "yo10"]
+nnue_halfkp_768x2_16_64 = ["nnue_standard", "nnue_halfkp", "yo10"]
+nnue_halfkp_1024x2_8_32 = ["nnue_standard", "nnue_halfkp", "yo10"]
+nnue_halfkp_512x2_8_64 = ["nnue_standard", "nnue_halfkp", "yo10"]
+nnue_halfkpe9_256x2_32_32 = ["nnue_standard", "nnue_halfkpe9", "yo10"]
 # Internal. Each shape turns on the ones that describe it so that the code they
 # share can be gated once instead of listing every shape. None selects a network
 # by itself: the guard in `types.rs` only counts the shapes above.
 #   sfnn                 every SFNN shape
 #   sfnn_progress        ... whose stack is picked by game progress
-#   sfnn_halfka2304     ... with a 2304-wide transformer
-#   sfnn_progress_ek    ... whose ninth stack handles mutual entering kings
+#   sfnn_progress_ek     ... and which also sends mutual entering kings to the ninth
+#                        stack (NAGISA V4, and the 1024 net tatara trains with the
+#                        entering-king bucket). Without it the ninth is read and
+#                        never used, because V3 was trained with eight buckets.
 #   sfnn_threat          ... that adds the threat features to the accumulator and picks
 #                        its stack from an integer game-phase sum (Sirius). Not a
 #                        progress shape: no `progress.bin`
+#   sfnn_txd             ... that adds Rijin's threat features (attacks between the pieces
+#                        and whether the target is defended) at the output transform and
+#                        picks its stack by the kings' ranks (Rijin 1.0)
 #   nnue_standard        every YaneuraOu standard shape
 #   nnue_kp              ... whose features are K+P
 #   nnue_halfkp          ... whose features are `HalfKP`
+#   nnue_halfkpe9        ... whose features are `HalfKPE9`: HalfKP times nine planes of clamped
+#                        attack counts on each piece's own square
 #   sym                  every Manaka shape, which is every `synn_*` one. Like `hce`
 #                        it stands for them in the guard's pairwise lists, so a new
 #                        one widens none of them. The name is the family's old one
@@ -73,13 +141,8 @@ nnue_halfkp_768x2_16_64 = ["nnue_standard", "nnue_halfkp"]
 #   sym_token            ... whose features are Manaka's own token space (2,344 rows,
 #                        nothing crossed with anything). The only space a pair
 #                        table, a second moment or a square field can exist in
-#   sym_dual             ... whose hidden layers are read twice, as a square clip beside a plain
-#                        one (`DUAL` in `src/manaka/shape.rs`); with the head's ablations `noskip`
-#                        and `nosqr` named by the shape, not by a feature of their own
 #   sym_hm               ... read with `hm`: each frame mirrored left to right when its own king stands
 #                        on the sixth to ninth file (`HM` in `src/manaka/shape.rs`); token space only
-#   sym_hm_nopairfold    ... and with the pair table read at the tokens as they stand, the rest folded
-#                        (`HM_NOPAIRFOLD`); with `sym_hm` only
 #   hce                  every hand-crafted shape. Unlike the others it also
 #                        stands for them in the guard's pairwise lists, because
 #                        an HCE shape is exactly what `hce` being on means.
@@ -90,24 +153,37 @@ clip_stats = []
 # A checking build for the threat shape: every `do_move` rebuilds the accumulator from
 # scratch instead of deriving it from the parent. A search then has to be identical with
 # and without it, which is how the incremental update is checked end to end. Off in every
-# build that is not made to check; it only means something under the threat shape.
+# build that is not made to check; it only means something under the threat shapes and
+# HalfKPE9, whose features depend on attacks.
 threat_force_refresh = []
 sfnn = []
 sfnn_progress = ["sfnn"]
-sfnn_halfka2304 = ["sfnn_progress"]
 sfnn_progress_ek = ["sfnn_progress"]
+# K-A2 progress-only shapes used by TuyouraOu 11 Micro and Mini.
+sfnn_ka2 = ["sfnn_progress"]
 sfnn_threat = ["sfnn"]
+# Internal: evaluators that supply their own `NnueNetwork` / `Accumulator` outside the
+# shared SFNN/NNUE arena (`sym`, `hce`, `p2nnue`, `threat32`, `aonly`, `threat16`).
+standalone_eval = []
+# Internal: the p2shogi shape. Not an SFNN shape: its own reader, accumulator and
+# forward pass, behind the names the search binds to (like `sym` and `hce`).
+p2nnue = ["attic-state/p2-repetition", "standalone_eval"]
+sfnn_txd = ["sfnn"]
+# Internal: the A-only shape. Not an SFNN shape: its own reader, accumulator and forward
+# pass, behind the names the search binds to (like `p2nnue`).
+aonly = ["standalone_eval"]
+# Internal: HalfKaHmMerged + Full Threat DenseConcat 1024x16x64 (11-bucket) evaluator.
+threat16 = ["standalone_eval"]
 nnue_standard = []
 nnue_kp = []
 nnue_halfkp = []
-sym = []
+nnue_halfkpe9 = []
+sym = ["standalone_eval"]
 sym_kp = ["sym"]
 sym_halfkp = ["sym"]
-sym_dual = []
 sym_hm = []
-sym_hm_nopairfold = ["sym_hm"]
 sym_token = ["sym"]
-hce = []
+hce = ["standalone_eval"]
 # Manaka's own shapes: `SYNN`, SYM's sums behind NNUE's arithmetic. They read the
 # `nn.bin` container, with an architecture string that leads with `Features=` and
 # says `ClipScaled` and `ClippedReLU` where a SYM net says `RmsNormScaled` and `ReLU`:
@@ -133,7 +209,7 @@ hce = []
 #
 # A SYNN net has two hidden layers (NNUE's back half has two) and none of the
 # blocks that need a norm to bound them, which Manaka's shape grammar refuses under
-# `--type synn`. These are the ones that are trained:
+# `--type synn`. These are the eight that are trained:
 #
 #   feature                                Manaka's shape code
 #   synn_token_128x2_32_32                 pair0_d128_o3_h32_h232
@@ -143,51 +219,21 @@ hce = []
 #   synn_halfkp_128x2_32_32                halfkp_pair0_d128_o3_h32_h232
 #   synn_token_128x2_32_32_pair16          pair16_d128_o3_h32_h232
 #   synn_token_128x2_32_32_pair16_o1       pair16_d128_o1_h32_h232
-#   synn_token_128x2_32_32_pair16_o1_dual  pair16_d128_o1_h32_h232_dual
-#   synn_token_128x2_32_32_pair16_o1_dual_noskip  pair16_d128_o1_h32_h232_dual_noskip
-#   synn_token_128x2_32_32_pair16_o1_dual_nosqr  pair16_d128_o1_h32_h232_dual_nosqr
-#   synn_token_128x2_32_32_pair8_o1        pair8_d128_o1_h32_h232 (the pair table half as wide)
 #   synn_token_128x2_32_32_pair16_o1_hm    pair16_d128_o1_h32_h232_hm (the file says FoldedTokens: each frame is read
 #                                          mirrored when its own king is on files 6 to 9)
-#   synn_token_128x2_32_32_pair16_o1_r4    pair16_d128_o1_h32_h232, trained --pair-radius 4
-#   synn_token_128x2_32_32_pair16_o1_r2    pair16_d128_o1_h32_h232, trained --pair-radius 2
-#   synn_token_128x2_32_32_pair16_o1_hc    pair16_d128_o1_h32_h232, trained --pair-hand-cut
-#   synn_token_128x2_32_32_pair16_o1_r4hc  pair16_d128_o1_h32_h232, trained --pair-hand-cut --pair-radius 4
-#   synn_token_32x2_32_32_pair32_o1_dual   pair32_d32_o1_h32_h232_dual
-#   synn_token_64x2_32_32_pair16_o1_dual   pair16_d64_o1_h32_h232_dual
-#   synn_token_32x2_32_32_pair24_o1_dual   pair24_d32_o1_h32_h232_dual
-#   synn_token_128x2_32_32_pair16_o1_hm_nopairfold
-#                                          pair16_d128_o1_h32_h232_hm_nopairfold (and UnfoldedPairSum: the pair
-#                                          table is read at the tokens as they stand)
-#   synn_token_128x2_64_32_pair16_o1_hm_nopairfold
-#                                          pair16_d128_o1_h64_h232_hm_nopairfold (the same, its first hidden
-#                                          layer 64 wide)
 #   synn_token_128x2_32_32_pair16_m8_f2    pair16_d128_o3_h32_h232_m8_f2
 #
 # Manaka writes these with `manaka-train export-nnue` from a net trained under
 # `--type synn`; the dimensions of each are one row of `src/manaka/shape.rs`.
-synn_token_128x2_32_32 = ["sym_token"]
-synn_token_256x2_32_32 = ["sym_token"]
-synn_kp_128x2_32_32 = ["sym_kp"]
-synn_kp_256x2_32_32 = ["sym_kp"]
-synn_halfkp_128x2_32_32 = ["sym_halfkp"]
-synn_token_128x2_32_32_pair16 = ["sym_token"]
-synn_token_128x2_32_32_pair16_o1 = ["sym_token"]
-synn_token_128x2_32_32_pair16_o1_dual = ["sym_token", "sym_dual"]
-synn_token_128x2_32_32_pair16_o1_dual_noskip = ["sym_token", "sym_dual"]
-synn_token_128x2_32_32_pair16_o1_dual_nosqr = ["sym_token", "sym_dual"]
-synn_token_128x2_32_32_pair8_o1 = ["sym_token"]
-synn_token_128x2_32_32_pair16_o1_hm = ["sym_token", "sym_hm"]
-synn_token_128x2_32_32_pair16_o1_r4 = ["sym_token"]
-synn_token_128x2_32_32_pair16_o1_r2 = ["sym_token"]
-synn_token_128x2_32_32_pair16_o1_hc = ["sym_token"]
-synn_token_128x2_32_32_pair16_o1_r4hc = ["sym_token"]
-synn_token_32x2_32_32_pair32_o1_dual = ["sym_token", "sym_dual"]
-synn_token_64x2_32_32_pair16_o1_dual = ["sym_token", "sym_dual"]
-synn_token_32x2_32_32_pair24_o1_dual = ["sym_token", "sym_dual"]
-synn_token_128x2_32_32_pair16_o1_hm_nopairfold = ["sym_token", "sym_hm", "sym_hm_nopairfold"]
-synn_token_128x2_64_32_pair16_o1_hm_nopairfold = ["sym_token", "sym_hm", "sym_hm_nopairfold"]
-synn_token_128x2_32_32_pair16_m8_f2 = ["sym_token"]
+synn_token_128x2_32_32 = ["sym_token", "yo10"]
+synn_token_256x2_32_32 = ["sym_token", "yo10"]
+synn_kp_128x2_32_32 = ["sym_kp", "yo10"]
+synn_kp_256x2_32_32 = ["sym_kp", "yo10"]
+synn_halfkp_128x2_32_32 = ["sym_halfkp", "yo10"]
+synn_token_128x2_32_32_pair16 = ["sym_token", "yo10"]
+synn_token_128x2_32_32_pair16_o1 = ["sym_token", "yo10"]
+synn_token_128x2_32_32_pair16_o1_hm = ["sym_token", "sym_hm", "yo10"]
+synn_token_128x2_32_32_pair16_m8_f2 = ["sym_token", "yo10"]
 # The two hand-crafted evaluations (HCE), spelled the same way: how many
 # coefficients, then how they are grouped. Material is 10 board slots and 7
 # hand slots; Mobility is 107 board features and 57 for a piece in hand.
@@ -195,8 +241,8 @@ synn_token_128x2_32_32_pair16_m8_f2 = ["sym_token"]
 # into the binary -- and neither shares anything with the network shapes: they
 # count pieces and attacks straight off the `Position`, so `features.rs` and
 # everything behind it is left out of the build. See `src/hce.rs`.
-hce_material_17 = ["hce"]
-hce_mobility_107_57 = ["hce"]
+hce_material_17 = ["hce", "yo10"]
+hce_mobility_107_57 = ["hce", "yo10"]
 # Which fit of the HCE shape selected above, not a shape of its own. Off is the
 # fit over the teacher as generated; on is the fit over the same teacher moved
 # to its quiescence leaves (`qleap/Training_dataset_qsearched_by_NAGISA_V4`),
@@ -218,6 +264,17 @@ required-features = ["sym"]
 [[example]]
 name = "nnue_dump"
 required-features = ["nnue_standard"]
+
+[[example]]
+name = "p2_dump"
+required-features = ["p2nnue"]
+
+[[example]]
+name = "rijin_positions"
+
+[[example]]
+name = "rijin_eval"
+required-features = ["sfnn_txd"]
 
 [[example]]
 name = "clip_dump"

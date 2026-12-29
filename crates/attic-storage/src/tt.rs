@@ -30,6 +30,17 @@
 //! hit, and the Search layer validates every TT move against the actual
 //! position before trusting it.
 //!
+//! # threat32 layout
+//!
+//! With `feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"` the whole table switches to the layout of the
+//! reference's `USE_NAGISA_SHOGI_TT` (see [`threat32`]): 64-byte clusters of four
+//! 16-byte entries, each storing a full 64-bit signature, keyed by a 128-bit
+//! position key whose low 64 bits choose the cluster and whose high 64 bits are
+//! the signature. The `*_threat32` methods take that `u128` key and a `proven`
+//! flag; the plain `u64` methods keep working, treating `k` as the 128-bit key
+//! `k << 64 | k`. The feature takes precedence over `tt-v940`, which only
+//! affects the default layout.
+//!
 //! [`TranspositionTable::resize`] and [`TranspositionTable::clear`] take
 //! `&mut self`, so the driver must reach them through [`Arc::get_mut`], which
 //! returns `Some` only once every worker has dropped its clone. The type system
@@ -40,9 +51,16 @@ use std::mem::size_of;
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 use std::slice;
-use std::sync::atomic::{AtomicI16, AtomicU8, AtomicU16, AtomicU64, Ordering};
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
+use std::sync::atomic::{AtomicI16, AtomicU16, AtomicU64};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::large_page;
+
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+pub mod threat32;
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+use threat32::{CLUSTER_SIZE, Cluster};
 
 /// The single memory ordering used for every entry field access, matching the
 /// reference's unsynchronised reads and writes.
@@ -64,6 +82,7 @@ pub const DEPTH_NONE: Depth = -3;
 pub const VALUE_NONE: Value = 32002;
 
 /// `VALUE_INFINITE`. A stored value at or beyond it is not a search result.
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 const VALUE_INFINITE: Value = 32001;
 
 /// `VALUE_TB_WIN_IN_MAX_PLY` (`VALUE_MATE − MAX_PLY`): the smallest decisive
@@ -84,10 +103,23 @@ const PV_SHIFT: u8 = BOUND_SHIFT + 2;
 const PV_MASK: u8 = 1 << PV_SHIFT;
 
 /// Number of entries per cluster.
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 const CLUSTER_SIZE: usize = 3;
 
-/// Width of an in-cluster tag: the low bits of the position key.
+/// Width of an in-cluster tag: the low bits of the position key. The `tt-v940`
+/// layout (YaneuraOu 9.40, which p2shogi v9 is built on) keeps a 16-bit tag in
+/// each entry; the clusters, the index and the replacement are otherwise the same.
+#[cfg(not(any(
+    feature = "tt-v940",
+    feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"
+)))]
 const KEY_BITS: u32 = 21;
+#[cfg(all(
+    feature = "tt-v940",
+    not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")
+))]
+const KEY_BITS: u32 = 16;
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 const KEY_MASK: u64 = (1 << KEY_BITS) - 1;
 
 /// Bound type of a stored value. The discriminants matter:
@@ -134,6 +166,11 @@ pub struct TTData {
     pub bound: Bound,
     /// Whether this was a PV node.
     pub is_pv: bool,
+    /// Whether the entry holds a proven sentinel (TT value
+    /// [`threat32::PROVEN_WIN_VALUE`] or [`threat32::PROVEN_LOSS_VALUE`] stored with
+    /// `proven = true`). Always `false` on a miss.
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    pub proven: bool,
 }
 
 impl TTData {
@@ -147,6 +184,8 @@ impl TTData {
             depth: DEPTH_NONE,
             bound: Bound::None,
             is_pv: false,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            proven: false,
         }
     }
 }
@@ -173,6 +212,7 @@ fn is_decisive(v: Value) -> bool {
 /// owning [`Cluster`]'s `keys` word. `#[repr(C)]` pins the layout so that a
 /// [`Cluster`] is exactly 32 bytes and the `clusterCount` arithmetic matches
 /// the reference.
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 #[repr(C)]
 #[derive(Default)]
 struct TTEntry {
@@ -188,6 +228,7 @@ struct TTEntry {
     eval16: AtomicI16,
 }
 
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 impl TTEntry {
     /// Decode the packed bitfields into external types (`TTEntry::read`).
     /// Under contention the six independent loads can straddle a concurrent
@@ -231,6 +272,7 @@ impl TTEntry {
 /// A cluster: the [`KEY_BITS`]-bit tags of its [`CLUSTER_SIZE`] entries packed
 /// into one word (entry `i` at bit `KEY_BITS · i`; bit 63 is always clear),
 /// then the entries. Entries in one cluster share a hash slot.
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 #[repr(C)]
 #[derive(Default)]
 struct Cluster {
@@ -238,11 +280,60 @@ struct Cluster {
     entry: [TTEntry; CLUSTER_SIZE],
 }
 
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 impl Cluster {
     /// The tag stored for entry `i`, from a `keys` word read once.
     #[inline]
     fn tag(keys: u64, i: usize) -> u64 {
         (keys >> (KEY_BITS * i as u32)) & KEY_MASK
+    }
+
+    /// The in-cluster half of a probe: the lowest entry whose tag matches
+    /// `key`'s and whose move is absent or rebuilds, else the replacement
+    /// victim. Returns `(found, data, entry index)`.
+    #[inline]
+    fn probe(
+        &self,
+        key: u64,
+        curr_generation: u8,
+        rebuilds: impl Fn(u16) -> bool,
+    ) -> (bool, TTData, usize) {
+        let key21 = key & KEY_MASK;
+        let keys = self.keys.load(REL);
+
+        for i in 0..CLUSTER_SIZE {
+            if Self::tag(keys, i) != key21 {
+                continue;
+            }
+            let data = self.entry[i].read();
+            if data.move16 != 0 && !rebuilds(data.move16) {
+                continue;
+            }
+            return (self.entry[i].is_occupied(), data, i);
+        }
+
+        let mut replace = 0;
+        for i in 1..CLUSTER_SIZE {
+            if self.entry[replace].replace_priority(curr_generation)
+                > self.entry[i].replace_priority(curr_generation)
+            {
+                replace = i;
+            }
+        }
+
+        (false, TTData::none(), replace)
+    }
+
+    /// Feed every stored word to `mix`, for [`TranspositionTable::checksum`].
+    fn checksum(&self, mix: &mut impl FnMut(u64)) {
+        mix(self.keys.load(REL));
+        for e in &self.entry {
+            mix(e.depth8.load(REL) as u64);
+            mix(e.gen_bound8.load(REL) as u64);
+            mix(e.move16.load(REL) as u64);
+            mix(e.value16.load(REL) as u16 as u64);
+            mix(e.eval16.load(REL) as u16 as u64);
+        }
     }
 
     /// Store a new node's data into entry `index`, possibly overwriting an
@@ -296,7 +387,8 @@ impl Cluster {
             );
             entry.value16.store(v as i16, REL);
             entry.eval16.store(ev as i16, REL);
-        } else if old_depth8 as Depth + DEPTH_NONE >= 5
+        } else if !cfg!(feature = "tt-v940")
+            && old_depth8 as Depth + DEPTH_NONE >= 5
             && Bound::from_u8((old_gen_bound8 & BOUND_MASK) >> BOUND_SHIFT) != Bound::Exact
         {
             // Secondary aging: a kept, deep, non-exact entry holding a decisive
@@ -313,6 +405,7 @@ impl Cluster {
 
 // The `clusterCount` arithmetic assumes a 32-byte cluster, so a layout
 // regression must be a compile error.
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 const _: () = assert!(size_of::<Cluster>() == 32);
 
 /// Base alignment of the cluster allocation, an alias for the shared
@@ -358,7 +451,7 @@ impl ClusterArray {
             return Self::empty();
         }
 
-        // A `Cluster` is 32 bytes, so the product cannot overflow for any table
+        // A `Cluster` is 32 (64 under threat32) bytes, so the product cannot overflow for any table
         // size the driver can request.
         let bytes = cluster_count * size_of::<Cluster>();
         let (raw, layout) = large_page::alloc_zeroed_large(bytes);
@@ -458,6 +551,9 @@ fn mul_hi64(a: u64, b: u64) -> u64 {
 pub struct TranspositionTable {
     /// Allocated clusters, empty until [`Self::resize`].
     table: ClusterArray,
+    // 1クラスタに1ビット。全枠が初期値とわかる場合だけ参照を省く。
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    touched: Box<[AtomicU8]>,
     /// Generation counter, bumped once per [`Self::new_search`]. Only the low
     /// [`GENERATION_BITS`] bits are significant.
     generation8: AtomicU8,
@@ -474,6 +570,8 @@ impl TranspositionTable {
     pub fn new() -> Self {
         TranspositionTable {
             table: ClusterArray::empty(),
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            touched: Box::default(),
             generation8: AtomicU8::new(0),
         }
     }
@@ -528,11 +626,21 @@ impl TranspositionTable {
         // Drop the old region first so the two never coexist in memory.
         self.table = ClusterArray::empty();
         self.table = ClusterArray::alloc(new_cluster_count);
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        {
+            self.touched = (0..new_cluster_count.div_ceil(8))
+                .map(|_| AtomicU8::new(0))
+                .collect();
+        }
     }
 
     /// Zero every entry and reset the generation on the calling thread.
     pub fn clear(&mut self) {
         *self.generation8.get_mut() = 0;
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        for mark in &mut self.touched {
+            *mark.get_mut() = 0;
+        }
         let bytes = self.table_bytes();
         // SAFETY: `&mut self` excludes every other access to the table, and the
         // range is the whole of it.
@@ -557,16 +665,11 @@ impl TranspositionTable {
             return;
         }
         let thread_count = thread_count.max(1);
-        let bytes = self.table_bytes();
-        // A single-threaded wasm build has no thread to spawn, so it clears each
-        // range in turn on the calling thread.
-        #[cfg(attic_single_thread)]
-        for i in 0..thread_count {
-            on_thread_start(i);
-            // SAFETY: as for the threaded clear below, with no other thread at all.
-            unsafe { bytes.zero_part(i, thread_count) };
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        for mark in &mut self.touched {
+            *mark.get_mut() = if thread_count == 1 { 0 } else { u8::MAX };
         }
-        #[cfg(not(attic_single_thread))]
+        let bytes = self.table_bytes();
         std::thread::scope(|s| {
             for i in 0..thread_count {
                 let bytes = &bytes;
@@ -640,9 +743,9 @@ impl TranspositionTable {
     ///
     /// The reference issues this mid-`do_move`, the instant the post-move key
     /// is known, because its `Position` holds a TT pointer. The layering rules
-    /// forbid that here, so the Search layer issues it just *before* `do_move`,
-    /// with the key `Position::key_after` predicts for the move. It is
-    /// output-preserving either way, a prefetch having no architectural semantics.
+    /// forbid that here, so the hint comes from the Search layer just after
+    /// `do_move` returns — a few nanoseconds later, and output-preserving, a
+    /// prefetch having no architectural semantics.
     #[inline]
     pub fn prefetch(&self, key: u64, side_to_move: u8) {
         #[cfg(target_arch = "x86_64")]
@@ -694,14 +797,18 @@ impl TranspositionTable {
         rebuilds: impl Fn(u16) -> bool,
     ) -> (bool, TTData, TTWriter<'_>) {
         let (found, data, slot) = self.locate(key, side_to_move, rebuilds);
-        (
-            found,
-            data,
-            TTWriter {
-                cluster: &self.table[slot.cluster],
-                index: slot.entry,
-            },
-        )
+        (found, data, self.writer(slot))
+    }
+
+    /// The single-use writer for a located entry.
+    #[inline]
+    fn writer(&self, slot: TtSlot) -> TTWriter<'_> {
+        TTWriter {
+            cluster: &self.table[slot.cluster],
+            index: slot.entry,
+            #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+            mark: (&self.touched[slot.cluster >> 3], 1 << (slot.cluster & 7)),
+        }
     }
 
     /// Like [`Self::probe`] but returning the chosen entry's *location* rather
@@ -719,52 +826,41 @@ impl TranspositionTable {
         side_to_move: u8,
         rebuilds: impl Fn(u16) -> bool,
     ) -> (bool, TTData, TtSlot) {
+        self.locate_in(key, side_to_move, key, rebuilds)
+    }
+
+    /// Shared probe: the cluster is chosen by `index_key` with `side_to_move`
+    /// folded into bit 0, and the entry by `signature` (the in-cluster tag's
+    /// source in the default layout, the full stored signature under threat32).
+    #[inline]
+    fn locate_in(
+        &self,
+        index_key: u64,
+        side_to_move: u8,
+        signature: u64,
+        rebuilds: impl Fn(u16) -> bool,
+    ) -> (bool, TTData, TtSlot) {
         assert!(
             !self.table.is_empty(),
             "TranspositionTable::probe called before resize"
         );
 
-        let ci = self.cluster_index(key, side_to_move);
-        let key21 = key & KEY_MASK;
-        let generation = self.generation8.load(REL);
-        let cluster = &self.table[ci];
-        let keys = cluster.keys.load(REL);
-
-        for i in 0..CLUSTER_SIZE {
-            if Cluster::tag(keys, i) != key21 {
-                continue;
-            }
-            let data = cluster.entry[i].read();
-            if data.move16 != 0 && !rebuilds(data.move16) {
-                continue;
-            }
+        let ci = self.cluster_index(index_key, side_to_move);
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        if self.touched[ci >> 3].load(REL) & (1 << (ci & 7)) == 0 {
+            // 初期状態では照合キー0でも空き。4枠の置換優先度は同点。
             return (
-                cluster.entry[i].is_occupied(),
-                data,
+                false,
+                TTData::none(),
                 TtSlot {
                     cluster: ci,
-                    entry: i,
+                    entry: 0,
                 },
             );
         }
-
-        let mut replace = 0;
-        for i in 1..CLUSTER_SIZE {
-            if cluster.entry[replace].replace_priority(generation)
-                > cluster.entry[i].replace_priority(generation)
-            {
-                replace = i;
-            }
-        }
-
-        (
-            false,
-            TTData::none(),
-            TtSlot {
-                cluster: ci,
-                entry: replace,
-            },
-        )
+        let generation = self.generation8.load(REL);
+        let (found, data, entry) = self.table[ci].probe(signature, generation, rebuilds);
+        (found, data, TtSlot { cluster: ci, entry })
     }
 
     /// Store into the exact entry [`Self::locate`] captured, under the same
@@ -783,9 +879,8 @@ impl TranspositionTable {
         eval: Value,
         generation: u8,
     ) {
-        self.table[slot.cluster].save(
-            slot.entry, key, value, pv, bound, depth, mv, eval, generation,
-        );
+        self.writer(slot)
+            .write(key, value, pv, bound, depth, mv, eval, generation);
     }
 
     /// Lower the stored depth of the entry [`Self::locate`] captured by
@@ -803,14 +898,7 @@ impl TranspositionTable {
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         };
         for cluster in self.table.iter() {
-            mix(cluster.keys.load(REL));
-            for e in &cluster.entry {
-                mix(e.depth8.load(REL) as u64);
-                mix(e.gen_bound8.load(REL) as u64);
-                mix(e.move16.load(REL) as u64);
-                mix(e.value16.load(REL) as u16 as u64);
-                mix(e.eval16.load(REL) as u16 as u64);
-            }
+            cluster.checksum(&mut mix);
         }
         mix(self.generation8.load(REL) as u64);
         h
@@ -831,12 +919,25 @@ pub struct TtSlot {
 pub struct TTWriter<'a> {
     cluster: &'a Cluster,
     index: usize,
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    mark: (&'a AtomicU8, u8),
 }
 
 impl TTWriter<'_> {
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[inline]
+    fn mark_written(&self) {
+        // 保持中の書き手からの遅延書き込みも含む。隣のビットを上書きしない。
+        let (flags, mask) = self.mark;
+        if flags.load(REL) & mask == 0 {
+            flags.fetch_or(mask, REL);
+        }
+    }
+
     /// Store data into the targeted entry, subject to the replacement policy
     /// (`TTWriter::write`). `key` is the full 64-bit position key (its low 21
-    /// bits become the stored tag); `mv` is the 16-bit move fragment;
+    /// bits become the stored tag; under threat32 the whole key, as the 128-bit
+    /// key `key << 64 | key`, never proven); `mv` is the 16-bit move fragment;
     /// `generation` is the current [`TranspositionTable::generation`].
     #[inline]
     #[allow(clippy::too_many_arguments)]
@@ -851,8 +952,15 @@ impl TTWriter<'_> {
         eval: Value,
         generation: u8,
     ) {
+        #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
         self.cluster.save(
             self.index, key, value, pv, bound, depth, mv, eval, generation,
+        );
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        self.mark_written();
+        #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+        self.cluster.save(
+            self.index, key, value, pv, bound, depth, mv, eval, generation, false,
         );
     }
 
@@ -920,8 +1028,11 @@ mod alloc_tests {
     fn fresh_allocation_is_zeroed() {
         let a = ClusterArray::alloc(4096);
         for cluster in a.iter() {
+            #[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
             assert_eq!(cluster.keys.load(REL), 0);
             for e in &cluster.entry {
+                #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+                assert_eq!(e.key.load(REL), 0);
                 assert!(!e.is_occupied());
                 assert_eq!(e.gen_bound8.load(REL), 0);
                 assert_eq!(e.move16.load(REL), 0);

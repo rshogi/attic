@@ -1,0 +1,16 @@
+{
+  "engine": "YaneuraOu",
+  "version": "10.00beta",
+  "commit": "78b7d6e75052648aae72de78826a313a47092ce2",
+  "edition": "YANEURAOU_ENGINE_NNUE_KP256",
+  "binary_sha256": "e0fc07838c936f254e14ba72ee608f5956dfb4317020a4d1b26b73c511d2186b",
+  "eval_sha256": "ddd2cc1d5ad42a4885ce88736edc6f7ffbf453797dcfa3660b7f1c6577f1ffe7",
+  "nodes": 10000,
+  "options": {
+    "Threads": 1,
+    "USI_Hash": 16,
+    "BookFile": "no_book",
+    "PvInterval": 0,
+    "FV_SCALE": 16
+  }
+}

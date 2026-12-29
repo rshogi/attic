@@ -35,3 +35,12 @@ target
 # machine that runs a script, so they are never committed.
 __pycache__/
 *.py[cod]
+
+/dist/
+
+# Apple engine frameworks (scripts/build-attic-xcframeworks.sh) and SwiftPM state.
+/Frameworks/
+.build/
+.swiftpm/
+/apple/AtticEngines/.build/
+/apple/AtticEngines/.swiftpm/

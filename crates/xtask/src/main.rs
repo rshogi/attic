@@ -10,6 +10,7 @@ use attic_state::{
     PACKED_SFEN_LEN, Position, format_sfen, parse_sfen, parse_usi_move, sfen_unpack,
 };
 
+mod parity;
 mod pgo;
 
 #[derive(Parser, Debug)]
@@ -27,6 +28,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Compare 128 searches with YaneuraOu 10. Use a shape name, list or all.
+    Parity {
+        #[arg(default_value = "list")]
+        shape: String,
+    },
     /// Print a greeting, proving the xtask wiring works end-to-end.
     Hello,
     /// Build the YaneuraOu reference binary used as parity ground truth.
@@ -208,6 +214,7 @@ struct CaptureBookArgs {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Command::Parity { shape } => parity::run(&shape),
         Command::Hello => {
             println!("hello from xtask");
             ExitCode::SUCCESS
@@ -275,12 +282,19 @@ fn main() -> ExitCode {
         },
         Command::BuildPgo(args) => match pgo::build_pgo(&args) {
             Ok(outcome) => {
-                println!("profile-guided binary: {}", outcome.binary.display());
-                println!("merged profile: {}", outcome.profile.display());
-                println!(
-                    "training: {} positions, go nodes {} each",
-                    outcome.positions, outcome.nodes
-                );
+                if outcome.instrumented_only {
+                    println!("instrumented binary: {}", outcome.binary.display());
+                    println!("raw profile dir: {}", outcome.profile.display());
+                } else {
+                    println!("profile-guided binary: {}", outcome.binary.display());
+                    println!("merged profile: {}", outcome.profile.display());
+                    if outcome.positions > 0 {
+                        println!(
+                            "training: {} positions, go nodes {} each",
+                            outcome.positions, outcome.nodes
+                        );
+                    }
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => {

@@ -15,6 +15,7 @@ pub mod search_movegen;
 pub mod see;
 pub mod sfen;
 pub mod square;
+pub mod threat32;
 
 pub use bitboard::Bitboard;
 pub use board::Board;
@@ -28,3 +29,7 @@ pub use search_movegen::{CheckSquares, ExtMove};
 pub use see::piece_value;
 pub use sfen::{STARTPOS_SFEN, SfenError, format_sfen, parse_sfen};
 pub use square::Square;
+pub use threat32::{
+    THREAT32_SHUFFLE_MAX, THREAT32_SHUFFLE_SALT_COUNT, THREAT32_SHUFFLE_SALTS,
+    threat32_capture_value, threat32_piece_value, threat32_promo_gain, threat32_shuffle_salt,
+};

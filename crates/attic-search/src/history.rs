@@ -48,8 +48,16 @@ pub const TT_MOVE_HISTORY_D: i32 = 8192;
 /// (`PAWN_HISTORY_BASE_SIZE`).
 pub const PAWN_HISTORY_BASE_SIZE: usize = 8192;
 
-/// Number of correction-history slots (`CORRHIST_BASE_SIZE`).
+/// Number of correction-history slots per thread. One slot holds both side-to-move
+/// rows, so this is the reference `CORRHIST_BASE_SIZE` (which counts the key's
+/// side-to-move bit) divided by two: `2 * 65536 / 2` upstream; threat32 uses 18
+/// index bits (`4 * 65536`), i.e. `2^17` slots.
+#[cfg(not(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8"))]
 pub const CORRHIST_BASE_SIZE: usize = 65536;
+/// threat32 correction history: `CORRHIST_BASE_SIZE = 4 * UINT_16_HISTORY_SIZE`
+/// (2^18 entries including the side-to-move bit), i.e. 2^17 slots here.
+#[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+pub const CORRHIST_BASE_SIZE: usize = 131072;
 
 /// The reference `StatsEntry::operator<<` gravity update: clamp `bonus` to
 /// `[-d, d]`, then `entry += clamped − entry·|clamped|/d` in integer
@@ -161,14 +169,21 @@ fn captured_code(p: Piece) -> usize {
 
 /// `captureHistory[pc][to][type_of(captured)]` — the capture-ordering bonus for
 /// "moved piece `pc` captures a `captured`-type piece on square `to`".
+///
+/// Rijin's build (`ENG_YP2`, YaneuraOu 10 / Stockfish) splits each `[pc][to]` entry in two by
+/// whether the other side attacks `to`: `[pc][to][attacked][type_of(captured)]`. Every other
+/// build has one slot there and ignores the flag.
 pub struct CapturePieceToHistory {
     table: LargePageArray<i16>,
 }
 
+/// Slots of the `attacked` dimension: two in Rijin's build, one in every other.
+const ATTACKED_NB: usize = if crate::tune::RIJIN_OR_V10 { 2 } else { 1 };
+
 impl Default for CapturePieceToHistory {
     fn default() -> Self {
         Self {
-            table: LargePageArray::zeroed(PIECE_NB * SQ_NB * CAPTURED_NB),
+            table: LargePageArray::zeroed(PIECE_NB * SQ_NB * ATTACKED_NB * CAPTURED_NB),
         }
     }
 }
@@ -190,24 +205,54 @@ impl CapturePieceToHistory {
         &self.table
     }
 
-    fn index(moved: Piece, to: Square, captured: Piece) -> usize {
-        (piece_code(moved) * SQ_NB + to.index() as usize) * CAPTURED_NB + captured_code(captured)
+    #[inline(always)]
+    fn base(moved: Piece, to: Square, attacked: bool) -> usize {
+        ((piece_code(moved) * SQ_NB + to.index() as usize) * ATTACKED_NB
+            + (attacked as usize & (ATTACKED_NB - 1)))
+            * CAPTURED_NB
+    }
+
+    fn index(moved: Piece, to: Square, attacked: bool, captured: Piece) -> usize {
+        Self::base(moved, to, attacked) + captured_code(captured)
     }
 
     /// The bonus for `moved` capturing `captured` on `to`.
     pub fn get(&self, moved: Piece, to: Square, captured: Piece) -> i32 {
-        self.table[Self::index(moved, to, captured)] as i32
+        self.get_at(moved, to, false, captured)
+    }
+
+    /// [`Self::get`] in the slot for whether `to` is attacked (Rijin's build; ignored in the
+    /// others).
+    pub fn get_at(&self, moved: Piece, to: Square, attacked: bool, captured: Piece) -> i32 {
+        self.table[Self::index(moved, to, attacked, captured)] as i32
     }
 
     /// The entry for `moved` moving to an **empty** `to` — the index-`0` victim
     /// slot the main search reads for a non-capturing check.
     pub fn get_empty(&self, moved: Piece, to: Square) -> i32 {
-        self.table[(piece_code(moved) * SQ_NB + to.index() as usize) * CAPTURED_NB] as i32
+        self.get_empty_at(moved, to, false)
+    }
+
+    /// [`Self::get_empty`] in the slot for whether `to` is attacked.
+    pub fn get_empty_at(&self, moved: Piece, to: Square, attacked: bool) -> i32 {
+        self.table[Self::base(moved, to, attacked)] as i32
     }
 
     /// Gravity-update the entry for `moved` capturing `captured` on `to`.
     pub fn update(&mut self, moved: Piece, to: Square, captured: Piece, bonus: i32) {
-        let i = Self::index(moved, to, captured);
+        self.update_at(moved, to, false, captured, bonus);
+    }
+
+    /// [`Self::update`] in the slot for whether `to` is attacked.
+    pub fn update_at(
+        &mut self,
+        moved: Piece,
+        to: Square,
+        attacked: bool,
+        captured: Piece,
+        bonus: i32,
+    ) {
+        let i = Self::index(moved, to, attacked, captured);
         self.table[i] = apply_gravity(self.table[i], bonus, CAPTURE_HISTORY_D);
     }
 }
@@ -399,9 +444,9 @@ impl CorrChannel {
 
 /// Reference `clear()` init values of the shared tables: correction entries
 /// `-5`, pawn entries `-1338`, continuation entries `-586`.
-const CORRECTION_INIT: i16 = -5;
-const PAWN_INIT: i16 = -1338;
-const CONTINUATION_INIT: i16 = -586;
+const CORRECTION_INIT: i16 = crate::tune::T.init_corr;
+const PAWN_INIT: i16 = crate::tune::T.init_pawn;
+const CONTINUATION_INIT: i16 = crate::tune::T.init_cont;
 
 /// [`apply_gravity`] on an atomic entry: a plain relaxed load-modify-store
 /// rather than a CAS loop, because the reference leaves its read-modify-write
@@ -444,6 +489,12 @@ pub struct SharedHistories {
     pawn_mask: usize,
     /// `continuationHistory[in_check][capture][pc][to]` planes.
     continuation: ContinuationHistory,
+}
+
+// 10.00beta reserves key bit zero for the side to move. History tables
+// index the remaining bits and handle colour separately.
+fn history_index(key: u64) -> usize {
+    (key >> crate::tune::YO10 as u32) as usize
 }
 
 impl SharedHistories {
@@ -532,7 +583,7 @@ impl SharedHistories {
     /// Flat index of the `channel` entry for side-to-move `color` in the slot
     /// keyed by `key`: `slot = key & corr_mask`, then `[color][channel]`.
     fn corr_index(&self, key: u64, color: Color, channel: CorrChannel) -> usize {
-        let slot = (key as usize) & self.corr_mask;
+        let slot = history_index(key) & self.corr_mask;
         (slot * Color::COUNT + color.index()) * CorrChannel::COUNT + channel.index()
     }
 
@@ -579,7 +630,7 @@ impl SharedHistories {
     /// Flat index of the `[pc][to]` entry in the plane keyed by `pawn_key`:
     /// `plane = pawn_key & pawn_mask`, then `[pc][to]`.
     fn pawn_index(&self, pawn_key: u64, pc: Piece, to: Square) -> usize {
-        let plane = (pawn_key as usize) & self.pawn_mask;
+        let plane = history_index(pawn_key) & self.pawn_mask;
         (plane * PIECE_NB + piece_code(pc)) * SQ_NB + to.index() as usize
     }
 
@@ -593,7 +644,7 @@ impl SharedHistories {
     /// [`piece_to_index`] — `pawn_get` for every move of one position, with the
     /// slot selected and bounds-checked once.
     pub fn pawn_plane(&self, pawn_key: u64) -> &[AtomicI16; PIECE_TO_LEN] {
-        let base = ((pawn_key as usize) & self.pawn_mask) * PAWN_SLOT_LEN;
+        let base = (history_index(pawn_key) & self.pawn_mask) * PAWN_SLOT_LEN;
         self.pawn[base..base + PIECE_TO_LEN]
             .try_into()
             .expect("a range of PIECE_TO_LEN entries")
@@ -663,6 +714,20 @@ impl ContinuationCorrectionHistory {
     /// The inner `[pc][to]` value in `plane`.
     pub fn get_at(&self, plane: usize, pc: Piece, to: Square) -> i32 {
         self.table[plane][piece_code(pc)][to.index() as usize] as i32
+    }
+
+    /// Issue an L1 prefetch hint for `table[plane][pc][to]` (`ENG_HISTPF`).
+    #[inline]
+    pub fn prefetch_at(&self, plane: usize, pc: Piece, to: Square) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            let ptr = &self.table[plane][piece_code(pc)][to.index() as usize] as *const i16;
+            // SAFETY: non-faulting hint to a valid table element.
+            unsafe { _mm_prefetch(ptr.cast::<i8>(), _MM_HINT_T0) };
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (plane, pc, to);
     }
 
     /// Gravity-update the inner `[pc][to]` entry in `plane`.
@@ -754,7 +819,9 @@ pub struct TtMoveHistory {
 impl TtMoveHistory {
     /// A fresh, zero entry.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            entry: if crate::tune::YO10 { -40 } else { 0 },
+        }
     }
 
     /// The current value.
@@ -862,6 +929,7 @@ mod shared_tests {
     fn to() -> Square {
         Square::new(4, 3).unwrap()
     }
+    #[cfg_attr(feature = "p2nnue", allow(dead_code))]
     const CHANNELS: [CorrChannel; 4] = [
         CorrChannel::Pawn,
         CorrChannel::Minor,
@@ -881,6 +949,18 @@ mod shared_tests {
         }
     }
 
+    /// threat32 correction history has 18 index bits: 2^17 slots x 2 side-to-move
+    /// rows per thread (`CORRHIST_BASE_SIZE = 4 * UINT_16_HISTORY_SIZE`).
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn threat32_correction_has_18_index_bits() {
+        let sh = SharedHistories::new(1);
+        assert_eq!(sh.correction_slots() * Color::COUNT, 1 << 18);
+        let c = SharedHistories::new(2);
+        assert_eq!(c.correction_slots() * Color::COUNT, 2 << 18);
+    }
+
     /// The `thread_count` power-of-two assert.
     #[test]
     #[should_panic(expected = "power of two")]
@@ -896,8 +976,13 @@ mod shared_tests {
 
     /// Init values: pawn `-1338`, correction `-5`, continuation `-586`, across
     /// distinct slots.
+    #[cfg_attr(
+        any(feature = "rijin", feature = "yo10"),
+        ignore = "pins the 9.96 tuning table; other versions have separate parity tests"
+    )]
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[cfg(not(feature = "p2nnue"))]
     fn init_values() {
         let sh = SharedHistories::new(1);
         assert_eq!(sh.pawn_get(0, bp(), to()), -1338);
@@ -919,7 +1004,7 @@ mod shared_tests {
     #[cfg_attr(miri, ignore)]
     fn pawn_mask_widens_with_thread_count() {
         let key_a = 0u64;
-        let key_b = PAWN_HISTORY_BASE_SIZE as u64; // 8192: equal mod 8192, differ mod 16384
+        let key_b = (PAWN_HISTORY_BASE_SIZE as u64) << crate::tune::YO10 as u32; // 8192: equal mod 8192, differ mod 16384
 
         let one = SharedHistories::new(1);
         let b_before = one.pawn_get(key_b, bp(), to());
@@ -950,7 +1035,7 @@ mod shared_tests {
     #[cfg_attr(miri, ignore)]
     fn correction_mask_widens_with_thread_count() {
         let key_a = 0u64;
-        let key_b = CORRHIST_BASE_SIZE as u64; // 65536
+        let key_b = (CORRHIST_BASE_SIZE as u64) << crate::tune::YO10 as u32; // one base size of slots
 
         let one = SharedHistories::new(1);
         let b_before = one.correction_get(key_b, Color::Black, CorrChannel::Pawn);
@@ -958,7 +1043,7 @@ mod shared_tests {
         assert_ne!(
             one.correction_get(key_b, Color::Black, CorrChannel::Pawn),
             b_before,
-            "thread_count 1: correction keys 0 and 65536 share a slot"
+            "thread_count 1: correction keys 0 and one base size apart share a slot"
         );
 
         let two = SharedHistories::new(2);
@@ -971,7 +1056,7 @@ mod shared_tests {
         assert_eq!(
             two.correction_get(key_b, Color::Black, CorrChannel::Pawn),
             b_before,
-            "thread_count 2: correction keys 0 and 65536 are in distinct slots"
+            "thread_count 2: correction keys 0 and one base size apart are in distinct slots"
         );
     }
 

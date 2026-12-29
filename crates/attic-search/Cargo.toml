@@ -15,46 +15,71 @@ attic-storage = { path = "../attic-storage" }
 # Pass-through only; see `attic-state/Cargo.toml`. The search's own repetition
 # handling is the `RepetitionState`-to-score mapping, identical either way.
 [features]
+# Embedded host (the Apple bridge); see `attic-eval` and `attic-storage`.
+embedded = ["attic-eval/embedded", "attic-storage/embedded"]
+yo10 = ["attic-state/yo10", "attic-eval/yo10"]
 default = ["quick-draw"]
 quick-draw = ["attic-state/quick-draw", "attic-eval/quick-draw"]
 # Network selection, passed through to attic-eval. Shapes that keep their
 # layer-stack coefficients outside `nn.bin` also make the loader pick up the
 # `progress.bin` beside it.
-sfnn_halfkahm2_1536_15_32_k3k3 = ["attic-eval/sfnn_halfkahm2_1536_15_32_k3k3", "sfnn"]
-sfnn_halfkahm2_1024_15_64_progress8kpabs = ["attic-eval/sfnn_halfkahm2_1024_15_64_progress8kpabs", "sfnn_progress"]
-sfnn_halfkahm2_1024_15_64_progress8ek = ["attic-eval/sfnn_halfkahm2_1024_15_64_progress8ek", "sfnn_progress"]
-sfnn_halfkahm2_2304_15_64_progress8 = ["attic-eval/sfnn_halfkahm2_2304_15_64_progress8", "sfnn_halfka2304"]
-sfnn_halfkahm2_2304_15_64_progress8ek = ["attic-eval/sfnn_halfkahm2_2304_15_64_progress8ek", "sfnn_halfka2304"]
-sfnn_halfkahm2_threat_1024_15_64_8gp = ["attic-eval/sfnn_halfkahm2_threat_1024_15_64_8gp", "sfnn_threat"]
-nnue_kp_256x2_32_32 = ["attic-eval/nnue_kp_256x2_32_32"]
-nnue_kp_128x2_32_32 = ["attic-eval/nnue_kp_128x2_32_32"]
-nnue_halfkp_256x2_32_32 = ["attic-eval/nnue_halfkp_256x2_32_32"]
-nnue_halfkp_128x2_32_32 = ["attic-eval/nnue_halfkp_128x2_32_32"]
-nnue_halfkp_768x2_16_64 = ["attic-eval/nnue_halfkp_768x2_16_64"]
-synn_token_128x2_32_32 = ["attic-eval/synn_token_128x2_32_32", "sym"]
-synn_kp_128x2_32_32 = ["attic-eval/synn_kp_128x2_32_32", "sym"]
-synn_kp_256x2_32_32 = ["attic-eval/synn_kp_256x2_32_32", "sym"]
-synn_token_256x2_32_32 = ["attic-eval/synn_token_256x2_32_32", "sym"]
-synn_halfkp_128x2_32_32 = ["attic-eval/synn_halfkp_128x2_32_32", "sym"]
-synn_token_128x2_32_32_pair16 = ["attic-eval/synn_token_128x2_32_32_pair16", "sym"]
-synn_token_128x2_32_32_pair16_o1 = ["attic-eval/synn_token_128x2_32_32_pair16_o1", "sym"]
-synn_token_128x2_32_32_pair16_o1_dual = ["attic-eval/synn_token_128x2_32_32_pair16_o1_dual", "sym"]
-synn_token_128x2_32_32_pair16_o1_dual_noskip = ["attic-eval/synn_token_128x2_32_32_pair16_o1_dual_noskip", "sym"]
-synn_token_128x2_32_32_pair16_o1_dual_nosqr = ["attic-eval/synn_token_128x2_32_32_pair16_o1_dual_nosqr", "sym"]
-synn_token_128x2_32_32_pair8_o1 = ["attic-eval/synn_token_128x2_32_32_pair8_o1", "sym"]
-synn_token_128x2_32_32_pair16_o1_hm = ["attic-eval/synn_token_128x2_32_32_pair16_o1_hm", "sym"]
-synn_token_128x2_32_32_pair16_o1_r4 = ["attic-eval/synn_token_128x2_32_32_pair16_o1_r4", "sym"]
-synn_token_128x2_32_32_pair16_o1_r2 = ["attic-eval/synn_token_128x2_32_32_pair16_o1_r2", "sym"]
-synn_token_128x2_32_32_pair16_o1_hc = ["attic-eval/synn_token_128x2_32_32_pair16_o1_hc", "sym"]
-synn_token_128x2_32_32_pair16_o1_r4hc = ["attic-eval/synn_token_128x2_32_32_pair16_o1_r4hc", "sym"]
-synn_token_32x2_32_32_pair32_o1_dual = ["attic-eval/synn_token_32x2_32_32_pair32_o1_dual", "sym"]
-synn_token_64x2_32_32_pair16_o1_dual = ["attic-eval/synn_token_64x2_32_32_pair16_o1_dual", "sym"]
-synn_token_32x2_32_32_pair24_o1_dual = ["attic-eval/synn_token_32x2_32_32_pair24_o1_dual", "sym"]
-synn_token_128x2_32_32_pair16_o1_hm_nopairfold = ["attic-eval/synn_token_128x2_32_32_pair16_o1_hm_nopairfold", "sym"]
-synn_token_128x2_64_32_pair16_o1_hm_nopairfold = ["attic-eval/synn_token_128x2_64_32_pair16_o1_hm_nopairfold", "sym"]
-synn_token_128x2_32_32_pair16_m8_f2 = ["attic-eval/synn_token_128x2_32_32_pair16_m8_f2", "sym"]
-hce_material_17 = ["attic-eval/hce_material_17", "hce"]
-hce_mobility_107_57 = ["attic-eval/hce_mobility_107_57", "hce"]
+sfnn_halfkahm2_1536_15_32_k3k3 = ["attic-eval/sfnn_halfkahm2_1536_15_32_k3k3", "sfnn", "yo10"]
+sfnn_halfkahm2_1024_15_64_progress8kpabs = ["attic-eval/sfnn_halfkahm2_1024_15_64_progress8kpabs", "sfnn_progress", "yo10"]
+sfnn_halfkahm2_1024_15_64_progress8ek = ["attic-eval/sfnn_halfkahm2_1024_15_64_progress8ek", "sfnn_progress", "yo10"]
+sfnn_halfkahm2_2304_15_64_progress8ek = ["attic-eval/sfnn_halfkahm2_2304_15_64_progress8ek", "sfnn_progress", "yo10"]
+sfnn_ka2_2048_8_64_progress8x = ["attic-eval/sfnn_ka2_2048_8_64_progress8x", "sfnn_progress", "sfnn_ka2", "yo10"]
+sfnn_ka2_4096_8_64_progress8x = ["attic-eval/sfnn_ka2_4096_8_64_progress8x", "sfnn_progress", "sfnn_ka2", "yo10"]
+sfnn_halfkahm2_threat_1024_15_64_8gp = ["attic-eval/sfnn_halfkahm2_threat_1024_15_64_8gp", "sfnn_threat", "yo10"]
+# Rijin 1.0's network, and with it the search Rijin ships (`rijin`, below).
+sfnn_halfkahm2txd_768_15_32_k3k3 = ["attic-eval/sfnn_halfkahm2txd_768_15_32_k3k3", "sfnn_txd", "rijin"]
+# p2shogi v9. Its own evaluator (attic-eval `p2nnue`) and the search and option values v9 plays
+# with; `p2nnue` gates them in this crate. See `src/tune.rs`.
+p2nnue_halfkahm_1024_15_32_opn_kh = ["attic-eval/p2nnue_halfkahm_1024_15_32_opn_kh", "p2nnue"]
+# threat32, read from a local threat32 NNUE-format `EvalDir/nn.bin` and the side tables
+# beside it (attic-eval `sfnn_halfkahm2_threat_1024_32_32_progress8`).
+# 10.00beta only: it turns on `yo10` (search constants, and `attic-state`/`attic-eval` with it),
+# `quick-draw` and `ref_check_time`, even under `--no-default-features`, and the `sfnn_halfkahm2_threat_1024_32_32_progress8` of
+# `attic-state` (the 128-bit key) and `attic-storage` (the 128-bit table).
+sfnn_halfkahm2_threat_1024_32_32_progress8 = [
+    "attic-eval/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "attic-state/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "attic-storage/sfnn_halfkahm2_threat_1024_32_32_progress8",
+    "lazy_diff_acc",
+    "yo10",
+    "quick-draw",
+    "ref_check_time",
+    "no_synthetic_net",
+]
+# The A-only network (1024 lanes, i8 weights, eight progress buckets), one `EvalDir/nn.bin`
+# package. Its own evaluator (attic-eval `aonly`) under the standard 10.00beta search.
+aonly_1024_i8_progress8 = ["attic-eval/aonly_1024_i8_progress8", "aonly", "yo10"]
+# HalfKaHmMerged + Full Threat DenseConcat 1024x16x64 (11 buckets: 8 progress + 3 entering-king)
+# under the standard 10.00beta search with generic deferred position-diff accumulators.
+sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3 = [
+    "attic-eval/sfnn_halfkahm_merged_threat_1024_16_64_progress8ek3",
+    "lazy_diff_acc",
+    "no_synthetic_net",
+    "yo10",
+]
+nnue_kp_256x2_32_32 = ["attic-eval/nnue_kp_256x2_32_32", "yo10"]
+nnue_kp_128x2_32_32 = ["attic-eval/nnue_kp_128x2_32_32", "yo10"]
+nnue_halfkp_256x2_32_32 = ["attic-eval/nnue_halfkp_256x2_32_32", "yo10"]
+nnue_halfkp_128x2_32_32 = ["attic-eval/nnue_halfkp_128x2_32_32", "yo10"]
+nnue_halfkp_768x2_16_64 = ["attic-eval/nnue_halfkp_768x2_16_64", "yo10"]
+nnue_halfkp_1024x2_8_32 = ["attic-eval/nnue_halfkp_1024x2_8_32", "yo10"]
+nnue_halfkp_512x2_8_64 = ["attic-eval/nnue_halfkp_512x2_8_64", "yo10"]
+nnue_halfkpe9_256x2_32_32 = ["attic-eval/nnue_halfkpe9_256x2_32_32", "nnue_halfkpe9", "lazy_diff_acc", "yo10"]
+synn_token_128x2_32_32 = ["attic-eval/synn_token_128x2_32_32", "sym", "yo10"]
+synn_kp_128x2_32_32 = ["attic-eval/synn_kp_128x2_32_32", "sym", "yo10"]
+synn_kp_256x2_32_32 = ["attic-eval/synn_kp_256x2_32_32", "sym", "yo10"]
+synn_token_256x2_32_32 = ["attic-eval/synn_token_256x2_32_32", "sym", "yo10"]
+synn_halfkp_128x2_32_32 = ["attic-eval/synn_halfkp_128x2_32_32", "sym", "yo10"]
+synn_token_128x2_32_32_pair16 = ["attic-eval/synn_token_128x2_32_32_pair16", "sym", "yo10"]
+synn_token_128x2_32_32_pair16_o1 = ["attic-eval/synn_token_128x2_32_32_pair16_o1", "sym", "yo10"]
+synn_token_128x2_32_32_pair16_o1_hm = ["attic-eval/synn_token_128x2_32_32_pair16_o1_hm", "sym", "yo10"]
+synn_token_128x2_32_32_pair16_m8_f2 = ["attic-eval/synn_token_128x2_32_32_pair16_m8_f2", "sym", "yo10"]
+hce_material_17 = ["attic-eval/hce_material_17", "hce", "yo10"]
+hce_mobility_107_57 = ["attic-eval/hce_mobility_107_57", "hce", "yo10"]
 # Qualifies one of the two shapes above; it is not a shape of its own. See
 # `attic-eval`.
 hce_fit_qsearched = ["attic-eval/hce_fit_qsearched"]
@@ -63,19 +88,40 @@ hce_fit_qsearched = ["attic-eval/hce_fit_qsearched"]
 # selects a network; a shape turns on the ones that describe it.
 #   sfnn            every SFNN shape: HalfKA_hm2, a shortcut row in fc_0
 #   sfnn_progress   ... whose stack comes from a `progress.bin` beside `nn.bin`
-#   sfnn_halfka2304 ... with a 2304-wide transformer
+#   sfnn_txd        ... that adds Rijin's threat features at the output transform
 #   sfnn_threat     ... that adds the threat features and picks its stack by an integer
 #                   game-phase sum (Sirius); no `progress.bin`
+#   nnue_halfkpe9   the HalfKPE9 shape: any move can change many of its features, so its
+#                   accumulator is derived from an ancestor's, and its 1-ply mate check is
+#                   the attack-count one its reference build uses
 #   sym             every Manaka shape: a network, but one the tests cannot build
 #                   synthetically, because it exists only as a trained file
 #   hce             every hand-crafted shape: no network, so nothing for the
 #                   tests that build a synthetic one to build
 sfnn = []
+nnue_halfkpe9 = []
 sfnn_progress = ["sfnn"]
-sfnn_halfka2304 = ["sfnn_progress"]
+sfnn_ka2 = []
 sfnn_threat = ["sfnn"]
-sym = []
-hce = []
+sfnn_txd = ["sfnn"]
+# The search of Rijin 1.0 (`-DENG_REP2 -DENG_YP1 -DENG_YP2 -DENG_YP3 -DENG_YP4 -DENG_HISTPF
+# -DENG_QDECAY -DENG_QDECAY_DEFAULT=1 -DBULLETOU_RELEASE` over YaneuraOu 9.96): its SPSA-tuned
+# constants, the threat-split capture history, the declaration-win handling of the table, the
+# null-move tweaks, QuietDecay and the opening time scale. Only the Rijin shape turns it on, so
+# no other build searches differently. `attic-state/rijin` counts the plies without progress.
+rijin = ["attic-state/rijin"]
+#   p2nnue          p2shogi v9: its evaluator, its search constants and its root hooks
+p2nnue = ["attic-storage/tt-v940", "no_synthetic_net"]
+#   aonly           the A-only shape: its accumulator tracks its own lazy state
+aonly = ["no_synthetic_net"]
+#   lazy_diff_acc   evaluators whose accumulator is derived lazily from the nearest
+#                   materialized ancestor by position difference (no per-move delta queue)
+lazy_diff_acc = []
+sym = ["no_synthetic_net"]
+hce = ["no_synthetic_net"]
+#   no_synthetic_net  every shape `NnueNetworkBuilder` cannot build a network for; the
+#                   tests that need a synthetic one are gated on it
+no_synthetic_net = []
 # Make `go nodes N` stop where the reference does: leave the `check_time` poll out
 # of `qsearch` and start each `go` with `callsCnt` at 0. For comparing against
 # YaneuraOu only; the default keeps the earlier abort latency.

@@ -72,6 +72,18 @@ pub struct BuildPgoArgs {
     /// them. The merged profile is always kept.
     #[arg(long)]
     keep_profile: bool,
+    /// Stop after building the instrumented binary (stage 1) and clearing any
+    /// build-script `.profraw` files. Useful for cross-host PGO when the build
+    /// host cannot execute binaries compiled for the target CPU: run the
+    /// printed binary on the target host, then finish with `--profile-use`.
+    #[arg(long, conflicts_with = "profile_use")]
+    instrument_only: bool,
+    /// Skip instrumentation and training and build directly with an existing
+    /// merged `.profdata` file or a directory of `.profraw` files (merged via
+    /// `llvm-profdata` first). A relative path resolves against the workspace
+    /// root.
+    #[arg(long, conflicts_with = "instrument_only")]
+    profile_use: Option<PathBuf>,
 }
 
 /// What a finished run produced, for the closing report.
@@ -81,10 +93,109 @@ pub struct PgoOutcome {
     pub profile: PathBuf,
     pub positions: usize,
     pub nodes: u64,
+    pub instrumented_only: bool,
 }
 
 pub fn build_pgo(args: &BuildPgoArgs) -> Result<PgoOutcome, String> {
     let root = workspace_root()?;
+    let target_dir = resolve_target_dir(&root)?;
+    let pgo_dir = target_dir.join("pgo");
+    let instrumented_dir = pgo_dir.join("instrumented");
+    let data_dir = pgo_dir.join("data");
+    let merged = pgo_dir.join("merged.profdata");
+
+    if let Some(profile_arg) = &args.profile_use {
+        let profile_input = resolve_under(&root, profile_arg);
+        let merged_path = if profile_input.is_dir() {
+            let llvm_profdata = find_llvm_profdata(&root)?;
+            if merged.exists() {
+                fs::remove_file(&merged)
+                    .map_err(|e| format!("could not remove {}: {e}", merged.display()))?;
+            }
+            let mut lap = Instant::now();
+            println!(
+                "[1/2] merging raw profiles from {} into {}",
+                profile_input.display(),
+                merged.display()
+            );
+            merge_profile(&llvm_profdata, &profile_input, &merged, args.keep_profile)?;
+            finish_stage(&mut lap);
+            println!(
+                "[2/2] building the profile-guided binary into {}",
+                target_dir.display()
+            );
+            merged
+        } else if profile_input.is_file() {
+            println!(
+                "[1/1] building the profile-guided binary using {}",
+                profile_input.display()
+            );
+            profile_input
+        } else {
+            return Err(format!(
+                "profile path {} does not exist",
+                profile_input.display()
+            ));
+        };
+
+        let mut lap = Instant::now();
+        cargo_build(
+            &root,
+            &target_dir,
+            &format!("-Cprofile-use={}", utf8(&merged_path)?),
+            args,
+        )?;
+        let binary = target_dir.join("release").join(ENGINE_PACKAGE);
+        if !binary.is_file() {
+            return Err(format!(
+                "expected the profile-guided binary at {} but it was not produced",
+                binary.display()
+            ));
+        }
+        finish_stage(&mut lap);
+
+        return Ok(PgoOutcome {
+            binary,
+            profile: merged_path,
+            positions: 0,
+            nodes: 0,
+            instrumented_only: false,
+        });
+    }
+
+    if args.instrument_only {
+        remove_dir_if_exists(&data_dir)?;
+        let mut lap = Instant::now();
+        println!(
+            "[1/1] building the instrumented binary into {}",
+            instrumented_dir.display()
+        );
+        cargo_build(
+            &root,
+            &instrumented_dir,
+            &format!("-Cprofile-generate={}", utf8(&data_dir)?),
+            args,
+        )?;
+        let instrumented_binary = instrumented_dir.join("release").join(ENGINE_PACKAGE);
+        if !instrumented_binary.is_file() {
+            return Err(format!(
+                "expected the instrumented binary at {} but it was not produced",
+                instrumented_binary.display()
+            ));
+        }
+        remove_dir_if_exists(&data_dir)?;
+        fs::create_dir_all(&data_dir)
+            .map_err(|e| format!("could not create {}: {e}", data_dir.display()))?;
+        finish_stage(&mut lap);
+
+        return Ok(PgoOutcome {
+            binary: instrumented_binary,
+            profile: data_dir,
+            positions: 0,
+            nodes: 0,
+            instrumented_only: true,
+        });
+    }
 
     // Everything that can be checked cheaply is checked before the first build,
     // so a missing input does not surface after minutes of compiling.
@@ -94,24 +205,24 @@ pub fn build_pgo(args: &BuildPgoArgs) -> Result<PgoOutcome, String> {
     };
     let positions = load_positions(&positions_path)?;
 
-    let eval_dir = resolve_under(&root, &args.eval_dir);
-    let eval_file = eval_dir.join(EVAL_FILE_NAME);
-    if !eval_file.is_file() {
-        return Err(format!(
-            "evaluation network not found at {}; the PGO training run loads it and a \
-             profile-guided build cannot be made without it. Put `{EVAL_FILE_NAME}` there \
-             or point `--eval-dir` at the directory that holds it",
-            eval_file.display()
-        ));
-    }
+    let hce = is_hce_build(&args.features);
+    let eval_dir = if hce {
+        None
+    } else {
+        let dir = resolve_under(&root, &args.eval_dir);
+        let eval_file = dir.join(EVAL_FILE_NAME);
+        if !eval_file.is_file() {
+            return Err(format!(
+                "evaluation network not found at {}; the PGO training run loads it and a \
+                 profile-guided build cannot be made without it. Put `{EVAL_FILE_NAME}` there \
+                 or point `--eval-dir` at the directory that holds it",
+                eval_file.display()
+            ));
+        }
+        Some(dir)
+    };
 
     let llvm_profdata = find_llvm_profdata(&root)?;
-
-    let target_dir = resolve_target_dir(&root)?;
-    let pgo_dir = target_dir.join("pgo");
-    let instrumented_dir = pgo_dir.join("instrumented");
-    let data_dir = pgo_dir.join("data");
-    let merged = pgo_dir.join("merged.profdata");
 
     // A stale profile of an older binary must not leak into this merge.
     remove_dir_if_exists(&data_dir)?;
@@ -155,7 +266,12 @@ pub fn build_pgo(args: &BuildPgoArgs) -> Result<PgoOutcome, String> {
         positions.len(),
         args.nodes
     );
-    train(&instrumented_binary, &eval_dir, &positions, args.nodes)?;
+    train(
+        &instrumented_binary,
+        eval_dir.as_deref(),
+        &positions,
+        args.nodes,
+    )?;
     finish_stage(&mut lap);
 
     println!("[3/4] merging the profile into {}", merged.display());
@@ -186,6 +302,7 @@ pub fn build_pgo(args: &BuildPgoArgs) -> Result<PgoOutcome, String> {
         profile: merged,
         positions: positions.len(),
         nodes: args.nodes,
+        instrumented_only: false,
     })
 }
 
@@ -699,8 +816,20 @@ fn drain_stderr<R: Read>(stderr: R, tail: &Mutex<VecDeque<String>>) {
     }
 }
 
-fn train(binary: &Path, eval_dir: &Path, positions: &[String], nodes: u64) -> Result<(), String> {
-    let eval_dir = utf8(eval_dir)?;
+fn is_hce_build(features: &[String]) -> bool {
+    features.iter().flat_map(|s| s.split(',')).any(|f| {
+        let f = f.trim();
+        f == "hce" || f.starts_with("hce_")
+    })
+}
+
+fn train(
+    binary: &Path,
+    eval_dir: Option<&Path>,
+    positions: &[String],
+    nodes: u64,
+) -> Result<(), String> {
+    let eval_dir = eval_dir.map(utf8).transpose()?;
     let mut engine = Engine::spawn(binary)?;
 
     engine.send("usi")?;
@@ -708,7 +837,9 @@ fn train(binary: &Path, eval_dir: &Path, positions: &[String], nodes: u64) -> Re
     for (name, value) in ENGINE_OPTIONS {
         engine.send(&format!("setoption name {name} value {value}"))?;
     }
-    engine.send(&format!("setoption name EvalDir value {eval_dir}"))?;
+    if let Some(eval_dir) = eval_dir {
+        engine.send(&format!("setoption name EvalDir value {eval_dir}"))?;
+    }
     engine.send("isready")?;
     // The network is read here.
     engine.expect("readyok", Duration::from_secs(300))?;
@@ -717,10 +848,14 @@ fn train(binary: &Path, eval_dir: &Path, positions: &[String], nodes: u64) -> Re
     // binary is slower than the real one, and the node limit sets the scale.
     let search_timeout = Duration::from_secs(60 + nodes / 1000);
 
+    // Clear the search tables once before the loop instead of before every
+    // position: 256 per-position `usinewgame` resets flood the profile with
+    // billions of `SharedHistories::clear` loop counts and slow down training.
+    engine.send("usinewgame")?;
+    engine.send("isready")?;
+    engine.expect("readyok", Duration::from_secs(60))?;
+
     for (i, sfen) in positions.iter().enumerate() {
-        engine.send("usinewgame")?;
-        engine.send("isready")?;
-        engine.expect("readyok", Duration::from_secs(60))?;
         engine.send(&format!("position sfen {sfen}"))?;
         engine.send(&format!("go nodes {nodes}"))?;
         let bestmove = engine
@@ -841,5 +976,14 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("pgo-positions.sfen");
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(parse_positions(&text).unwrap().len(), 256);
+    }
+
+    #[test]
+    fn hce_feature_detection_handles_comma_lists() {
+        assert!(is_hce_build(&["hce_material_17".into()]));
+        assert!(is_hce_build(&["quick-draw,hce_mobility_107_57".into()]));
+        assert!(is_hce_build(&["hce".into()]));
+        assert!(!is_hce_build(&["sfnn_halfkahm2txd_768_15_32_k3k3".into()]));
+        assert!(!is_hce_build(&[]));
     }
 }
