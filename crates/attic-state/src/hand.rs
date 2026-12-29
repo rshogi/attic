@@ -19,6 +19,13 @@ impl Hand {
         Self(0)
     }
 
+    #[cfg(feature = "sfnn_halfkahm2_threat_1024_32_32_progress8")]
+    #[inline]
+    pub const fn total(&self) -> usize {
+        // 各バイトの合計は最大38なので、最上位バイトに収まる。
+        (self.0.wrapping_mul(0x0101_0101_0101_0101) >> 56) as usize
+    }
+
     pub const fn count(&self, kind: PieceKind) -> u8 {
         (self.0 >> (8 * kind.index())) as u8
     }

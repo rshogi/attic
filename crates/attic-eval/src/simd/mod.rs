@@ -6,17 +6,10 @@
 //! host CPU's feature set, and a run-time probe could never pick anything the
 //! build had not already fixed. Two feature sets matter: `avx512f` + `avx512bw`
 //! for the feature-transformer and element-wise kernels, and those plus
-//! `avx512vnni` for the fused fc chain.
+//! `avx512vnni` for the fused fc chain. An aarch64 build has NEON whatever it enables; there
+//! `dotprod` is the one feature asked for at run time when the build does not promise it.
 //!
-//! A third feature set is the WebAssembly one: a build for a wasm target that enables `simd128`
-//! gets `wasm_simd128` and `wasm_simd128_post_ft`, a complete set of kernels (the feature
-//! transformer, the output transform and every dense layer) on 128-bit vectors. The optional
-//! relaxed integer dot product is restricted to 7-bit activations, for which its result is exact.
-//! Each kernel equals the scalar kernel bit for bit. A wasm build without `simd128` runs the scalar kernels. Their modules
-//! compile only for a wasm target with the feature, being made of its intrinsics, and are tested
-//! under a wasm runtime.
-//!
-//! The x86 backends stay **compiled unconditionally**, only the call sites being
+//! Both backends stay **compiled unconditionally**, only the call sites being
 //! `cfg`-gated, so that the SIMD-equals-scalar tests in each backend module keep
 //! exercising both. Those tests probe the CPU at run time, so that they skip
 //! gracefully on a host without the features. The only other run-time probe is
@@ -46,40 +39,54 @@ pub mod scalar_post_ft;
 #[cfg(target_arch = "x86_64")]
 pub mod avx2;
 #[allow(dead_code)]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+mod avx2_kernels;
+#[allow(dead_code)]
 #[cfg(target_arch = "x86_64")]
 pub mod avx2_post_ft;
-
-// The feature transformer and element-wise kernels support whole 512-bit
-// registers. The dense chains use avx512_post_ft for the 1536 shape and
-// avx512_packed_tail for the 64-wide ones: the progress-based 1024 and 2304
-// shapes and Cyfamate's threat shape.
 #[allow(dead_code)]
-#[cfg(all(target_arch = "x86_64", feature = "sfnn"))]
+#[cfg(attic_neon)]
+mod neon;
+#[allow(dead_code)]
+#[cfg(attic_neon)]
+mod neon_post_ft;
+#[cfg(not(any(
+    all(
+        target_arch = "x86_64",
+        any(
+            all(target_feature = "avx512f", target_feature = "avx512bw"),
+            target_feature = "avx2"
+        )
+    ),
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    attic_neon
+)))]
+mod portable;
+#[allow(dead_code)]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub mod wasm_ft;
+#[allow(dead_code)]
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub mod wasm_post_ft;
+
+// Excluded under `sfnn_halfkahm2_2304_15_64_progress8ek`, the two 1024 shapes
+// (`..._progress8kpabs`, `..._progress8ek`) and Sirius's threat shape: the post-FT chain there ends in
+// `affine_padded32` helpers that take a fixed `[u8; 32]`, and fc_1's output is 64
+// in those shapes. Upstream C++ takes a separate `kUsePackedTail` path for
+// exactly this case (`AVX512 && kHidden2Dims == 64`), which has no port here yet.
+// The target for the 2304 shape is Zen2, which has no AVX-512 at all, so nothing
+// is lost by not compiling it — write the packed-tail kernels before running
+// either 64-wide shape on an AVX-512 host.
+//
+// The threat shape on an AVX-512 host therefore runs the AVX2 kernels above, the same ones
+// an AVX2-only host runs: the AVX-512 arms are selected by the 1536 feature as well as by
+// the target features, and a build for any other shape falls through to the AVX2 arm.
+#[allow(dead_code)]
+#[cfg(all(target_arch = "x86_64", feature = "sfnn_halfkahm2_1536_15_32_k3k3"))]
 pub mod avx512;
 #[allow(dead_code)]
-#[cfg(all(
-    target_arch = "x86_64",
-    any(feature = "sfnn_progress", feature = "sfnn_threat")
-))]
-pub mod avx512_packed_tail;
-#[allow(dead_code)]
-#[cfg(all(target_arch = "x86_64", feature = "sfnn"))]
+#[cfg(all(target_arch = "x86_64", feature = "sfnn_halfkahm2_1536_15_32_k3k3"))]
 pub mod avx512_post_ft;
-// Index arithmetic only, so on every target: the network builds its group-major
-// copies from it, and its tests run where AVX-512 does not.
-#[cfg(any(feature = "sfnn_progress", feature = "sfnn_threat"))]
-pub mod group_layout;
-
-// The kernels for a WebAssembly build with `simd128` on (`-C target-feature=+simd128`), the
-// same shapes of work as the AVX2 ones above on 128-bit vectors. Selected by the target
-// features alone, like every other backend, and absent from every other build; a wasm build
-// without `simd128` runs the scalar kernels.
-#[allow(dead_code)]
-#[cfg(all(target_family = "wasm", target_feature = "simd128"))]
-pub mod wasm_simd128;
-#[allow(dead_code)]
-#[cfg(all(target_family = "wasm", target_feature = "simd128"))]
-pub mod wasm_simd128_post_ft;
 
 /// Which kernel backend this build compiled into the forward pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,8 +95,6 @@ pub enum Backend {
     Scalar,
     /// AVX-512 F + BW + VNNI kernels (the full SIMD forward pass).
     Avx512Vnni,
-    /// WebAssembly `simd128` kernels (the full forward pass, on 128-bit vectors).
-    WasmSimd128,
 }
 
 /// The kernel backend baked into this build.
@@ -99,36 +104,27 @@ pub enum Backend {
 /// not. The eval-parity test reads this to catch a build that silently compiled
 /// scalar on a VNNI-capable host.
 ///
-/// Every SFNN shape reports [`Backend::Avx512Vnni`] on such a build. The
-/// ordinary NNUE shapes use AVX2 when it is enabled.
+/// Only the shape that has the AVX-512 kernels reports [`Backend::Avx512Vnni`]:
+/// every other shape, on the same target features, runs the AVX2 or scalar
+/// kernels and says so.
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "avx512f",
     target_feature = "avx512bw",
     target_feature = "avx512vnni",
-    feature = "sfnn"
+    feature = "sfnn_halfkahm2_1536_15_32_k3k3"
 ))]
 pub const fn active_backend() -> Backend {
     Backend::Avx512Vnni
 }
 
-/// The kernel backend baked into this build, WebAssembly arm: every kernel of the forward
-/// pass has a `simd128` form, so a build that enables the feature runs them all.
-#[cfg(all(target_family = "wasm", target_feature = "simd128"))]
-pub const fn active_backend() -> Backend {
-    Backend::WasmSimd128
-}
-
 /// The kernel backend baked into this build, non-VNNI arm.
-#[cfg(not(any(
-    all(
-        target_arch = "x86_64",
-        target_feature = "avx512f",
-        target_feature = "avx512bw",
-        target_feature = "avx512vnni",
-        feature = "sfnn"
-    ),
-    all(target_family = "wasm", target_feature = "simd128")
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_feature = "avx512f",
+    target_feature = "avx512bw",
+    target_feature = "avx512vnni",
+    feature = "sfnn_halfkahm2_1536_15_32_k3k3"
 )))]
 pub const fn active_backend() -> Backend {
     Backend::Scalar
@@ -136,13 +132,13 @@ pub const fn active_backend() -> Backend {
 
 /// Feature-transformer accumulate/update kernels, selected at compile time.
 ///
-/// The AVX-512 arm is the SFNN shapes'. A standard shape on an AVX-512 target
-/// falls to the AVX2 arm below, which every shape has.
+/// The AVX-512 arm is the one shape that has the module. A build for any other
+/// shape on an AVX-512 target falls to the AVX2 arm below, which every shape has.
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "avx512f",
     target_feature = "avx512bw",
-    feature = "sfnn"
+    feature = "sfnn_halfkahm2_1536_15_32_k3k3"
 ))]
 pub mod transformer_kernel {
     use super::avx512;
@@ -189,8 +185,8 @@ pub mod transformer_kernel {
         unsafe { avx512::add_sub_sub_features(out, weights, added, removed_a, removed_b) }
     }
 
-    /// `dst = src + sum(added) - sum(removed)` in one pass over the accumulator
-    /// half: the child-from-parent derive, without the copy.
+    /// `dst = src + sum(added) - sum(removed)`. Copy then apply; the one-pass
+    /// AVX2 form is not ported to 512 bits.
     #[inline]
     pub fn derive_features(
         dst: &mut [i16],
@@ -199,17 +195,37 @@ pub mod transformer_kernel {
         added: &[FeatureIndex],
         removed: &[FeatureIndex],
     ) {
-        // SAFETY: see `add_features`.
-        unsafe { avx512::derive_features(dst, src, weights, added, removed) }
+        dst.copy_from_slice(src);
+        sub_features(dst, weights, removed);
+        add_features(dst, weights, added);
     }
 
-    /// Take the `removed` threat rows off `out` and put the `added` ones on (the threat
-    /// shape's int8 rows, widened and added unscaled).
-    #[cfg(feature = "sfnn_threat")]
+    /// Update `entry_acc` in place with `added`/`removed` and copy to `dst`.
     #[inline]
-    pub fn apply_threat_rows(out: &mut [i16], weights: &[i8], removed: &[u32], added: &[u32]) {
-        // SAFETY: see `add_features`.
-        unsafe { avx512::apply_threat_rows(out, weights, removed, added) }
+    pub fn apply_diff_and_copy(
+        entry_acc: &mut [i16],
+        dst: &mut [i16],
+        weights: &[i16],
+        added: &[FeatureIndex],
+        removed: &[FeatureIndex],
+    ) {
+        sub_features(entry_acc, weights, removed);
+        add_features(entry_acc, weights, added);
+        dst.copy_from_slice(entry_acc);
+    }
+
+    /// Rebuild `entry_acc` from `biases` + `indices` and copy to `dst`.
+    #[inline]
+    pub fn refresh_and_copy(
+        entry_acc: &mut [i16],
+        dst: &mut [i16],
+        biases: &[i16],
+        weights: &[i16],
+        indices: &[FeatureIndex],
+    ) {
+        entry_acc.copy_from_slice(biases);
+        add_features(entry_acc, weights, indices);
+        dst.copy_from_slice(entry_acc);
     }
 }
 
@@ -224,7 +240,7 @@ pub mod transformer_kernel {
     not(all(
         target_feature = "avx512f",
         target_feature = "avx512bw",
-        feature = "sfnn"
+        feature = "sfnn_halfkahm2_1536_15_32_k3k3"
     ))
 ))]
 pub mod transformer_kernel {
@@ -243,6 +259,7 @@ pub mod transformer_kernel {
 
     /// Subtract each feature's FT weight column from `out`.
     #[inline]
+    #[allow(dead_code)]
     pub fn sub_features(out: &mut [i16], weights: &[i16], indices: &[FeatureIndex]) {
         // SAFETY: see `add_features`.
         unsafe { avx2::sub_features(out, weights, indices) }
@@ -250,6 +267,7 @@ pub mod transformer_kernel {
 
     /// Fused single-add / single-sub delta.
     #[inline]
+    #[allow(dead_code)]
     pub fn add_sub_features(
         out: &mut [i16],
         weights: &[i16],
@@ -262,6 +280,7 @@ pub mod transformer_kernel {
 
     /// Fused single-add / double-sub delta (a capture).
     #[inline]
+    #[allow(dead_code)]
     pub fn add_sub_sub_features(
         out: &mut [i16],
         weights: &[i16],
@@ -287,6 +306,32 @@ pub mod transformer_kernel {
         unsafe { avx2::derive_features(dst, src, weights, added, removed) }
     }
 
+    /// Fused Finny diff update + copy into `dst` in one 8-register tiled pass.
+    #[inline]
+    pub fn apply_diff_and_copy(
+        entry_acc: &mut [i16],
+        dst: &mut [i16],
+        weights: &[i16],
+        added: &[FeatureIndex],
+        removed: &[FeatureIndex],
+    ) {
+        // SAFETY: see `add_features`.
+        unsafe { avx2::apply_diff_and_copy(entry_acc, dst, weights, added, removed) }
+    }
+
+    /// Fused Finny cold refresh + copy into `dst` in one 8-register tiled pass.
+    #[inline]
+    pub fn refresh_and_copy(
+        entry_acc: &mut [i16],
+        dst: &mut [i16],
+        biases: &[i16],
+        weights: &[i16],
+        indices: &[FeatureIndex],
+    ) {
+        // SAFETY: see `add_features`.
+        unsafe { avx2::refresh_and_copy(entry_acc, dst, biases, weights, indices) }
+    }
+
     /// Take the `removed` threat rows off `out` and put the `added` ones on (the threat
     /// shape's int8 rows, widened and added unscaled).
     #[cfg(feature = "sfnn_threat")]
@@ -297,33 +342,15 @@ pub mod transformer_kernel {
     }
 }
 
-/// The WebAssembly arm: a wasm build with `simd128`. The kernels are safe functions with the
-/// scalar ones' signatures, so this arm re-exports them as the portable one does.
-#[cfg(all(target_family = "wasm", target_feature = "simd128"))]
+/// The WebAssembly SIMD128 arm.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub mod transformer_kernel {
     #[cfg(feature = "sfnn_threat")]
-    pub use super::wasm_simd128::apply_threat_rows;
-    pub use super::wasm_simd128::{
-        add_features, add_sub_features, add_sub_sub_features, derive_features, sub_features,
-    };
-}
-
-/// The portable arm: neither AVX-512, AVX2 nor wasm `simd128`.
-#[cfg(not(any(
-    all(
-        target_arch = "x86_64",
-        any(
-            all(target_feature = "avx512f", target_feature = "avx512bw"),
-            target_feature = "avx2"
-        )
-    ),
-    all(target_family = "wasm", target_feature = "simd128")
-)))]
-pub mod transformer_kernel {
-    #[cfg(feature = "sfnn_threat")]
-    pub use super::scalar::apply_threat_rows;
-    pub use super::scalar::{
-        add_features, add_sub_features, add_sub_sub_features, derive_features, sub_features,
+    pub use super::wasm_ft::apply_threat_rows;
+    #[allow(unused_imports)]
+    pub use super::wasm_ft::{
+        add_features, add_sub_features, add_sub_sub_features, apply_diff_and_copy, derive_features,
+        refresh_and_copy, sub_features,
     };
 }
 
@@ -333,29 +360,18 @@ pub mod transformer_kernel {
     target_arch = "x86_64",
     target_feature = "avx512f",
     target_feature = "avx512bw",
-    feature = "sfnn"
+    feature = "sfnn_halfkahm2_1536_15_32_k3k3"
 ))]
 pub mod post_ft_kernel {
     use super::{avx512_post_ft, scalar_post_ft};
 
-    /// Pairwise element-wise multiply for one perspective half. The threat shape
-    /// uses [`ewm_one_perspective_file_scale`] instead.
+    /// Pairwise element-wise multiply for one perspective half.
     #[inline]
-    #[cfg_attr(feature = "sfnn_threat", allow(dead_code))]
     pub fn ewm_one_perspective(half: &[i16], out: &mut [u8]) {
         // SAFETY: this module is compiled only into a build enabling avx512f +
         // avx512bw, exactly the features the callee names, and such a build only
         // ever runs on a host providing them.
         unsafe { avx512_post_ft::ewm_one_perspective(half, out) }
-    }
-
-    /// Pairwise element-wise multiply for one perspective of the threat shape, whose
-    /// accumulator is at the scale the file holds: clamp to 127, multiply, shift by 7.
-    #[cfg(feature = "sfnn_threat")]
-    #[inline]
-    pub fn ewm_one_perspective_file_scale(half: &[i16], out: &mut [u8]) {
-        // SAFETY: see `ewm_one_perspective`.
-        unsafe { avx512_post_ft::ewm_one_perspective_file_scale(half, out) }
     }
 
     /// Clipped ReLU.
@@ -387,42 +403,13 @@ pub mod post_ft_kernel {
         scalar_post_ft::affine(output, biases, weights, input, in_dims, padded_in);
     }
 
-    /// [`affine`] for inputs of at most 127, which the KP/HalfKP chain
-    /// guarantees: the AVX2 kernel, since `avx512bw` implies `avx2`.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn affine_u7(
-        output: &mut [i32],
-        biases: &[i32],
-        weights: &[i8],
-        input: &[u8],
-        in_dims: usize,
-        padded_in: usize,
-    ) {
-        // SAFETY: a build enabling avx512bw enables avx2 with it, and only runs
-        // on a host providing both.
-        unsafe {
-            super::avx2_post_ft::affine_u7(output, biases, weights, input, in_dims, padded_in)
-        }
-    }
-
-    /// [`affine_u7`] with `i16` accumulation across eight chunks, for weights
-    /// that passed `scalar_post_ft::pair_sums_fit_i16`.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn affine_u7_wide(
-        output: &mut [i32],
-        biases: &[i32],
-        weights: &[i8],
-        input: &[u8],
-        in_dims: usize,
-        padded_in: usize,
-    ) {
-        // SAFETY: see `affine_u7`.
-        unsafe {
-            super::avx2_post_ft::affine_u7_wide(output, biases, weights, input, in_dims, padded_in)
-        }
-    }
+    /// `avx512bw` implies `avx2`, so what has no 512-bit form is the AVX2 kernel. The sparse
+    /// fc_0 and its fused output transform run on a host without VNNI.
+    #[allow(unused_imports)]
+    pub use super::avx2_kernels::{
+        affine_u7, affine_u7_sparse, affine_u7_sparse_with_nnz, affine_u7_wide,
+        ewm_one_perspective_with_nnz_ptr, sqr_and_clipped_relu_into,
+    };
 }
 
 /// Output-transform and layer element-wise kernels — scalar arm (the AVX-512 arm
@@ -440,117 +427,65 @@ pub mod post_ft_kernel {
     not(all(
         target_feature = "avx512f",
         target_feature = "avx512bw",
-        feature = "sfnn"
+        feature = "sfnn_halfkahm2_1536_15_32_k3k3"
     ))
 ))]
 pub mod post_ft_kernel {
-    // Used by the SFNN chains only.
+    pub use super::avx2_kernels::*;
+}
+
+/// The WebAssembly SIMD128 arm.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub mod post_ft_kernel {
     #[allow(unused_imports)]
+    pub use super::scalar_post_ft::affine;
+    #[allow(unused_imports)]
+    pub use super::wasm_post_ft::{
+        affine_u7, affine_u7_pairs, affine_u7_sparse, affine_u7_sparse_with_nnz, affine_u7_wide,
+        clip_i16_to_u7, clip_i16_to_u7_pairs_with_nnz_ptr, clipped_relu, ewm_one_perspective,
+        ewm_one_perspective_with_nnz_ptr, sqr_and_clipped_relu_into, sqr_clipped_relu,
+    };
+    #[cfg(feature = "sfnn_threat")]
+    pub use super::wasm_post_ft::{
+        ewm_one_perspective_file_scale, ewm_one_perspective_file_scale_with_nnz_ptr,
+    };
+    #[cfg(feature = "sfnn_txd")]
+    pub use super::wasm_post_ft::{ewm_one_perspective_txd, ewm_one_perspective_txd_with_nnz_ptr};
+}
+
+/// The NEON arm. The element-wise multiply and the squared activation of the SFNN shapes have
+/// no NEON form yet and stay scalar.
+#[cfg(attic_neon)]
+pub mod transformer_kernel {
+    pub use super::neon::*;
+    #[cfg(feature = "sfnn_threat")]
+    pub use super::scalar::apply_threat_rows;
+}
+
+/// The NEON arm; see [`transformer_kernel`].
+#[cfg(attic_neon)]
+pub mod post_ft_kernel {
+    pub use super::neon_post_ft::*;
+    #[cfg(all(feature = "sfnn", not(feature = "sfnn_threat")))]
+    pub use super::scalar_post_ft::ewm_one_perspective;
+    #[cfg(feature = "sfnn_threat")]
+    pub use super::scalar_post_ft::ewm_one_perspective_file_scale;
+    #[cfg(feature = "sfnn_txd")]
+    pub use super::scalar_post_ft::ewm_one_perspective_txd;
+    #[cfg(feature = "sfnn")]
     pub use super::scalar_post_ft::{affine, sqr_clipped_relu};
 
-    /// [`affine`] for inputs of at most 127 (`maddubs` saturates above that).
-    /// Every layer of the KP/HalfKP chain is fed `clamp(0, 127)` bytes; the SFNN
-    /// chains are not and keep the general kernel.
+    /// Squared + linear clipped ReLU of `fc_0_out[..hidden1]`, one after the other in `fc_1_in`.
+    #[cfg(feature = "sfnn")]
     #[inline]
-    #[allow(dead_code)]
-    pub fn affine_u7(
-        output: &mut [i32],
-        biases: &[i32],
-        weights: &[i8],
-        input: &[u8],
-        in_dims: usize,
-        padded_in: usize,
-    ) {
-        // With AVX-VNNI in the build, `vpdpbusd` does `maddubs` + `madd` + `add`
-        // in one instruction and has no saturation to bound the input for.
-        // SAFETY: the build enables avxvnni (and avx2, which this module needs),
-        // exactly the features the callee names, and such a build only runs on
-        // a host providing them.
-        #[cfg(target_feature = "avxvnni")]
-        unsafe {
-            super::avx2_post_ft::affine_u7_vnni(output, biases, weights, input, in_dims, padded_in)
-        }
-        // SAFETY: this module is compiled only into a build that enables avx2 —
-        // exactly what the callee's `#[target_feature]` names — and such a build
-        // only runs on a host providing it. The caller guarantees the 7-bit
-        // input.
-        #[cfg(not(target_feature = "avxvnni"))]
-        unsafe {
-            super::avx2_post_ft::affine_u7(output, biases, weights, input, in_dims, padded_in)
-        }
-    }
-
-    /// [`affine_u7`] with `i16` accumulation across eight chunks, for weights
-    /// that passed `scalar_post_ft::pair_sums_fit_i16`.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn affine_u7_wide(
-        output: &mut [i32],
-        biases: &[i32],
-        weights: &[i8],
-        input: &[u8],
-        in_dims: usize,
-        padded_in: usize,
-    ) {
-        // With AVX-VNNI there is no `i16` sum to keep in range, so the wide form
-        // is just the VNNI kernel; the weights' `pair_sums_fit_i16` is moot.
-        // SAFETY: see `affine_u7`.
-        #[cfg(target_feature = "avxvnni")]
-        unsafe {
-            super::avx2_post_ft::affine_u7_vnni(output, biases, weights, input, in_dims, padded_in)
-        }
-        // SAFETY: see `affine_u7`.
-        #[cfg(not(target_feature = "avxvnni"))]
-        unsafe {
-            super::avx2_post_ft::affine_u7_wide(output, biases, weights, input, in_dims, padded_in)
-        }
-    }
-
-    /// Pairwise element-wise multiply for one perspective half. Used by the SFNN
-    /// output transform only.
-    #[inline]
-    #[allow(dead_code)]
-    pub fn ewm_one_perspective(half: &[i16], out: &mut [u8]) {
-        // SAFETY: this module is compiled only into a build that enables avx2 —
-        // exactly what the callee's `#[target_feature]` names — and such a build
-        // only runs on a host providing it.
-        unsafe { super::avx2_post_ft::ewm_one_perspective(half, out) }
-    }
-
-    /// Pairwise element-wise multiply for one perspective of the threat shape, whose
-    /// accumulator is at the scale the file holds: clamp to 127, multiply, shift by 7.
-    #[cfg(feature = "sfnn_threat")]
-    #[inline]
-    pub fn ewm_one_perspective_file_scale(half: &[i16], out: &mut [u8]) {
-        // SAFETY: see `ewm_one_perspective`.
-        unsafe { super::avx2_post_ft::ewm_one_perspective_file_scale(half, out) }
-    }
-
-    /// Clipped ReLU.
-    #[inline]
-    pub fn clipped_relu(input: &[i32], output: &mut [u8]) {
-        // SAFETY: see `ewm_one_perspective`.
-        unsafe { super::avx2_post_ft::clipped_relu(input, output) }
+    pub fn sqr_and_clipped_relu_into(fc_0_out: &[i32], fc_1_in: &mut [u8], hidden1: usize) {
+        let (sqr, linear) = fc_1_in.split_at_mut(hidden1);
+        sqr_clipped_relu(&fc_0_out[..hidden1], sqr);
+        clipped_relu(&fc_0_out[..hidden1], &mut linear[..hidden1]);
     }
 }
 
-/// The WebAssembly arm: a wasm build with `simd128`. Complete, unlike the AVX2 arm: the
-/// squared clipped ReLU has a vector form here, and so does the general `affine`, which the
-/// `dot_i16x8` kernel serves for every input byte.
-#[cfg(all(target_family = "wasm", target_feature = "simd128"))]
-pub mod post_ft_kernel {
-    #[cfg(feature = "sfnn_threat")]
-    pub use super::wasm_simd128_post_ft::ewm_one_perspective_file_scale;
-    // The standard shapes alone call the `_wide` form and `clip_to_u7`, the SFNN chains alone the
-    // squared ReLU, and the unfused reference flow alone the general `affine`.
-    #[allow(unused_imports)]
-    pub use super::wasm_simd128_post_ft::{
-        affine, affine_u7, affine_u7_wide, clip_to_u7, clipped_relu, ewm_one_perspective,
-        sqr_clipped_relu,
-    };
-}
-
-/// The portable arm: neither AVX-512, AVX2 nor wasm `simd128`.
+/// The portable arm: no AVX-512, AVX2, WASM SIMD128 or NEON.
 #[cfg(not(any(
     all(
         target_arch = "x86_64",
@@ -559,59 +494,11 @@ pub mod post_ft_kernel {
             target_feature = "avx2"
         )
     ),
-    all(target_family = "wasm", target_feature = "simd128")
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    attic_neon
 )))]
-pub mod post_ft_kernel {
-    #[cfg(feature = "sfnn_threat")]
-    pub use super::scalar_post_ft::ewm_one_perspective_file_scale;
-    // Each shape calls a subset of these.
-    #[allow(unused_imports)]
-    pub use super::scalar_post_ft::{
-        affine, affine_u7, affine_u7_wide, clipped_relu, ewm_one_perspective, sqr_clipped_relu,
-    };
-}
+pub use portable::{post_ft_kernel, transformer_kernel};
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn active_backend_follows_compile_time_target_features() {
-        // The SFNN shapes with VNNI kernels report the SIMD backend.
-        let simd_build = cfg!(all(
-            target_arch = "x86_64",
-            target_feature = "avx512f",
-            target_feature = "avx512bw",
-            target_feature = "avx512vnni",
-            feature = "sfnn"
-        ));
-        let expected = if simd_build {
-            Backend::Avx512Vnni
-        } else if cfg!(all(target_family = "wasm", target_feature = "simd128")) {
-            Backend::WasmSimd128
-        } else {
-            Backend::Scalar
-        };
-        assert_eq!(active_backend(), expected);
-    }
-
-    // Only a `-C target-cpu=native` build promises the host's features; under a
-    // fixed baseline (CI pins `x86-64-v3`) the scalar backend is correct on any
-    // CPU, a runner that happens to have AVX-512 VNNI included. The shapes with
-    // the AVX-512 kernels must pick them up.
-    #[cfg(all(target_cpu_native, target_arch = "x86_64", feature = "sfnn"))]
-    #[test]
-    fn native_build_on_a_vnni_host_is_the_simd_build() {
-        let has_vnni = std::arch::is_x86_feature_detected!("avx512f")
-            && std::arch::is_x86_feature_detected!("avx512bw")
-            && std::arch::is_x86_feature_detected!("avx512vnni");
-        if has_vnni {
-            assert_eq!(
-                active_backend(),
-                Backend::Avx512Vnni,
-                "a `-C target-cpu=native` build on an AVX-512 VNNI host compiled \
-                 the scalar backend",
-            );
-        }
-    }
-}
+#[path = "mod_tests.rs"]
+mod tests;

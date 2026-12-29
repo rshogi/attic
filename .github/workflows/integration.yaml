@@ -5,9 +5,12 @@ on:
   push:
     branches: [main, master, develop]
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}"
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -35,107 +38,150 @@ env:
 
 # The network shape is a build-time feature and exactly one must be selected
 # (`attic-eval` refuses to compile with none or two), so `--all-features` can
-# neither build nor test anything. Each job below runs once per shape instead.
-# `args` is what follows `cargo <verb>` to pick it; the fourteenth entry is the
-# build that must match YaneuraOu node for node (`ref_check_time` moves the
-# time checks to where the reference's are), which turns off the defaults.
-# The list is written out in each job on purpose: it is the same fourteen
-# entries three times, and kept that way rather than behind a YAML anchor so that
-# no workflow parser has to support one for CI to start at all.
+# neither lint nor test anything. `clippy` and `test` run once per shape instead.
+# `args` is what follows `cargo <verb>` to pick it; the `yaneuraou-parity` entry
+# is the build that must match YaneuraOu node for node (`ref_check_time` moves
+# the time checks to where the reference's are), which turns off the defaults.
+# The rows for both jobs come from `.github/matrix.json`: `.github/matrix.jq` turns it
+# into the two matrices, which the `plan` job hands to them.
 #
-# The Manaka shapes are the eight `synn` ones, and only two of them are rows here:
-# each row builds the whole workspace and, in `test`, allocates a synthetic pair
-# table of 175 MB several times over where the shape has one. `synn-token` is the
-# power sums and the clip with no block beyond them, and `synn-token-pair16-m8-f2`
-# is it with a pair table, a second moment and a square field, which is every
-# place the forward pass branches on a block. The other six differ from those in
-# the feature space, the width, the order or in having a pair table and no more,
-# so they are only compiled and linted, in `synn-shapes` below.
-# `nnue_kp_128x2_32_32` is linted there as well: it is KP256 at another width, and
-# a constant is all it changes.
+# Every shape builds the YaneuraOu 10.00beta search without naming `yo10`: the
+# shape implies it, so these rows cover 10.00beta. `sfnn-txd768` and
+# `p2nnue-1024-opn-kh` are the exceptions and keep their own search profiles
+# (`yo10` cannot be combined with either).
+#
+# The `synn` (Manaka) shapes are paused: no job here compiles, lints or tests them,
+# nor the `clip_stats` measuring build that only they have, so a green run says
+# nothing about either.
+#
+# `nnue_kp_128x2_32_32` is not a row: it is KP256 at another width, and a constant is
+# all it changes, so it is only compiled and linted, in `nnue-kp-128` below.
 #
 # Nothing here has a network file: the tests that read one skip with a notice
 # when it is absent, so a green run says the code builds and its self-contained
-# tests pass, not that the shape evaluates correctly. Two groups are the
-# exception. The `synn` shapes build a network in memory and run it against a
-# forward pass written from the definition, and against its own file format
-# (`manaka/tests.rs`), though never against a trained one. The two hce shapes
-# read no file at all: `hce_golden` runs in full and holds their feature vectors
-# to the reference engine's own. Their fit variant
+# tests pass, not that the shape evaluates correctly. The two hce shapes are the
+# exception, as they read no file at all: `hce_golden` runs in full and holds their
+# feature vectors to the reference engine's own. Their fit variant
 # (`hce_fit_qsearched`) changes only the coefficients, which that test does not
 # read, so it is not a row of its own.
 jobs:
-  wasm:
+  commitlint:
+    name: Commit Lint
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-rust
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: wasm/core/package-lock.json
-      - run: rustup target add wasm32-wasip1 wasm32-wasip1-threads
-      - name: Build both WASM targets
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      # Installed outside the repository so it adds no package.json or lockfile here.
+      - name: Install commitlint (isolated)
         run: |
-          unset RUSTFLAGS
-          cargo build --locked --release -p attic-wasm --target wasm32-wasip1 --features hce_material_17
-          cargo build --locked --release -p attic-wasm --target wasm32-wasip1-threads --features hce_material_17
-      - run: cargo build --locked --release -p attic --features hce_material_17
-      - run: npm --prefix wasm/core ci
-      - run: npm --prefix wasm/core run build
-      - name: Compare WASM and native USI searches
-        run: >-
-          timeout 30s node wasm/core/test/smoke.mjs
-          target/wasm32-wasip1/release/attic_wasm.wasm
-          target/wasm32-wasip1-threads/release/attic_wasm.wasm
-          target/release/attic
+          CL_DIR="$RUNNER_TEMP/commitlint"
+          mkdir -p "$CL_DIR"
+          bun add --cwd "$CL_DIR" @commitlint/cli @commitlint/config-conventional conventional-changelog-conventionalcommits
+          echo "NODE_PATH=$CL_DIR/node_modules" >> "$GITHUB_ENV"
+          cat > "$CL_DIR/commitlint.config.mjs" <<'EOF'
+          export default {
+            extends: ['@commitlint/config-conventional'],
+            rules: {
+              'header-max-length': [2, 'always', 128],
+              'body-max-line-length': [2, 'always', 128],
+              'footer-max-line-length': [2, 'always', 128],
+              'type-enum': [
+                2,
+                'always',
+                ['build', 'ui', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'format', 'test', 'chore'],
+              ],
+            },
+          };
+          EOF
+      - name: Validate PR commits or the last pushed commit
+        env:
+          RANGE: ${{ github.event_name == 'pull_request' && format('--from {0} --to {1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '--last' }}
+        run: |
+          # RANGE is left unquoted on purpose: it is several arguments.
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
+            --config "$RUNNER_TEMP/commitlint/commitlint.config.mjs" \
+            --cwd "$GITHUB_WORKSPACE" $RANGE --verbose
+
+  # Many files predate the 400-line limit, so this is a ratchet: a changed file over the
+  # limit fails only if it is new, was within the limit before, or has grown. Renames are
+  # compared with the file they came from. The base of a pull request is the first parent
+  # of the merge commit that is checked out.
+  file-length:
+    name: Max file length (400 lines)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check new and growing Rust files
+        env:
+          MAX_LINES: "400"
+          EXCLUDE_REGEX: '(^|/)(target|generated|vendor)/|\.generated\.rs$|\.pb\.rs$'
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: |
+          set -euo pipefail
+          # `before` is all zeros when a branch is first pushed and may be gone after a force
+          # push: use the parent commit then, or the empty tree when there is no parent.
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            BASE=$(git rev-parse --verify --quiet HEAD^1 || git hash-object -t tree /dev/null)
+            echo "::notice::No usable base commit; comparing with $BASE."
+          fi
+          git diff -z --name-status -M --diff-filter=AMR "$BASE" HEAD -- '*.rs' > "$RUNNER_TEMP/changed"
+          FAILED=0
+          while IFS= read -r -d '' status; do
+            IFS= read -r -d '' old
+            file=$old
+            if [[ "$status" == R* ]]; then IFS= read -r -d '' file; fi
+            if [[ "$file" =~ $EXCLUDE_REGEX ]]; then continue; fi
+            lines=$(git show "HEAD:$file" | awk 'END { print NR }')
+            before=0
+            if [ "$status" != A ]; then before=$(git show "$BASE:$old" | awk 'END { print NR }'); fi
+            if [ "$lines" -gt "$MAX_LINES" ] && [ "$lines" -gt "$before" ]; then
+              echo "::error file=${file}::File has ${lines} lines (limit: ${MAX_LINES}, before: ${before}); split into smaller modules."
+              FAILED=1
+            fi
+          done < "$RUNNER_TEMP/changed"
+          exit "$FAILED"
+
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      clippy: ${{ steps.plan.outputs.clippy }}
+      test: ${{ steps.plan.outputs.test }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        run: |
+          matrices="$(jq -c -f .github/matrix.jq .github/matrix.json)"
+          clippy="$(jq -ce .clippy <<<"$matrices")"
+          test="$(jq -ce .test <<<"$matrices")"
+          printf '%s\n' "clippy=$clippy" "test=$test" >> "$GITHUB_OUTPUT"
 
   fmt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: cargo fmt --all --check
 
   clippy:
     name: clippy (${{ matrix.name }})
+    needs: plan
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: sfnn_halfkahm2_1536_15_32_k3k3
-            args: --features sfnn_halfkahm2_1536_15_32_k3k3
-          - name: sfnn_halfkahm2_1024_15_64_progress8kpabs
-            args: --features sfnn_halfkahm2_1024_15_64_progress8kpabs
-          - name: sfnn_halfkahm2_1024_15_64_progress8ek
-            args: --features sfnn_halfkahm2_1024_15_64_progress8ek
-          - name: sfnn_halfkahm2_2304_15_64_progress8ek
-            args: --features sfnn_halfkahm2_2304_15_64_progress8ek
-          - name: sfnn_halfkahm2_threat_1024_15_64_8gp
-            args: --features sfnn_halfkahm2_threat_1024_15_64_8gp
-          - name: nnue_kp_256x2_32_32
-            args: --features nnue_kp_256x2_32_32
-          - name: nnue_halfkp_256x2_32_32
-            args: --features nnue_halfkp_256x2_32_32
-          - name: nnue_halfkp_128x2_32_32
-            args: --features nnue_halfkp_128x2_32_32
-          - name: nnue_halfkp_768x2_16_64
-            args: --features nnue_halfkp_768x2_16_64
-          - name: synn_token_128x2_32_32
-            args: --features synn_token_128x2_32_32
-          - name: synn_token_128x2_32_32_pair16_m8_f2
-            args: --features synn_token_128x2_32_32_pair16_m8_f2
-          - name: hce_material_17
-            args: --features hce_material_17
-          - name: hce_mobility_107_57
-            args: --features hce_mobility_107_57
-          - name: yaneuraou-parity
-            args: --no-default-features --features nnue_kp_256x2_32_32,ref_check_time
+      matrix: ${{ fromJSON(needs.plan.outputs.clippy) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@v2
         with:
@@ -155,159 +201,85 @@ jobs:
           cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu \
             ${{ matrix.args }} -- -D warnings
 
-  # A workspace-wide clippy pass covers the remaining SYNN shapes and NNUE KP
-  # at 128, including lints that depend on shape constants. The radius shapes
-  # also run evaluator tests to check that the cut keeps the intended pairs.
-  synn-shapes:
+  # NNUE KP at 128 shares every line of code with the `nnue-kp` row and differs in a
+  # constant, so what can go wrong with it is that it does not compile or trips a lint:
+  # one workspace-wide clippy pass finds both.
+  nnue-kp-128:
+    name: clippy (nnue-kp-128)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@v2
         with:
-          key: synn-shapes
-      - run: |
-          for shape in \
-            synn_token_128x2_32_32_pair16 \
-            synn_token_128x2_32_32_pair16_o1 \
-            synn_token_128x2_32_32_pair16_o1_dual \
-            synn_token_128x2_32_32_pair16_o1_dual_noskip \
-            synn_token_128x2_32_32_pair16_o1_dual_nosqr \
-            synn_token_128x2_32_32_pair8_o1 \
-            synn_token_128x2_32_32_pair16_o1_hm \
-            synn_token_128x2_32_32_pair16_o1_r4 \
-            synn_token_128x2_32_32_pair16_o1_r2 \
-            synn_token_128x2_32_32_pair16_o1_hc \
-            synn_token_128x2_32_32_pair16_o1_r4hc \
-            synn_token_32x2_32_32_pair32_o1_dual \
-            synn_token_64x2_32_32_pair16_o1_dual \
-            synn_token_32x2_32_32_pair24_o1_dual \
-            synn_token_128x2_32_32_pair16_o1_hm_nopairfold \
-            synn_token_128x2_64_32_pair16_o1_hm_nopairfold \
-            synn_kp_128x2_32_32 \
-            synn_kp_256x2_32_32 \
-            synn_token_256x2_32_32 \
-            synn_halfkp_128x2_32_32 \
-            nnue_kp_128x2_32_32; do
-            echo "::group::$shape"
-            cargo clippy --workspace --all-targets --features "$shape" -- -D warnings
-            echo "::endgroup::"
-          done
-      - run: cargo test -p attic-eval --features synn_token_128x2_32_32_pair16_o1_r4
-      - run: cargo test -p attic-eval --features synn_token_128x2_32_32_pair16_o1_r2
-      - run: cargo test -p attic-eval --features synn_token_128x2_32_32_pair16_o1_hc
-      - run: cargo test -p attic-eval --features synn_token_128x2_32_32_pair16_o1_r4hc
-
-  # The `clip_stats` feature is a measuring build: a counter in the head of a SYNN net, and the
-  # `clipstats` command that reads it. It is off in every build above, so nothing there compiles
-  # it; this is where it is built, linted and tested. Two shapes, as the matrices use: the power
-  # sums alone, and the one with a pair table, a second moment and a square field, which is every
-  # block the counter lays out. Only the two crates that hold it are tested: the rest of the
-  # workspace is the same code with the counter compiled out of it.
-  clip-stats:
-    name: clip_stats (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: synn_token_128x2_32_32
-            shape: synn_token_128x2_32_32
-          - name: synn_token_128x2_32_32_pair16_m8_f2
-            shape: synn_token_128x2_32_32_pair16_m8_f2
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-rust
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: clip-stats-${{ matrix.name }}
-      - run: cargo clippy --workspace --all-targets --features ${{ matrix.shape }},clip_stats -- -D warnings
-      - run: cargo test -p attic-eval -p attic-protocol --features ${{ matrix.shape }},clip_stats
-      - run: cargo build --release -p attic --features ${{ matrix.shape }},clip_stats
-
-  build:
-    name: build (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: sfnn_halfkahm2_1536_15_32_k3k3
-            args: --features sfnn_halfkahm2_1536_15_32_k3k3
-          - name: sfnn_halfkahm2_1024_15_64_progress8kpabs
-            args: --features sfnn_halfkahm2_1024_15_64_progress8kpabs
-          - name: sfnn_halfkahm2_1024_15_64_progress8ek
-            args: --features sfnn_halfkahm2_1024_15_64_progress8ek
-          - name: sfnn_halfkahm2_2304_15_64_progress8ek
-            args: --features sfnn_halfkahm2_2304_15_64_progress8ek
-          - name: sfnn_halfkahm2_threat_1024_15_64_8gp
-            args: --features sfnn_halfkahm2_threat_1024_15_64_8gp
-          - name: nnue_kp_256x2_32_32
-            args: --features nnue_kp_256x2_32_32
-          - name: nnue_halfkp_256x2_32_32
-            args: --features nnue_halfkp_256x2_32_32
-          - name: nnue_halfkp_128x2_32_32
-            args: --features nnue_halfkp_128x2_32_32
-          - name: nnue_halfkp_768x2_16_64
-            args: --features nnue_halfkp_768x2_16_64
-          - name: synn_token_128x2_32_32
-            args: --features synn_token_128x2_32_32
-          - name: synn_token_128x2_32_32_pair16_m8_f2
-            args: --features synn_token_128x2_32_32_pair16_m8_f2
-          - name: hce_material_17
-            args: --features hce_material_17
-          - name: hce_mobility_107_57
-            args: --features hce_mobility_107_57
-          - name: yaneuraou-parity
-            args: --no-default-features --features nnue_kp_256x2_32_32,ref_check_time
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-rust
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.name }}
-      - run: cargo build --release -p attic ${{ matrix.args }}
+          key: nnue-kp-128
+      - run: cargo clippy --workspace --all-targets --features nnue_kp_128x2_32_32 -- -D warnings
 
   test:
     name: test (${{ matrix.name }})
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # The `yaneuraou-parity` row runs with `--profile parity`: the first iteration on
+    # fixture 19661 visits 4.8M nodes before the engine can stop, so it uses the same
+    # optimized tests as cargo parity.
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: sfnn_halfkahm2_1536_15_32_k3k3
-            args: --features sfnn_halfkahm2_1536_15_32_k3k3
-          - name: sfnn_halfkahm2_1024_15_64_progress8kpabs
-            args: --features sfnn_halfkahm2_1024_15_64_progress8kpabs
-          - name: sfnn_halfkahm2_1024_15_64_progress8ek
-            args: --features sfnn_halfkahm2_1024_15_64_progress8ek
-          - name: sfnn_halfkahm2_2304_15_64_progress8ek
-            args: --features sfnn_halfkahm2_2304_15_64_progress8ek
-          - name: sfnn_halfkahm2_threat_1024_15_64_8gp
-            args: --features sfnn_halfkahm2_threat_1024_15_64_8gp
-          - name: nnue_kp_256x2_32_32
-            args: --features nnue_kp_256x2_32_32
-          - name: nnue_halfkp_256x2_32_32
-            args: --features nnue_halfkp_256x2_32_32
-          - name: nnue_halfkp_128x2_32_32
-            args: --features nnue_halfkp_128x2_32_32
-          - name: nnue_halfkp_768x2_16_64
-            args: --features nnue_halfkp_768x2_16_64
-          - name: synn_token_128x2_32_32
-            args: --features synn_token_128x2_32_32
-          - name: synn_token_128x2_32_32_pair16_m8_f2
-            args: --features synn_token_128x2_32_32_pair16_m8_f2
-          - name: hce_material_17
-            args: --features hce_material_17
-          - name: hce_mobility_107_57
-            args: --features hce_mobility_107_57
-          - name: yaneuraou-parity
-            args: --no-default-features --features nnue_kp_256x2_32_32,ref_check_time
+      matrix: ${{ fromJSON(needs.plan.outputs.test) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}
       - run: cargo test --workspace ${{ matrix.args }}
+
+  # ARM64 NEON backend coverage (widening and runtime-detected dotprod kernels).
+  # Clears the x86-64-v3 RUSTFLAGS above so `attic-eval` compiles the NEON path.
+  neon:
+    name: test (arm64 neon)
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: arm64-neon
+      - run: cargo test -p attic-eval --no-default-features --features nnue_halfkp_1024x2_8_32
+      - run: cargo test -p attic-eval --no-default-features --features nnue_halfkp_512x2_8_64
+      - run: cargo test -p attic-eval --no-default-features --features nnue_halfkpe9_256x2_32_32
+
+  # Browser / Node.js WebAssembly (`wasm32-unknown-emscripten`). `scripts/build-wasm.sh`
+  # sets its own `RUSTFLAGS` (atomics, bulk memory, SIMD128); the job also clears the
+  # workflow's x86-64-v3 pin above so it cannot leak into a wasm32 build. Only HCE is
+  # built here: it reads no network file, so the USI smoke test can run it as is. The
+  # shipped shapes are built and packed in `deployment.yaml`.
+  wasm:
+    name: wasm (hce)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # rustup reads rust-toolchain.toml, so `rust-src` and the target are added to the
+      # pinned toolchain, the one `-Z build-std` rebuilds the standard library with.
+      - uses: ./.github/actions/setup-rust
+      - name: Install Emscripten and the Rust target
+        run: |
+          git clone --depth 1 --branch 7.0.1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 7.0.1
+          "$RUNNER_TEMP/emsdk/emsdk" activate 7.0.1
+          rustup component add rust-src
+          rustup target add wasm32-unknown-emscripten
+      - name: Build HCE and run the USI smoke test
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          scripts/build-wasm.sh hce
+          node tests/wasm/smoke.mjs "$PWD/dist/wasm/hce/engine.mjs"

@@ -56,8 +56,16 @@ fn handshake_round_trip_via_spawned_binary() {
         stdout.contains("option name BookFile type combo default no_book"),
         "missing BookFile combo option in:\n{stdout}"
     );
+    // p2shogi v9 ships with its own book off.
+    let own_book = if cfg!(feature = "p2nnue") {
+        "false"
+    } else {
+        "true"
+    };
     assert!(
-        stdout.contains("option name USI_OwnBook type check default true"),
+        stdout.contains(&format!(
+            "option name USI_OwnBook type check default {own_book}"
+        )),
         "missing USI_OwnBook option in:\n{stdout}"
     );
     assert!(stdout.contains("usiok\n"), "missing usiok in:\n{stdout}");

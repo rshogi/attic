@@ -6,6 +6,11 @@
 //! targets that host. Under a fixed baseline such as `x86-64-v3` the scalar
 //! backend is the correct result on any CPU, and the host check has to stay
 //! out of the build.
+//!
+//! Also emits `cfg(attic_neon)`, which selects the NEON kernels: on for every aarch64 target
+//! that has NEON, which is all of them. NEON cannot be left out of such a target, so building
+//! with `ATTIC_SCALAR_KERNELS=1` in the environment is the way to get the portable kernels
+//! there, to compare the two in speed or in a search.
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(target_cpu_native)");
@@ -15,6 +20,17 @@ fn main() {
     let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
     if target_cpu(&flags) == Some("native") {
         println!("cargo::rustc-cfg=target_cpu_native");
+    }
+
+    println!("cargo::rustc-check-cfg=cfg(attic_neon)");
+    println!("cargo::rerun-if-env-changed=ATTIC_SCALAR_KERNELS");
+    let var = |name| std::env::var(name).unwrap_or_default();
+    let neon = var("CARGO_CFG_TARGET_ARCH") == "aarch64"
+        && var("CARGO_CFG_TARGET_FEATURE")
+            .split(',')
+            .any(|f| f == "neon");
+    if neon && var("ATTIC_SCALAR_KERNELS") != "1" {
+        println!("cargo::rustc-cfg=attic_neon");
     }
 }
 

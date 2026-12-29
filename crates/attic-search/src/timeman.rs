@@ -56,6 +56,24 @@ pub struct TimeInput {
     pub start_time: Instant,
 }
 
+/// Rijin's `OpeningTimeRatio` / `OpeningTimePly` / `OpeningTimeEval` options, see
+/// [`TimeManagement::apply_opening_scale`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpeningTimeScale {
+    pub ratio: i32,
+    pub plies: i32,
+    pub eval: i32,
+}
+
+impl OpeningTimeScale {
+    /// Rijin 1.0's release defaults.
+    pub const RIJIN: OpeningTimeScale = OpeningTimeScale {
+        ratio: 40,
+        plies: 30,
+        eval: 100,
+    };
+}
+
 /// The reference `TimeManagement` state for one `go`.
 #[derive(Clone, Debug)]
 pub struct TimeManagement {
@@ -186,8 +204,26 @@ impl TimeManagement {
         });
         tm.minimum_time = minimum_time;
 
+        // p2shogi: under Fischer the plan (not the hard limit) keeps back
+        // `inc * SPSA_TM_RESERVE_INC_X10 / 10`.
+        #[cfg(feature = "p2nnue")]
+        let p2_fischer = inc_us > 0 && byoyomi_us == 0;
+        #[cfg(feature = "p2nnue")]
+        let plan_time = {
+            use crate::tune::time;
+            let rx = time::get(&time::RESERVE_INC_X10);
+            let reserve = if p2_fischer && rx != 0 {
+                inc_us * rx / 10
+            } else {
+                0
+            };
+            (time_us - reserve).max(0)
+        };
+        #[cfg(not(feature = "p2nnue"))]
+        let plan_time = time_us;
+
         // Time estimated still available across the remaining moves.
-        let mut remain_estimate = time_us + inc_us * mtg as i64 + byoyomi_us * mtg as i64;
+        let mut remain_estimate = plan_time + inc_us * mtg as i64 + byoyomi_us * mtg as i64;
         if round_up_to_fullsecond {
             remain_estimate -= (mtg as i64 + 1) * 1000;
         }
@@ -202,12 +238,30 @@ impl TimeManagement {
         if time_forfeit {
             max_ratio = max_ratio.min((time_us as f32 / (60.0 * 1000.0)).max(1.0));
         }
+        // p2shogi: `MaxRatioX100` under Fischer.
+        #[cfg(feature = "p2nnue")]
+        if !time_forfeit && p2_fischer {
+            use crate::tune::time;
+            max_ratio = time::get(&time::MAX_RATIO_X100) as i32 as f32 / 100.0;
+        }
         let mut t2 = minimum_time + (remain_estimate as f32 * max_ratio / mtg as f32) as i64;
         t2 = t2.min((remain_estimate as f64 * 0.3) as i64);
 
         // Fold in SlowMover and clamp to the remaining time.
         tm.optimum_time = t1.min(remain_time) * slow_mover / 100;
         tm.maximum_time = t2.min(remain_time);
+
+        // p2shogi: under Fischer one move spends at most the increment plus
+        // `SPSA_TM_MAX_BANK_PCT` percent of the clock (100 turns it off).
+        #[cfg(feature = "p2nnue")]
+        if p2_fischer {
+            use crate::tune::time;
+            let bank_pct = time::get(&time::MAX_BANK_PCT);
+            if bank_pct < 100 {
+                let bank = (plan_time - network_delay2).max(0);
+                tm.maximum_time = tm.maximum_time.min(inc_us + bank * bank_pct / 100);
+            }
+        }
 
         // Ponder bonus.
         if usi_ponder && !stochastic_ponder {
@@ -228,6 +282,20 @@ impl TimeManagement {
         tm.minimum_time = tm.round_up(tm.minimum_time).min(remain_time);
         tm.optimum_time = tm.optimum_time.min(remain_time);
         tm.maximum_time = tm.round_up(tm.maximum_time).min(remain_time);
+
+        // p2shogi: under Fischer with less than `SPSA_TM_LOW_BANK_MS` on the clock
+        // (0 turns it off), a move stays a second inside the increment. After the
+        // rounding, and the minimum is left alone.
+        #[cfg(feature = "p2nnue")]
+        {
+            use crate::tune::time;
+            let low_bank = time::get(&time::LOW_BANK_MS);
+            if low_bank != 0 && p2_fischer && time_us < low_bank {
+                let cap = (inc_us - network_delay - 1000).max(1);
+                tm.optimum_time = tm.optimum_time.min(cap);
+                tm.maximum_time = tm.maximum_time.min(cap);
+            }
+        }
 
         tm
     }
@@ -276,6 +344,34 @@ impl TimeManagement {
     /// Elapsed time [ms] since `startTime`, measured now.
     pub fn elapsed(&self) -> i64 {
         self.elapsed_from(Instant::now())
+    }
+
+    /// Rijin's opening time scale (`TimeManagement::apply_opening_scale`): over the first
+    /// `scale.plies` plies of the game the optimum and maximum are multiplied by a factor
+    /// rising linearly from `scale.ratio`% at ply 1 to 100% after the last, unless the
+    /// previous search's score was at least `scale.eval` away from zero. Applied after
+    /// [`Self::init`], and only when the `go` is time-managed. `ply` is the root's game ply
+    /// (1 at the start position).
+    pub fn apply_opening_scale(
+        &mut self,
+        scale: OpeningTimeScale,
+        use_time_management: bool,
+        ply: i32,
+        prev_score: i32,
+    ) {
+        let (p, r0, e) = (scale.plies, scale.ratio, scale.eval);
+        if p <= 0 || r0 >= 100 || ply < 1 || ply > p || !use_time_management || self.is_final_push {
+            return;
+        }
+        if e > 0 && prev_score.abs() >= e {
+            return;
+        }
+        let f = (r0 as f64 + (100.0 - r0 as f64) * (ply - 1) as f64 / p as f64) / 100.0;
+        self.optimum_time = ((self.optimum_time as f64 * f) as i64).max(1);
+        self.maximum_time = self
+            .minimum_time
+            .max(self.round_up((self.maximum_time as f64 * f) as i64))
+            .min(self.remain_time);
     }
 
     /// `optimum()` — the target think time [ms].
@@ -395,9 +491,39 @@ mod tests {
         // maximum = min(round_up(40567), 298880):
         //   round_up: ((40567+999)/1000)*1000=41000; -120 = 40880; 40880<40567? no.
         // minimum = min(round_up(1880), 298880) = 1880.
+        //
+        // p2shogi plans with 300000 - 5000 * 20 / 10 = 290000: remain_estimate =
+        // 609000, t1 = 1880 + 7612 = 9492, t2 = 1880 + 38062 = 39942, which
+        // rounds up to 40880; the bank cap 5000 + 288880 * 45 / 100 does not bind.
+        let optimum = if cfg!(feature = "p2nnue") { 9492 } else { 9617 };
         assert_eq!(tm.minimum(), 1880);
-        assert_eq!(tm.optimum(), 9617);
+        assert_eq!(tm.optimum(), optimum);
         assert_eq!(tm.maximum(), 40880);
+    }
+
+    /// p2shogi's Fischer bank cap: with 20 s left and a 10 s increment the plan
+    /// keeps all 20 s back, so one move may spend only the increment.
+    #[cfg(feature = "p2nnue")]
+    #[test]
+    fn p2_fischer_bank_cap_binds_the_maximum() {
+        let input = TimeInput {
+            time_us: 20_000,
+            inc_us: 10_000,
+            ply: 100,
+            ..base()
+        };
+        let tm = init(&input);
+
+        // remain_time = 20000 - 1120 = 18880. move_horizon = 160 + 20 - 80 = 100,
+        // MTG = 50. plan = max(20000 - 10000 * 20 / 10, 0) = 0.
+        // remain_estimate = 0 + 10000 * 50 - 51000 = 449000.
+        // t1 = 1880 + 8980 = 10860; t2 = 1880 + 44900 = 46780 (cap 134700).
+        // optimum = min(10860, 18880) = 10860; maximum = min(46780, 18880) = 18880,
+        // then the bank cap min(18880, 10000 + 0 * 45 / 100) = 10000.
+        // round_up(10000): 10000 - 120 = 9880 < 10000, so 10880.
+        assert_eq!(tm.minimum(), 1880);
+        assert_eq!(tm.optimum(), 10860);
+        assert_eq!(tm.maximum(), 10880);
     }
 
     #[test]
@@ -563,9 +689,16 @@ mod tests {
         // maximum = round_up(45630) with round off:
         //   max(45630, 2000)=45630; -120 = 45510; min(45510, 298880)=45510.
         // minimum = round_up(1880) off: max(1880,2000)=2000; -120=1880.
+        // p2shogi plans with 290000: remain_estimate = 690000, t1 = 1880 + 8625,
+        // t2 = 1880 + 43125 = 45005, rounded off to 44885.
+        let (optimum, maximum) = if cfg!(feature = "p2nnue") {
+            (10505, 44885)
+        } else {
+            (10630, 45510)
+        };
         assert_eq!(tm.minimum(), 1880);
-        assert_eq!(tm.optimum(), 10630);
-        assert_eq!(tm.maximum(), 45510);
+        assert_eq!(tm.optimum(), optimum);
+        assert_eq!(tm.maximum(), maximum);
     }
 
     #[test]
@@ -723,5 +856,47 @@ mod tests {
         // min(1880, remain_time=380) = 380.
         tm.set_search_end(100);
         assert_eq!(tm.search_end, 380);
+    }
+
+    #[test]
+    fn rijin_opening_scale_shrinks_the_first_plies_only() {
+        let mut input = base();
+        input.time_us = 600_000;
+        input.byoyomi_us = 10_000;
+        input.ply = 1;
+        let full = init(&input);
+        let scale = OpeningTimeScale::RIJIN;
+
+        // Ply 1: 40% of the optimum; the maximum is rounded up again, floored at the minimum.
+        let mut tm = full.clone();
+        tm.apply_opening_scale(scale, true, 1, 0);
+        assert_eq!(tm.optimum(), (full.optimum() as f64 * 0.4) as i64);
+        assert_eq!(
+            tm.maximum(),
+            full.minimum()
+                .max(full.round_up((full.maximum() as f64 * 0.4) as i64))
+                .min(full.remain_time)
+        );
+
+        // Past the last scaled ply, with a decided previous score, or without time
+        // management: untouched.
+        for (ply, prev, managed) in [
+            (31, 0, true),
+            (5, 100, true),
+            (5, -150, true),
+            (5, 0, false),
+        ] {
+            let mut tm = full.clone();
+            tm.apply_opening_scale(scale, managed, ply, prev);
+            assert_eq!(
+                (tm.optimum(), tm.maximum()),
+                (full.optimum(), full.maximum())
+            );
+        }
+
+        // `OpeningTimePly` 0 turns it off.
+        let mut tm = full.clone();
+        tm.apply_opening_scale(OpeningTimeScale { plies: 0, ..scale }, true, 1, 0);
+        assert_eq!(tm.optimum(), full.optimum());
     }
 }

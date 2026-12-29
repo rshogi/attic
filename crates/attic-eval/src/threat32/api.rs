@@ -1,0 +1,193 @@
+//! What the search carries down the tree: Threat32's accumulator, derived by difference
+//! from an ancestor's (see [`super::incremental`]).
+//!
+//! There is no queued delta. [`MoveDelta`] carries nothing and is never "both
+//! incremental": the derive reads the position, not the move. The search instead
+//! defers the whole derive: a `do_move` only remembers the nearest ancestor whose
+//! accumulator is materialized, and a node that reaches its evaluation builds its own
+//! with [`Accumulator::derive_into_cached`] from that ancestor's and the live position,
+//! however many plies up the ancestor is. Nodes cut before they evaluate never derive.
+//! The sums are bit for bit a rebuild's whichever ancestor they come from. A null move
+//! touches no accumulator: the sums do not depend on the side to move, which the
+//! evaluation reads from the live position.
+
+use attic_state::{Color, Move, Position};
+
+use super::Threat32Network;
+use super::finny::Finny;
+use super::incremental::{State, Status};
+use super::snapshot::kings_of;
+
+/// The per-ply accumulator: both perspectives' sums with a snapshot of the position
+/// they stand for. Boxed (about 4.2 KiB), so building or returning one puts little on
+/// the stack.
+#[derive(Debug, Clone)]
+pub struct Accumulator {
+    state: Box<State>,
+}
+
+impl Default for Accumulator {
+    fn default() -> Self {
+        Accumulator::new()
+    }
+}
+
+impl Accumulator {
+    /// An accumulator that stands for no position yet; evaluating through it reads the
+    /// position from scratch.
+    pub fn new() -> Self {
+        Accumulator {
+            state: Box::new(State::EMPTY),
+        }
+    }
+
+    pub(super) fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Rebuilds both perspectives from `pos`.
+    pub fn refresh(&mut self, net: &Threat32Network, pos: &Position) {
+        self.state.refresh(&net.model, pos);
+    }
+
+    /// The accumulator after `mv`, derived from `self` (the accumulator of `pos`).
+    /// `pos` is moved and moved back, and comes back unchanged; `self` is not touched.
+    pub fn update_after_move(&self, net: &Threat32Network, pos: &mut Position, mv: Move) -> Self {
+        let undo = pos.do_move(mv);
+        let mut next = Accumulator::new();
+        State::derive(&self.state, &mut next.state, &net.model, pos);
+        pos.undo_move(mv, undo);
+        next
+    }
+
+    /// Writes the accumulator of `post_pos` into `dst`, by difference from `src` (the
+    /// parent's, or any ancestor's: the derive reads the difference of the two
+    /// positions, not a move). `src` is not touched. A perspective
+    /// whose own king moved can use the cache.
+    /// 同じ深さの保存盤が近ければ、そこからの差分を優先する。
+    pub fn derive_into_cached(
+        src: &Accumulator,
+        dst: &mut Accumulator,
+        net: &Threat32Network,
+        post_pos: &Position,
+        _delta: &MoveDelta,
+        cache: &mut FinnyCache,
+    ) {
+        // 同じ深さに残った盤面も候補にする。玉位置・モデルの再照合を必須とする。
+        // 通常の親が近いときは追加の比較を避ける。
+        let mut source = src.state.as_ref();
+        if dst.state.status == Status::Valid
+            && dst.state.model_id == net.model.id
+            && let Some(kings) = kings_of(post_pos)
+            && dst.state.kings == kings
+        {
+            let dist = |s: &State| {
+                s.snapshot
+                    .changed_codes(post_pos.board().threat_codes())
+                    .popcount()
+            };
+            let d = if src.state.kings == kings {
+                dist(source)
+            } else {
+                7
+            };
+            if d > 2 && dist(&dst.state) < d.min(7) {
+                if dst.state.snapshot.hands
+                    == [*post_pos.hand(Color::Black), *post_pos.hand(Color::White)]
+                    && &dst.state.snapshot.codes == post_pos.board().threat_codes()
+                {
+                    return;
+                }
+                // 4KiBの合計をコピーせず、所有する箱を交換する。
+                let old = cache.1.get_or_insert_with(|| Box::new(State::EMPTY));
+                std::mem::swap(old, &mut dst.state);
+                source = old;
+            }
+        }
+        State::derive_with(
+            source,
+            &mut dst.state,
+            &net.model,
+            post_pos,
+            Some(&mut cache.0),
+        );
+    }
+
+    /// 親の玉位置と一致する子の累積値だけ逆更新に使う。
+    pub fn can_restore(&self, pos: &Position, net: &Threat32Network) -> bool {
+        self.state.model_id == net.model.id
+            && self.state.status == Status::Valid
+            && Some(self.state.kings) == kings_of(pos)
+    }
+
+    /// The queued-delta derive. Never reached: [`MoveDelta::is_both_incremental`] is
+    /// always `false`, so the search derives through [`Self::derive_into_cached`].
+    #[inline]
+    pub fn derive_incremental(
+        _src: &Accumulator,
+        _dst: &mut Accumulator,
+        _net: &Threat32Network,
+        _delta: &MoveDelta,
+    ) {
+        unreachable!("Threat32 never queues a lazy accumulator delta");
+    }
+}
+
+/// The search worker's cache of rebuilt perspectives, one per (perspective, own king
+/// square): a perspective whose own king moved is reached from the cached one by
+/// difference instead of being rebuilt from the bias (see [`super::finny`]). Empty
+/// until the first such derive, then about 350 KiB.
+#[derive(Clone, Default)]
+pub struct FinnyCache(Finny, Option<Box<State>>);
+
+impl std::fmt::Debug for FinnyCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FinnyCache").finish_non_exhaustive()
+    }
+}
+
+impl FinnyCache {
+    pub fn new() -> Self {
+        FinnyCache::default()
+    }
+}
+
+/// The add/sub feature delta a move induces. The derive reads the post-move position
+/// instead, so it carries none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PerspectiveDelta;
+
+impl PerspectiveDelta {
+    pub fn removed(&self) -> &[u32] {
+        &[]
+    }
+
+    pub fn added(&self) -> &[u32] {
+        &[]
+    }
+}
+
+/// As [`PerspectiveDelta`], for both sides at once.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MoveDelta;
+
+impl MoveDelta {
+    /// Empty sentinel delta.
+    pub const EMPTY: MoveDelta = MoveDelta;
+
+    /// Always `false`: no delta is queued; the derive reads the position.
+    #[inline]
+    pub fn is_both_incremental(&self) -> bool {
+        false
+    }
+
+    /// Always `None`: the derive reads the difference of two positions.
+    pub fn half(&self, _perspective: Color) -> Option<&PerspectiveDelta> {
+        None
+    }
+
+    /// Reads neither the position nor the move.
+    pub fn from_move(_pos: &Position, _mv: Move) -> MoveDelta {
+        MoveDelta
+    }
+}

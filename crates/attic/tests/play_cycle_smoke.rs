@@ -114,6 +114,13 @@ fn multi_cycle_play_via_spawned_binary() {
         );
     }
     for m in &bestmoves {
+        let (m, ponder) = m
+            .split_once(" ponder ")
+            .map_or((*m, None), |(a, b)| (a, Some(b)));
+        assert!(
+            ponder.is_none_or(|p| m != "resign" && p != "resign" && is_well_formed_usi_move(p)),
+            "malformed ponder: {ponder:?}"
+        );
         assert!(
             is_well_formed_usi_move(m),
             "malformed bestmove {m:?} in:\n{stdout}",

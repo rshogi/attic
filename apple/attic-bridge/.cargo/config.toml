@@ -1,0 +1,16 @@
+# The repository's `.cargo/config.toml` compiles for the exact host CPU, which is wrong for
+# binaries that ship to other machines. Cargo merges it in here too, but a `target.<triple>`
+# entry replaces `build.rustflags`, so each Apple target gets a fixed baseline: the default CPU
+# of the pinned toolchain. Cargo looks for this file from the working directory, not from the
+# manifest, so run it in `apple/attic-bridge`. `RUSTFLAGS` overrides both files.
+[target.aarch64-apple-ios]
+rustflags = ["-C", "target-cpu=apple-a7"]
+
+[target.aarch64-apple-ios-sim]
+rustflags = ["-C", "target-cpu=apple-a12"]
+
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "target-cpu=apple-m1"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "target-cpu=penryn"]

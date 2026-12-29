@@ -1,0 +1,1561 @@
+{
+  "manifest": {
+    "engine": "YaneuraOu",
+    "version": "10.00beta",
+    "commit": "78b7d6e75052648aae72de78826a313a47092ce2",
+    "binary_sha256": "bbaf43ac932f9d420aa55188ed14567d84904f84e09d6831fb40c33cdfd103c0",
+    "eval_sha256": "272ee4960d32a9de6cb796aff46c502b8e80b245b947c9f82b56e6ae00eb3752",
+    "nodes": 10000,
+    "options": {
+      "Threads": 1,
+      "USI_Hash": 16,
+      "BookFile": "no_book",
+      "PvInterval": 0,
+      "FV_SCALE": 16
+    }
+  },
+  "records": [
+    {
+      "idx": 0,
+      "sfen": "sfen +B4g1nl/2g2k3/ppnppsbpp/4r1p2/5p2P/3S2P2/PPPPPP1P1/2GS2S2/LN2KG1NL w Lrp 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 148 nodes 134 pv R*2e 1e1d 1c1d",
+        "info depth 2 seldepth 6 multipv 1 score cp 163 nodes 3866 pv R*6i 5i4h",
+        "info depth 3 seldepth 5 multipv 1 score cp 125 nodes 8923 pv R*9h 9i9h",
+        "info depth 4 seldepth 7 multipv 1 score cp 123 nodes 9077 pv R*6i 5i6i",
+        "info depth 5 seldepth 7 multipv 1 score cp 115 upperbound nodes 10011 pv R*9h 9i9h 3c2d"
+      ],
+      "bestmove": "bestmove R*9h ponder 9i9h"
+    },
+    {
+      "idx": 1,
+      "sfen": "sfen +Bn1g1g1nl/2s1k2s1/p2pppbpp/6p2/2r4P1/8P/PPSPPPP2/3K2SR1/L1LG1G1NL w 2Pnp 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 11 nodes 128 pv 1c1d 1f1e 1d1e",
+        "info depth 2 seldepth 4 multipv 1 score cp 6 nodes 1625 pv N*7f 6h7h",
+        "info depth 3 seldepth 5 multipv 1 score cp 12 nodes 2712 pv 7e8e 3h2g",
+        "info depth 4 seldepth 8 multipv 1 score cp 12 nodes 2968 pv N*5f 5g5f",
+        "info depth 5 seldepth 10 multipv 1 score cp 54 nodes 5465 pv N*5f 6h5i 3c7g+ 7i7g",
+        "info depth 6 seldepth 9 multipv 1 score cp 60 nodes 8872 pv 3c7g+ 7i7g 7e7g+ 6h7g",
+        "info depth 7 seldepth 10 multipv 1 score cp 43 upperbound nodes 10008 pv 3c7g+ 7i7g"
+      ],
+      "bestmove": "bestmove 3c7g+ ponder 7i7g"
+    },
+    {
+      "idx": 2,
+      "sfen": "sfen +Bn1g1gs1l/3k2r2/2pspp1pn/lp4p1p/p2p3P1/1SP1P4/PP3PP1P/1G2GSR2/LN2K2NL w bp 32",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 362 nodes 171 pv B*3e 9a8a 1c2e",
+        "info depth 2 seldepth 4 multipv 1 score cp 211 nodes 6387 pv B*3e 1g1f",
+        "info depth 3 seldepth 6 multipv 1 score cp 197 upperbound nodes 10000 pv B*3e 2e2d"
+      ],
+      "bestmove": "bestmove B*3e ponder 2e2d"
+    },
+    {
+      "idx": 16,
+      "sfen": "sfen +R1sgk1snl/4g2b1/p2ppp1pp/2p3p2/4P2P1/P1PS1+b3/2GP1+nP1P/6SR1/LN2KG1NL w LP2p 32",
+      "info": [
+        "info depth 1 seldepth 9 multipv 1 score cp 150 nodes 258 pv 4f5e 6f5e 2b5e",
+        "info depth 2 seldepth 5 multipv 1 score cp 150 nodes 395 pv 4f5e 6f5e 2b5e",
+        "info depth 3 seldepth 6 multipv 1 score cp 98 nodes 4489 pv 4g4h 4i4h",
+        "info depth 4 seldepth 6 multipv 1 score cp 92 nodes 9600 pv 4g5h 5i5h",
+        "info depth 5 seldepth 6 multipv 1 score cp 91 nodes 9815 pv 4g5h 5i5h 4f7i 9a7a 6a7a",
+        "info depth 6 seldepth 8 multipv 1 score cp 82 upperbound nodes 10007 pv 4g5h 5i5h"
+      ],
+      "bestmove": "bestmove 4g5h ponder 5i5h"
+    },
+    {
+      "idx": 66,
+      "sfen": "sfen 1n1g1ksnl/2s3gb1/2pppp1p1/6p1p/L8/2PP2PP1/1SG1PP2P/1p1KG1SR1/1N5NL w RL3Pb 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 180 nodes 124 pv B*8d 8i9g 8d9e",
+        "info depth 2 seldepth 6 multipv 1 score cp 72 nodes 5321 pv B*8d 3f3e 8d9e",
+        "info depth 3 seldepth 5 multipv 1 score cp 43 upperbound nodes 10008 pv B*8d 6h6g"
+      ],
+      "bestmove": "bestmove B*8d ponder 6h6g"
+    },
+    {
+      "idx": 147,
+      "sfen": "sfen 1n1gk3l/1r1s2+P2/l1pp1sn1p/pp2p1pR1/5p3/2P2P3/PP1PP1P1P/1G1S3S1/L+b1K1G1NL w Gbnp 32",
+      "info": [
+        "info depth 1 seldepth 10 multipv 1 score cp 120 nodes 336 pv B*3a 8h8i 4e4f 3b3a",
+        "info depth 2 seldepth 5 multipv 1 score cp 120 nodes 745 pv B*3a 8h8i 4e4f 3b3a",
+        "info depth 3 seldepth 9 multipv 1 score cp -42 nodes 5856 pv B*1d G*3f 8i7i 6i5h",
+        "info depth 4 seldepth 9 multipv 1 score cp -42 upperbound nodes 10022 pv B*1d 6i5i"
+      ],
+      "bestmove": "bestmove B*1d ponder 6i5i"
+    },
+    {
+      "idx": 1469,
+      "sfen": "sfen l2gk1snl/3s2gb1/p1nppp2p/2p3pR1/9/P4P2P/1G1PP1P2/1B4S2/LNK2G1NL w R2Ps3p 32",
+      "info": [
+        "info depth 1 seldepth 7 multipv 1 score cp 155 nodes 229 pv 2a3c 8h3c+ 3b3c",
+        "info depth 2 seldepth 4 multipv 1 score cp 155 nodes 762 pv 2a3c 8h3c+ 3b3c",
+        "info depth 3 seldepth 4 multipv 1 score cp 82 upperbound nodes 10008 pv 2a3c 2d3d"
+      ],
+      "bestmove": "bestmove 2a3c ponder 2d3d"
+    },
+    {
+      "idx": 16383,
+      "sfen": "sfen sn1gk1srl/6g2/p1pppp2p/6p2/9/2P2R3/PP1PPPPSP/1SG4P1/LN2KG1NL w BLbn2p 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 76 nodes 209 pv 5c5d L*5c 5a4a",
+        "info depth 2 seldepth 4 multipv 1 score cp 78 nodes 1381 pv 5a4a 5g5f",
+        "info depth 3 seldepth 6 multipv 1 score cp 84 nodes 6902 pv 5a6b B*1e",
+        "info depth 4 seldepth 5 multipv 1 score cp 76 nodes 7257 pv 5a6b 9g9f B*7b",
+        "info depth 5 seldepth 6 multipv 1 score cp 70 upperbound nodes 10011 pv 5a6b 9g9f"
+      ],
+      "bestmove": "bestmove 5a6b ponder 9g9f"
+    },
+    {
+      "idx": 16384,
+      "sfen": "sfen ln+Pgk+P1nl/Pr2+Psg1+P/2pp2ppb/p2s4p/4p4/2P6/1+SGP1P2P/1BNG1S1R1/LN1KLP3 w P 124",
+      "info": [
+        "info depth 1 seldepth 9 multipv 1 score cp -18 nodes 58 pv 5a5b 1b2a",
+        "info depth 2 seldepth 3 multipv 1 score cp -18 nodes 64 pv 5a5b 1b2a",
+        "info depth 3 seldepth 10 multipv 1 score cp -37 nodes 420 pv 5a5b 4a4b 5b5c 7a6a 3b4b 2h2c+",
+        "info depth 4 seldepth 9 multipv 1 score cp 8 nodes 544 pv 5a5b 5i5e P*5c 1b1a 9a9b 4a4b 5b4b",
+        "info depth 5 seldepth 9 multipv 1 score cp 0 nodes 868 pv 5a5b 5i5e P*5c 5e5c+ 5b4a",
+        "info depth 6 seldepth 13 multipv 1 score cp -1 nodes 2051 pv 5a5b 4a4b 5b4b",
+        "info depth 7 seldepth 13 multipv 1 score cp -14 upperbound nodes 10014 pv 5a5b 5i5e"
+      ],
+      "bestmove": "bestmove 5a5b ponder 5i5e"
+    },
+    {
+      "idx": 16396,
+      "sfen": "sfen ln3p1nl/1r1sgkg2/4psbpK/3p+ppp2/1p7/P1PPP1PPP/1PBG1PN2/1S+p1GS1R1/LN6L b - 52",
+      "info": [
+        "info depth 0 multipv 1 score mate -1 nodes 0 pv resign"
+      ],
+      "bestmove": "bestmove resign"
+    },
+    {
+      "idx": 19884,
+      "sfen": "sfen l2g1k1n1/1rs3g1l/p1n1spbpp/2ppp1p2/9/PPP1P4/4SPP1P/1SGBG2R1/LN2K2NL b 2Pp 37",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 14 nodes 106 pv P*6b 5c6b",
+        "info depth 2 seldepth 6 multipv 1 score cp 15 nodes 846 pv 2h2c+ 3c5a",
+        "info depth 3 seldepth 4 multipv 1 score cp 22 nodes 1859 pv P*6f 4c4d",
+        "info depth 4 seldepth 9 multipv 1 score cp 26 nodes 7098 pv 5i6i 4a5a",
+        "info depth 5 seldepth 9 multipv 1 score cp 20 nodes 7986 pv 6h7g 3b4b 5i6h 4a3b 5g4h",
+        "info depth 6 seldepth 9 multipv 1 score cp 5 nodes 8806 pv 6h7g 3b4b 5i6h 4a3b 7g3c+ 4b3c",
+        "info depth 7 seldepth 11 multipv 1 score cp 3 nodes 10009 pv 6h7g 3b4b 7g3c+ 4b3c 5i6h 4c4d"
+      ],
+      "bestmove": "bestmove 6h7g ponder 3b4b"
+    },
+    {
+      "idx": 21883,
+      "sfen": "sfen lns2g1nl/4gk1s1/2+Pppp3/5bppp/p7P/PP3P3/3PP1P2/4GS3/LNSGK2NL w RB2Prp 36",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 46 nodes 248 pv 8a7c 9f9e 4d9i+",
+        "info depth 2 seldepth 7 multipv 1 score cp 73 nodes 424 pv 4b5a 3g3f",
+        "info depth 3 seldepth 7 multipv 1 score cp 68 nodes 1753 pv 4b5a 7c6c 1d1e",
+        "info depth 4 seldepth 8 multipv 1 score cp 75 nodes 2520 pv 4b3a 8i9g",
+        "info depth 5 seldepth 10 multipv 1 score cp 67 nodes 3719 pv 4b3a 8i9g 4d7g+ 5i4i 9e9f 1e1d 9f9g+",
+        "info depth 6 seldepth 12 multipv 1 score cp 51 upperbound nodes 10013 pv 4b3a 8i9g"
+      ],
+      "bestmove": "bestmove 4b3a ponder 8i9g"
+    },
+    {
+      "idx": 98,
+      "sfen": "sfen 1n1g3nl/lks1gr1s1/1p4bpp/p1ppppp2/7P1/PPP1P1P1P/3PSP1RN/1BS1G4/LNKG4L w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 271 nodes 50 pv 6a7a 1f1e 3c1e",
+        "info depth 2 seldepth 5 multipv 1 score cp 142 nodes 2610 pv 4d4e 8h3c+ 6a5a 3c3d",
+        "info depth 3 seldepth 7 multipv 1 score cp 130 nodes 6847 pv 4d4e 5g4h",
+        "info depth 4 seldepth 9 multipv 1 score cp 63 upperbound nodes 10001 pv 4d4e 5g4h"
+      ],
+      "bestmove": "bestmove 4d4e ponder 5g4h"
+    },
+    {
+      "idx": 285,
+      "sfen": "sfen 1n5nl/lr1sksgb1/p1pp4p/4gppp1/1p7/P1P2PP2/LP1PP1NPP/2SKGRS2/BN1G4L w P 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp -12 nodes 79 pv 5b6a 2g2f",
+        "info depth 2 seldepth 4 multipv 1 score cp -6 nodes 127 pv 5b5a 1g1f",
+        "info depth 3 seldepth 4 multipv 1 score cp -12 nodes 356 pv 5b6a 2g2f",
+        "info depth 4 seldepth 5 multipv 1 score cp -10 nodes 630 pv 5b6a 9i6f 5d6e",
+        "info depth 5 seldepth 7 multipv 1 score cp 15 nodes 1681 pv 5d6e 8i7g",
+        "info depth 6 seldepth 8 multipv 1 score cp 20 nodes 3716 pv 4b3a 8i7g",
+        "info depth 7 seldepth 11 multipv 1 score cp 12 nodes 8710 pv 3d3e 3f3e",
+        "info depth 8 seldepth 11 multipv 1 score cp 12 nodes 10018 pv 3d3e 3f3e"
+      ],
+      "bestmove": "bestmove 3d3e ponder 3f3e"
+    },
+    {
+      "idx": 471,
+      "sfen": "sfen l+Rsg3nl/4ksg2/pPpppp2p/9/1N7/P1P6/1G1PPPP1P/3K3P1/L+bS2GSNL w R2Pbnp 32",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 72 nodes 391 pv B*1b 8e7c+ 1b6g+ 6h5i 8i7i",
+        "info depth 2 seldepth 7 multipv 1 score cp 72 nodes 1405 pv B*1b 8e7c+ 1b6g+ 6h5i 8i7i",
+        "info depth 3 seldepth 11 multipv 1 score cp 33 upperbound nodes 10019 pv B*1b 3i3h"
+      ],
+      "bestmove": "bestmove B*1b ponder 3i3h"
+    },
+    {
+      "idx": 657,
+      "sfen": "sfen l1s4nl/1r2gkg2/2n1psbp1/p1pp1pp1p/1p7/P1PPSPPP1/1PB1P3P/2GG2SR1/LNK4NL w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp -2 nodes 65 pv 3c2d 1g1f 2d4f",
+        "info depth 2 seldepth 5 multipv 1 score cp 10 nodes 119 pv 1d1e 2f2e",
+        "info depth 3 seldepth 7 multipv 1 score cp 8 nodes 2438 pv 5b6b 2h1h",
+        "info depth 4 seldepth 7 multipv 1 score cp 2 nodes 2712 pv 5b6b 4f4e 4c5b",
+        "info depth 5 seldepth 12 multipv 1 score cp 7 nodes 7372 pv 3b2b 1i1h",
+        "info depth 6 seldepth 9 multipv 1 score cp 3 nodes 9690 pv 3b2b 1i1h 8b8d",
+        "info depth 7 seldepth 9 multipv 1 score cp 3 nodes 10004 pv 3b2b 1i1h 8b8d"
+      ],
+      "bestmove": "bestmove 3b2b ponder 1i1h"
+    },
+    {
+      "idx": 843,
+      "sfen": "sfen l2g1k1nl/1r1s2g2/p1npsp1p1/4p1pBp/1pp6/P3P1P2/1PSP1PN1P/2G3SR1/LN2KG2L w B2p 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 43 nodes 54 pv 9a9b 2d6h",
+        "info depth 2 seldepth 4 multipv 1 score cp 48 nodes 103 pv 7e7f 7g7f",
+        "info depth 3 seldepth 6 multipv 1 score cp 11 nodes 2564 pv 5c6d B*4h 2c2d",
+        "info depth 4 seldepth 8 multipv 1 score cp 0 nodes 3986 pv 2c2d 4g4f 7e7f 7g7f",
+        "info depth 5 seldepth 8 multipv 1 score cp 1 nodes 4398 pv 2c2d B*7d B*8d 7d6c+ 6b6c",
+        "info depth 6 seldepth 10 multipv 1 score cp -3 nodes 4689 pv 2c2d B*7d B*8d 7d6c+ 4a4b 6c6b 6a6b 2h2d",
+        "info depth 7 seldepth 10 multipv 1 score cp -10 nodes 7343 pv 2c2d B*7d B*4d",
+        "info depth 8 seldepth 10 multipv 1 score cp -10 nodes 10027 pv 2c2d B*7d B*4d"
+      ],
+      "bestmove": "bestmove 2c2d ponder B*7d"
+    },
+    {
+      "idx": 1029,
+      "sfen": "sfen l2g1kbnl/1r1s2g2/2np2spp/2p1ppp2/pp5PP/2PPPPP2/PPS3N2/1BG1GS1R1/LN1K4L w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 43 nodes 70 pv 4a4b 1e1d 1c1d",
+        "info depth 2 seldepth 4 multipv 1 score cp 63 nodes 132 pv 9e9f 9g9f",
+        "info depth 3 seldepth 5 multipv 1 score cp 72 nodes 389 pv 4a4b 1e1d",
+        "info depth 4 seldepth 7 multipv 1 score cp 63 nodes 638 pv 4a4b 4h4g 9a9c",
+        "info depth 5 seldepth 8 multipv 1 score cp 46 nodes 5029 pv 4a4b 6i6h 8b8a 6h6g",
+        "info depth 6 seldepth 9 multipv 1 score cp 33 upperbound nodes 10022 pv 4a4b 6i6h"
+      ],
+      "bestmove": "bestmove 4a4b ponder 6i6h"
+    },
+    {
+      "idx": 1215,
+      "sfen": "sfen l2g2snl/2s2kg+B1/n1pppp2p/p5pR1/P8/2r2PP2/1p1PP3P/2GK2S2/LNS2G1NL w BP3p 32",
+      "info": [
+        "info depth 1 seldepth 11 multipv 1 score cp 11 nodes 455 pv 7f7h+ 6h7h",
+        "info depth 2 seldepth 10 multipv 1 score cp 22 nodes 529 pv 3a2b 2d2b+",
+        "info depth 3 seldepth 8 multipv 1 score cp 28 nodes 1266 pv 7f7h+ 7i7h 3b2b 2d3d",
+        "info depth 4 seldepth 8 multipv 1 score cp 12 nodes 9765 pv 7f7h+ 7i7h",
+        "info depth 5 seldepth 8 multipv 1 score cp 12 nodes 10016 pv 7f7h+ 7i7h"
+      ],
+      "bestmove": "bestmove 7f7h+ ponder 7i7h"
+    },
+    {
+      "idx": 1401,
+      "sfen": "sfen l2g3nl/r1s2kg2/p1npp1sp1/2+B2pp1p/1p5P1/P1P3P1P/NPSPPP3/2G4R1/L3KGSNL w Pb 32",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 64 nodes 204 pv B*4e 7d9b",
+        "info depth 2 seldepth 4 multipv 1 score cp 70 nodes 293 pv B*5e 2h1h",
+        "info depth 3 seldepth 6 multipv 1 score cp 11 upperbound nodes 10021 pv B*5e 5i5h"
+      ],
+      "bestmove": "bestmove B*5e ponder 5i5h"
+    },
+    {
+      "idx": 1588,
+      "sfen": "sfen l2gk2nl/1r4g2/p1nspp1s1/1p1p2ppp/2P6/P4P2P/1PSPPSPR1/5G3/LN1GK2NL w B2Pb 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 142 nodes 103 pv B*5b 1f1e 1d1e",
+        "info depth 2 seldepth 4 multipv 1 score cp 26 nodes 8278 pv 5a6b P*2h",
+        "info depth 3 seldepth 6 multipv 1 score cp 32 upperbound nodes 10011 pv 5a6b 5i6h"
+      ],
+      "bestmove": "bestmove 5a6b ponder 5i6h"
+    },
+    {
+      "idx": 1774,
+      "sfen": "sfen l3g1knl/1r1s1sg2/4ppbpp/p1pp2p2/1p1n3PP/P1PSSP3/1P1PP1P2/1BGG3R1/LN2K2NL w - 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 125 nodes 69 pv 8b9b 6f6e",
+        "info depth 2 seldepth 4 multipv 1 score cp 125 nodes 298 pv 8b9b 6f6e",
+        "info depth 3 seldepth 5 multipv 1 score cp 110 nodes 2610 pv 3b2b 5f6e 6d6e",
+        "info depth 4 seldepth 9 multipv 1 score cp 24 nodes 9857 pv 3c2b 7h7i",
+        "info depth 5 seldepth 9 multipv 1 score cp 24 nodes 10007 pv 3c2b 7h7i"
+      ],
+      "bestmove": "bestmove 3c2b ponder 7h7i"
+    },
+    {
+      "idx": 1960,
+      "sfen": "sfen l3k1bnl/1r1sg4/2n1pgspp/1ppp1pp2/p7P/2PP1PPP1/PP1SP1N2/1BG1GS1R1/LN3K2L w - 32",
+      "info": [
+        "info depth 1 seldepth 9 multipv 1 score cp -2 nodes 92 pv 6b6c 2f2e",
+        "info depth 2 seldepth 5 multipv 1 score cp 5 nodes 192 pv 6b6c 2f2e",
+        "info depth 3 seldepth 5 multipv 1 score cp 28 nodes 415 pv 5a6a 2f2e",
+        "info depth 4 seldepth 6 multipv 1 score cp 23 nodes 1433 pv 6d6e 2h2i",
+        "info depth 5 seldepth 10 multipv 1 score cp 5 nodes 2538 pv 6d6e 8h7g 6b7a 2h2i 4c4b",
+        "info depth 6 seldepth 8 multipv 1 score cp 13 nodes 3462 pv 6b7a 7h6h 8b6b 5h5i",
+        "info depth 7 seldepth 9 multipv 1 score cp 13 nodes 8059 pv 4c5d 6g5f 5a6a 5h6g",
+        "info depth 8 seldepth 9 multipv 1 score cp 8 upperbound nodes 10023 pv 2c2d 4i5i"
+      ],
+      "bestmove": "bestmove 2c2d ponder 4i5i"
+    },
+    {
+      "idx": 2147,
+      "sfen": "sfen l3k2nl/1r1sg1g2/2n1ppsp1/p1pp2p2/1p5Pp/P1P2SP2/1PSPPP2P/2G4R1/LNK1G2NL w Bb 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 206 nodes 108 pv 3b3a 1g1f 1e1f",
+        "info depth 2 seldepth 5 multipv 1 score cp 85 nodes 6722 pv B*3i 2e2d 3i2h+",
+        "info depth 3 seldepth 4 multipv 1 score cp 94 upperbound nodes 10005 pv B*3i 2e2d"
+      ],
+      "bestmove": "bestmove B*3i ponder 2e2d"
+    },
+    {
+      "idx": 2333,
+      "sfen": "sfen l3k2nl/1r1sgbg2/p1np1s1p1/2p1ppp1p/1p7/P1PP1PPPP/1PBSPSN2/2G3G2/LN2K2RL w - 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 103 nodes 65 pv 5a6a 2f2e",
+        "info depth 2 seldepth 8 multipv 1 score cp 132 nodes 747 pv 5b5c 4f4e",
+        "info depth 3 seldepth 8 multipv 1 score cp 134 nodes 1129 pv 6b5c 1f1e",
+        "info depth 4 seldepth 8 multipv 1 score cp 24 nodes 8633 pv 3b2b 4f4e 5a4a 5i4i 6b5a",
+        "info depth 5 seldepth 9 multipv 1 score cp 25 upperbound nodes 10010 pv 3b2b 5i6h"
+      ],
+      "bestmove": "bestmove 3b2b ponder 5i6h"
+    },
+    {
+      "idx": 2519,
+      "sfen": "sfen l3k2nl/1r2gsg2/2nps1bp1/p1p1ppp1p/1p6P/P1PP1P1P1/1PB1PSP2/2GSGR3/LNK4NL w - 32",
+      "info": [
+        "info depth 1 seldepth 3 multipv 1 score cp 45 nodes 40 pv 1d1e 3g3f",
+        "info depth 2 seldepth 4 multipv 1 score cp 37 nodes 589 pv 3c1e 5h5i",
+        "info depth 3 seldepth 4 multipv 1 score cp 40 nodes 749 pv 3c1e 6f6e",
+        "info depth 4 seldepth 8 multipv 1 score cp 57 nodes 2669 pv 3c1e 7i8h",
+        "info depth 5 seldepth 8 multipv 1 score cp 14 nodes 5856 pv 2c2d 4h3h 5c6b 7i6i 1d1e",
+        "info depth 6 seldepth 8 multipv 1 score cp 17 nodes 6468 pv 2c2d 7h8h 1d1e 6h6g",
+        "info depth 7 seldepth 8 multipv 1 score cp 11 nodes 6948 pv 2c2d 8g8f 1d1e 7f7e 7d7e 8f8e 8b8e",
+        "info depth 8 seldepth 10 multipv 1 score cp 7 upperbound nodes 10011 pv 2c2d 8g8f"
+      ],
+      "bestmove": "bestmove 2c2d ponder 8g8f"
+    },
+    {
+      "idx": 2705,
+      "sfen": "sfen l3k2nl/3rgsgb1/n1pspp1p1/1p1p2p1p/p2P5/2P5P/PPBSPPPS1/2G1G2R1/LN2K2NL w P 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 70 nodes 117 pv 4b3a 7g2b+ 3a2b 6e6d 6c6d",
+        "info depth 2 seldepth 6 multipv 1 score cp 70 nodes 334 pv 4b3a 7g2b+ 3a2b 6e6d 6c6d",
+        "info depth 3 seldepth 7 multipv 1 score cp 28 nodes 3450 pv 4b3a 7g2b+ 3a2b",
+        "info depth 4 seldepth 8 multipv 1 score cp 0 nodes 6727 pv 2b7g+ 8i7g 4b3a 9i9h 3d3e 5g5f",
+        "info depth 5 seldepth 7 multipv 1 score cp 0 nodes 7855 pv 2b7g+ 8i7g 4b3a 9i9h 3d3e",
+        "info depth 6 seldepth 8 multipv 1 score cp 7 nodes 8290 pv 2b7g+ 8i7g B*2b B*6i",
+        "info depth 7 seldepth 12 multipv 1 score cp -1 upperbound nodes 10016 pv 2b7g+ 8i7g"
+      ],
+      "bestmove": "bestmove 2b7g+ ponder 8i7g"
+    },
+    {
+      "idx": 2891,
+      "sfen": "sfen l4g1nl/1r1sgbk2/p1np1psp1/2p1p1p1p/1p5P1/2PP1SP1P/PPBSPP3/2G1G2R1/LNK4NL w - 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 147 nodes 75 pv 9a9b 1f1e 1d1e",
+        "info depth 2 seldepth 5 multipv 1 score cp 65 nodes 4779 pv 3b2b 7i6h",
+        "info depth 3 seldepth 6 multipv 1 score cp 22 upperbound nodes 10010 pv 3b2b 4f4e"
+      ],
+      "bestmove": "bestmove 3b2b ponder 4f4e"
+    },
+    {
+      "idx": 3077,
+      "sfen": "sfen l4k1nl/1r1sg1g2/2n1psppb/p1pp1p2p/1p4P2/P1PP1P1PP/1PBSPS3/2G4R1/LNK2G1NL w - 32",
+      "info": [
+        "info depth 1 seldepth 11 multipv 1 score cp 42 nodes 185 pv 4c3d 1f1e 3d3e 1e1d 3e4f 4g4f 1c4f",
+        "info depth 2 seldepth 8 multipv 1 score cp 75 nodes 245 pv 1c3e 2f2e",
+        "info depth 3 seldepth 4 multipv 1 score cp 97 nodes 451 pv 4c3d 8i9g 1c3e",
+        "info depth 4 seldepth 12 multipv 1 score cp 46 nodes 9126 pv 3b3a 1f1e 5c5d 6f6e 6d6e",
+        "info depth 5 seldepth 7 multipv 1 score cp 26 upperbound nodes 10015 pv 3b3a 1f1e"
+      ],
+      "bestmove": "bestmove 3b3a ponder 1f1e"
+    },
+    {
+      "idx": 3263,
+      "sfen": "sfen l4k1nl/1r1sgg3/p1np1p1sp/2p1pbpp1/1p6P/2PPP1P2/PPB1SP1P1/1R4KS1/LN2GG1NL w - 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 32 nodes 61 pv 6b7a 1e1d 1c1d",
+        "info depth 2 seldepth 4 multipv 1 score cp 32 nodes 297 pv 6b7a 1e1d 1c1d",
+        "info depth 3 seldepth 6 multipv 1 score cp 38 nodes 843 pv 6b7a 7g6h",
+        "info depth 4 seldepth 8 multipv 1 score cp 14 nodes 5536 pv 5b5c 9g9f 4a5b",
+        "info depth 5 seldepth 9 multipv 1 score cp 14 nodes 7363 pv 5b5c 5i6i 4a5b 6f6e 5b6a",
+        "info depth 6 seldepth 7 multipv 1 score cp 16 nodes 7825 pv 5b5c 5i6i 4a5b 6f6e 5b6a 5g6f",
+        "info depth 7 seldepth 13 multipv 1 score cp 10 nodes 8862 pv 5b5c 5i6i 4a5b 3f3e 5c6d",
+        "info depth 8 seldepth 13 multipv 1 score cp 10 nodes 10008 pv 5b5c 5i6i 4a5b 3f3e 5c6d"
+      ],
+      "bestmove": "bestmove 5b5c ponder 5i6i"
+    },
+    {
+      "idx": 3449,
+      "sfen": "sfen l4k1nl/1r2g1gb1/p1nspp1p1/2pp1sp1p/1p5P1/2PPPP2P/PPSG1SP2/2G4R1/LNBK3NL w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 177 nodes 77 pv 5c5d 1f1e 1d1e",
+        "info depth 2 seldepth 6 multipv 1 score cp 102 nodes 3889 pv 3b4b 1f1e 8b6b 2e2d",
+        "info depth 3 seldepth 6 multipv 1 score cp 16 nodes 10012 pv 4d3c 2e2d"
+      ],
+      "bestmove": "bestmove 4d3c ponder 2e2d"
+    },
+    {
+      "idx": 3635,
+      "sfen": "sfen l4k1nl/3rgsgb1/p1ns1p1p1/2ppp1pPp/1p7/P1PPPP2P/1PSG2P2/2G2S1R1/LNB1K2NL w - 32",
+      "info": [
+        "info depth 1 seldepth 7 multipv 1 score cp 0 nodes 55 pv 1a1b 2d2c+",
+        "info depth 2 seldepth 7 multipv 1 score cp 16 nodes 503 pv 2b3c 2d2c+",
+        "info depth 3 seldepth 7 multipv 1 score cp 13 nodes 928 pv 2b3c 2h2g",
+        "info depth 4 seldepth 11 multipv 1 score cp 4 nodes 3813 pv 4b5c 9f9e",
+        "info depth 5 seldepth 11 multipv 1 score cp 4 nodes 4485 pv 2b3c 9f9e 5d5e 2d2c+",
+        "info depth 6 seldepth 11 multipv 1 score cp 5 nodes 4972 pv 2b3c 9f9e 5d5e 9i9h 4b5c",
+        "info depth 7 seldepth 13 multipv 1 score cp 0 nodes 6874 pv 4b5c 9f9e 7d7e 2d2c+ 5d5e 2c2b 7e7f 2b1a 5e5f 6g5f",
+        "info depth 8 seldepth 13 multipv 1 score cp 4 nodes 8425 pv 4b5c 2i1g 5d5e 5i4i 9a9b",
+        "info depth 9 seldepth 13 multipv 1 score cp 4 nodes 10004 pv 4b5c 2i1g 5d5e 5i4i 9a9b"
+      ],
+      "bestmove": "bestmove 4b5c ponder 2i1g"
+    },
+    {
+      "idx": 3821,
+      "sfen": "sfen l4ksnl/1r2g1g2/2n1p1bp1/ppppspp1p/6P2/P1PP1P2P/1PBSPS1P1/2GK1GR2/LN5NL w - 32",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 74 nodes 67 pv 2c2d 3e3d",
+        "info depth 2 seldepth 5 multipv 1 score cp 6 nodes 5135 pv 4a5a 4g3f 5b4c",
+        "info depth 3 seldepth 7 multipv 1 score cp 7 nodes 8377 pv 3b2b 7h7i",
+        "info depth 4 seldepth 6 multipv 1 score cp -4 upperbound nodes 10001 pv 3b2b 8i9g"
+      ],
+      "bestmove": "bestmove 3b2b ponder 8i9g"
+    },
+    {
+      "idx": 4007,
+      "sfen": "sfen l5snl/1r1gk1gb1/p1nspp1pp/3p5/1pP1P1pP1/5S2P/PP3P3/1BGSG2R1/LN2K2NL w P2p 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 103 nodes 91 pv 5c5d 4f3e 5d5e",
+        "info depth 2 seldepth 5 multipv 1 score cp 65 nodes 3009 pv 8b8d 2h1h",
+        "info depth 3 seldepth 5 multipv 1 score cp 78 nodes 3707 pv 5b4b 4f5g",
+        "info depth 4 seldepth 10 multipv 1 score cp 64 nodes 4018 pv 5b4b 5h6g 8b8d",
+        "info depth 5 seldepth 7 multipv 1 score cp 66 nodes 4210 pv 5b4b P*3d",
+        "info depth 6 seldepth 11 multipv 1 score cp 27 upperbound nodes 10026 pv 5b4b P*3d"
+      ],
+      "bestmove": "bestmove 5b4b ponder P*3d"
+    },
+    {
+      "idx": 4194,
+      "sfen": "sfen l6nl/1r1sg1kb1/p1np1gsp1/1pp1ppp1p/7P1/P1PPP1P1P/1PSG1P3/2G2S1R1/LNBK3NL w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 164 nodes 55 pv 3b4b 7i9g 4b3b",
+        "info depth 2 seldepth 4 multipv 1 score cp 148 nodes 922 pv 3b4b 1f1e 1d1e",
+        "info depth 3 seldepth 8 multipv 1 score cp 26 nodes 10010 pv 3b4b 1f1e 7c6e 8g8f 6e7g 6g7g"
+      ],
+      "bestmove": "bestmove 3b4b ponder 1f1e"
+    },
+    {
+      "idx": 4380,
+      "sfen": "sfen l6nl/1rsgksg2/2n2pbpp/1pp1p1p2/p2p3PP/2PPP1P2/PPBSSP3/2G4R1/LNK2G1NL w - 32",
+      "info": [
+        "info depth 1 seldepth 15 multipv 1 score cp 130 nodes 521 pv 5b4a 6f6e",
+        "info depth 2 seldepth 4 multipv 1 score cp 130 nodes 785 pv 5b4a 6f6e",
+        "info depth 3 seldepth 5 multipv 1 score cp 27 nodes 6906 pv 5b4a 6f6e 7b6a",
+        "info depth 4 seldepth 7 multipv 1 score cp 6 upperbound nodes 10021 pv 5b4a 8g8f"
+      ],
+      "bestmove": "bestmove 5b4a ponder 8g8f"
+    },
+    {
+      "idx": 4566,
+      "sfen": "sfen ln1g1grnl/3k3b1/ppspp1Pp1/5Ss1p/2p3p2/P1P6/1P1PPP1PP/1BGKG1R2/LNS4NL w p 32",
+      "info": [
+        "info depth 1 seldepth 7 multipv 1 score cp 46 nodes 513 pv 5c5d 4d3e 3d3e 7f7e 2a3c",
+        "info depth 2 seldepth 7 multipv 1 score cp 46 nodes 830 pv 5c5d 4d3e 3d3e 7f7e 2a3c",
+        "info depth 3 seldepth 7 multipv 1 score cp 15 nodes 6627 pv P*4e 4d5c+ 6b5c",
+        "info depth 4 seldepth 6 multipv 1 score cp 4 upperbound nodes 10037 pv P*4e 4d5c+"
+      ],
+      "bestmove": "bestmove P*4e ponder 4d5c+"
+    },
+    {
+      "idx": 4752,
+      "sfen": "sfen ln1g1k1nl/1r3sg2/5pbpp/p1pps1p2/1p2p1PPP/P1P2P3/1PSPP1N2/1BG1G1SR1/LN1K4L w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 75 nodes 47 pv 3b2b 3e3d",
+        "info depth 2 seldepth 4 multipv 1 score cp 40 nodes 2282 pv 3b2b 8i9g 3d3e",
+        "info depth 3 seldepth 4 multipv 1 score cp 40 nodes 2568 pv 3b2b 8i9g 3d3e",
+        "info depth 4 seldepth 8 multipv 1 score cp 6 nodes 6725 pv 3c1e 3h2g 1e3g+",
+        "info depth 5 seldepth 9 multipv 1 score cp 1 nodes 7849 pv 3c1e 8i9g 8e8f 7g8f 8b8f 8g8f 3d3e 1i1e",
+        "info depth 6 seldepth 10 multipv 1 score cp -1 nodes 9019 pv 3c1e 8i9g 4b3c 1i1e 8a7c 3e3d",
+        "info depth 7 seldepth 10 multipv 1 score cp -1 nodes 10008 pv 3c1e 8i9g 4b3c 1i1e 8a7c 3e3d"
+      ],
+      "bestmove": "bestmove 3c1e ponder 8i9g"
+    },
+    {
+      "idx": 4938,
+      "sfen": "sfen ln1g1k1nl/1rs2sgb1/p1p1pp1p1/3p2p1p/9/3PP4/PSP1BPP1P/2G1GS1R1/LN2K2NL w 3P 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 87 nodes 74 pv 2b1c 5g1c+ 2a1c",
+        "info depth 2 seldepth 4 multipv 1 score cp -18 nodes 4580 pv 4a5b 9i9h",
+        "info depth 3 seldepth 4 multipv 1 score cp 6 nodes 5370 pv 4a5a 7h8h",
+        "info depth 4 seldepth 8 multipv 1 score cp 1 nodes 9105 pv 4a5a 6f6e",
+        "info depth 5 seldepth 9 multipv 1 score cp -10 upperbound nodes 10011 pv 4a5a 5i4i"
+      ],
+      "bestmove": "bestmove 4a5a ponder 5i4i"
+    },
+    {
+      "idx": 5124,
+      "sfen": "sfen ln1g1kbnl/1r1s2gs1/p1pppp1pp/6p2/8P/P2P1PPP1/1P1SPS3/1BG1G2R1/LN2K2NL w 2p 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 96 nodes 75 pv 5c5d 1e1d 1c1d",
+        "info depth 2 seldepth 6 multipv 1 score cp 103 nodes 662 pv 4a5a 2f2e",
+        "info depth 3 seldepth 7 multipv 1 score cp 86 nodes 3092 pv 6b5a 1i1g",
+        "info depth 4 seldepth 6 multipv 1 score cp 48 upperbound nodes 10003 pv 6b5a 1e1d"
+      ],
+      "bestmove": "bestmove 6b5a ponder 1e1d"
+    },
+    {
+      "idx": 5310,
+      "sfen": "sfen ln1g2k2/3r1sgbl/p3pp1pn/1ppps1p1p/7P1/2PPG1P1P/PP1SPP2N/1BG2S1R1/LN2K3L w - 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 38 nodes 87 pv 7d7e 7f7e",
+        "info depth 2 seldepth 5 multipv 1 score cp 28 nodes 783 pv 3b3c 1f1e 3a2a 1e1d",
+        "info depth 3 seldepth 6 multipv 1 score cp 37 nodes 1241 pv 4b5a 1f1e",
+        "info depth 4 seldepth 7 multipv 1 score cp 35 nodes 4119 pv 2b3c 5i5h",
+        "info depth 5 seldepth 9 multipv 1 score cp 28 nodes 5625 pv 2b4d 8h7i",
+        "info depth 6 seldepth 11 multipv 1 score cp 13 upperbound nodes 10009 pv 2b4d 2e2d"
+      ],
+      "bestmove": "bestmove 2b4d ponder 2e2d"
+    },
+    {
+      "idx": 5496,
+      "sfen": "sfen ln1g2s1l/2sk2g2/1pppp3n/5bp1p/p8/2PP1r1P1/PPB1P1P1P/2S1GS1R1/LNKG3NL w P2p 32",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 112 nodes 112 pv 4d2f 2h2f 4f2f",
+        "info depth 2 seldepth 4 multipv 1 score cp 117 nodes 178 pv 3a2b 2f2e",
+        "info depth 3 seldepth 7 multipv 1 score cp 126 nodes 769 pv 3b2b 2f2e",
+        "info depth 4 seldepth 7 multipv 1 score cp 88 upperbound nodes 10012 pv 3b2b 7g5i"
+      ],
+      "bestmove": "bestmove 3b2b ponder 7g5i"
+    },
+    {
+      "idx": 5682,
+      "sfen": "sfen ln1g2snl/2s1k1g2/p2ppppPb/2p5p/9/P1r3PR1/3PPPN1P/1BG1KS3/LNS2G2L w P3p 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp -14 nodes 99 pv 3a2b 2c2b+",
+        "info depth 2 seldepth 6 multipv 1 score cp -8 nodes 305 pv 5b5a 1g1f",
+        "info depth 3 seldepth 6 multipv 1 score cp -4 nodes 443 pv 7b8c 1g1f",
+        "info depth 4 seldepth 5 multipv 1 score cp 0 nodes 763 pv 7b8c 3g2e",
+        "info depth 5 seldepth 13 multipv 1 score cp 23 nodes 1827 pv 5b5a 9i9g",
+        "info depth 6 seldepth 10 multipv 1 score cp 61 nodes 8457 pv 5b5a 7h7g P*2d",
+        "info depth 7 seldepth 8 multipv 1 score cp 32 nodes 9462 pv 5b5a 7h7g P*2d 4i3i 9c9d",
+        "info depth 8 seldepth 8 multipv 1 score cp 32 nodes 10001 pv 5b5a 7h7g P*2d 4i3i 9c9d"
+      ],
+      "bestmove": "bestmove 5b5a ponder 7h7g"
+    },
+    {
+      "idx": 5868,
+      "sfen": "sfen ln1g3nl/1ks1gsr2/1ppp2bp1/4ppp1p/p2P5/2P1PSPP1/PP1S1P2P/1BKGG1R2/LN5NL w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 112 nodes 65 pv 6c6d 1g1f 6d6e",
+        "info depth 2 seldepth 4 multipv 1 score cp 112 nodes 263 pv 6c6d 1g1f 6d6e",
+        "info depth 3 seldepth 6 multipv 1 score cp 11 nodes 6813 pv 6a6b 7h7i",
+        "info depth 4 seldepth 8 multipv 1 score cp 12 nodes 10010 pv 5b5c 9i9h",
+        "info depth 5 seldepth 8 multipv 1 score cp 12 nodes 10013 pv 5b5c 9i9h"
+      ],
+      "bestmove": "bestmove 5b5c ponder 9i9h"
+    },
+    {
+      "idx": 6054,
+      "sfen": "sfen ln1g3nl/1r3kgs1/1pp1pp1p1/p2ps1P1p/9/P1P1PS1PP/1PSP1P3/7R1/LN1GKG1NL w Bbp 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 154 nodes 139 pv B*4e 4f4e 5d4e",
+        "info depth 2 seldepth 4 multipv 1 score cp 186 nodes 271 pv B*4a 2f2e",
+        "info depth 3 seldepth 6 multipv 1 score cp 140 upperbound nodes 10001 pv B*4a 1f1e"
+      ],
+      "bestmove": "bestmove B*4a ponder 1f1e"
+    },
+    {
+      "idx": 6241,
+      "sfen": "sfen ln1g3nl/2skrg3/2pps1bpp/1p2p1p2/p8/1GP2SPP1/PPNPP3P/1BKSG1R2/L6NL w Pp 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 54 nodes 68 pv 7b8c 1g1f",
+        "info depth 2 seldepth 7 multipv 1 score cp 14 nodes 3103 pv 3c2d 7h8i",
+        "info depth 3 seldepth 5 multipv 1 score cp 25 nodes 3559 pv 7b8c 7h8i",
+        "info depth 4 seldepth 7 multipv 1 score cp 15 nodes 4712 pv 6a5a 7h7i",
+        "info depth 5 seldepth 6 multipv 1 score cp 5 nodes 5000 pv 6a5a 7h7i 7c7d 3f3e",
+        "info depth 6 seldepth 9 multipv 1 score cp 11 nodes 5968 pv 7b8c 3f3e 7c7d 7h7i",
+        "info depth 7 seldepth 9 multipv 1 score cp 1 upperbound nodes 10018 pv 7b8c 3f3e"
+      ],
+      "bestmove": "bestmove 7b8c ponder 3f3e"
+    },
+    {
+      "idx": 6427,
+      "sfen": "sfen ln1gk1bnl/1r4g2/p2p1s1p1/1sP1ppp1p/Pp7/2SP1P2P/1PB1PSPP1/2G1G2R1/LN2K2NL w P 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 94 nodes 78 pv 8b4b 2g2f",
+        "info depth 2 seldepth 5 multipv 1 score cp 112 nodes 1190 pv 5a6b 3g3f",
+        "info depth 3 seldepth 5 multipv 1 score cp 97 nodes 2693 pv 5a6b 2g2f",
+        "info depth 4 seldepth 8 multipv 1 score cp 88 nodes 3996 pv 5a6b 2h1h 8d7e",
+        "info depth 5 seldepth 8 multipv 1 score cp 66 upperbound nodes 10007 pv 5a6b 2g2f"
+      ],
+      "bestmove": "bestmove 5a6b ponder 2g2f"
+    },
+    {
+      "idx": 6613,
+      "sfen": "sfen ln1gk1snl/3s2g+b1/2pppp1pp/pp4RP1/9/PPP4R1/3PPPP1P/2G6/LNS1KGSNL w Pb 32",
+      "info": [
+        "info depth 1 seldepth 13 multipv 1 score cp 61 nodes 1003 pv B*9b 3d8d 2b9i",
+        "info depth 2 seldepth 11 multipv 1 score cp 66 nodes 1346 pv B*9c 1g1f",
+        "info depth 3 seldepth 9 multipv 1 score cp 46 upperbound nodes 10020 pv B*9c 9i9g"
+      ],
+      "bestmove": "bestmove B*9c ponder 9i9g"
+    },
+    {
+      "idx": 6799,
+      "sfen": "sfen ln1gk2nl/1r1s2g2/p2p1psp1/2pbp1p1p/7P1/P1PP2P1P/1P2PPN2/1BGSG1SR1/LN1K4L w p 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 186 nodes 56 pv 6b5c 1f1e 1d1e",
+        "info depth 2 seldepth 4 multipv 1 score cp 90 nodes 3723 pv 6b5c 3h2g 6d3g+",
+        "info depth 3 seldepth 6 multipv 1 score cp 148 nodes 4794 pv 6a7a 1i1h",
+        "info depth 4 seldepth 6 multipv 1 score cp 135 nodes 5044 pv 6a7a 6f6e 5a6a",
+        "info depth 5 seldepth 8 multipv 1 score cp 117 nodes 7268 pv 6a7a 6f6e 5a6a 8h3c+ 3b3c",
+        "info depth 6 seldepth 7 multipv 1 score cp 107 upperbound nodes 10015 pv 6a7a 6f6e"
+      ],
+      "bestmove": "bestmove 6a7a ponder 6f6e"
+    },
+    {
+      "idx": 6985,
+      "sfen": "sfen ln1gk2nl/1r4g2/2p2sbp1/p2pspp1p/1p7/P1P1S1PPP/1PBP1P3/2GSG2R1/LN1K3NL w Pp 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp -7 nodes 79 pv 1a1b 2f2e",
+        "info depth 2 seldepth 5 multipv 1 score cp -2 nodes 155 pv 5a5b 2f2e",
+        "info depth 3 seldepth 4 multipv 1 score cp 16 nodes 553 pv 8b6b 5f5e",
+        "info depth 4 seldepth 7 multipv 1 score cp 22 nodes 1413 pv 5a5b 4g4f",
+        "info depth 5 seldepth 11 multipv 1 score cp 20 nodes 4887 pv 8b8d P*5e",
+        "info depth 6 seldepth 7 multipv 1 score cp 20 nodes 5181 pv 8b8d P*5e 5a6b 5e5d 8d8b",
+        "info depth 7 seldepth 8 multipv 1 score cp 11 upperbound nodes 10040 pv 8b8d 5f5e"
+      ],
+      "bestmove": "bestmove 8b8d ponder 5f5e"
+    },
+    {
+      "idx": 7171,
+      "sfen": "sfen ln1gk2nl/1r5g1/2ppss1p1/p3pbP1p/1p3p1P1/2PB5/PP1PPPS1P/2G1G2R1/LNSK3NL w P 32",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 86 nodes 159 pv 4d3e 6f2b+ 8b2b",
+        "info depth 2 seldepth 5 multipv 1 score cp 95 nodes 263 pv 6a7a 1g1f",
+        "info depth 3 seldepth 8 multipv 1 score cp 35 upperbound nodes 10034 pv 6a7a 2e2d"
+      ],
+      "bestmove": "bestmove 6a7a ponder 2e2d"
+    },
+    {
+      "idx": 7357,
+      "sfen": "sfen ln1gk2nl/3s1sg2/2pp2bp1/4ppp1p/P8/2r2PPPP/1P1PPS3/1BG1G2R1/LNSK3NL w P2p 32",
+      "info": [
+        "info depth 1 seldepth 9 multipv 1 score cp -14 nodes 127 pv 7f7e 2f2e 9a9e",
+        "info depth 2 seldepth 5 multipv 1 score cp -8 nodes 190 pv 1a1b 2f2e",
+        "info depth 3 seldepth 6 multipv 1 score cp 45 nodes 421 pv P*9d 8h4d 9d9e 4d3c+ 4b3c",
+        "info depth 4 seldepth 7 multipv 1 score cp 65 nodes 4938 pv 3c2d P*7g",
+        "info depth 5 seldepth 7 multipv 1 score cp 41 nodes 5833 pv 7f7h+ 7i7h G*7a R*1h",
+        "info depth 6 seldepth 10 multipv 1 score cp 22 nodes 10006 pv 6a5b 3f3e 5a6a 3e3d"
+      ],
+      "bestmove": "bestmove 6a5b ponder 3f3e"
+    },
+    {
+      "idx": 7543,
+      "sfen": "sfen ln1gk3l/1rs2sg2/2p1ppnp1/p2R2p2/8P/1PP2P3/P1N1P1PPp/2G2K3/L1S2GSNL w B3Pb 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 43 nodes 186 pv B*1c 6d6a+ 7b6a 2i1g 1c4f",
+        "info depth 2 seldepth 6 multipv 1 score cp 43 nodes 725 pv B*1c 6d6a+ 7b6a 2i1g 1c4f",
+        "info depth 3 seldepth 6 multipv 1 score cp -3 nodes 7677 pv B*5i 4h5h",
+        "info depth 4 seldepth 11 multipv 1 score cp -6 upperbound nodes 10001 pv B*5i 4i5i"
+      ],
+      "bestmove": "bestmove B*5i ponder 4i5i"
+    },
+    {
+      "idx": 7729,
+      "sfen": "sfen ln1k2snl/2s1g1gb1/1Pp1pppp1/3p4p/P6P1/LrP3P2/3PPPNRP/1BGK2S2/1NS2G2L w Pp 32",
+      "info": [
+        "info depth 1 seldepth 10 multipv 1 score cp 178 nodes 237 pv 6a6b 1g1f",
+        "info depth 2 seldepth 8 multipv 1 score cp 178 nodes 439 pv 6a6b 2e2d 2c2d 2g2d 8f9f 2d6d 7b6c",
+        "info depth 3 seldepth 8 multipv 1 score cp 97 upperbound nodes 10011 pv 6a6b 6h5h"
+      ],
+      "bestmove": "bestmove 6a6b ponder 6h5h"
+    },
+    {
+      "idx": 7915,
+      "sfen": "sfen ln2g2nl/1r4gk1/2spppsp1/p1p3p1p/1p5P1/P1PPSP2P/1PS1P1P2/2G1G2R1/LN1K3NL w Bb 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 155 nodes 116 pv B*8c 1f1e 1d1e",
+        "info depth 2 seldepth 4 multipv 1 score cp 155 nodes 763 pv B*8c 1f1e 1d1e",
+        "info depth 3 seldepth 4 multipv 1 score cp 11 upperbound nodes 10008 pv B*8c 8g8f"
+      ],
+      "bestmove": "bestmove B*8c ponder 8g8f"
+    },
+    {
+      "idx": 8101,
+      "sfen": "sfen ln2k1b1l/1r1sg4/3ppgnpp/p1p2pps1/1p3P2P/P1P3P2/1PBPP1N2/2GSGS1R1/LN2K3L w p 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 64 nodes 88 pv 8e8f 8g8f 4d4e",
+        "info depth 2 seldepth 4 multipv 1 score cp 64 nodes 251 pv 8e8f 8g8f 4d4e",
+        "info depth 3 seldepth 14 multipv 1 score cp 34 nodes 3415 pv 5a6a 5i6i",
+        "info depth 4 seldepth 13 multipv 1 score cp 36 nodes 4930 pv 5a6a 7g8h",
+        "info depth 5 seldepth 10 multipv 1 score cp 50 nodes 6026 pv 5a6a 7g5e",
+        "info depth 6 seldepth 11 multipv 1 score cp 31 upperbound nodes 10016 pv 5a6a 9f9e"
+      ],
+      "bestmove": "bestmove 5a6a ponder 9f9e"
+    },
+    {
+      "idx": 8288,
+      "sfen": "sfen ln2k1bnl/1r2g1g2/p1sp1pspp/2p1p1S2/3P5/1PP2PP2/P1BSP2PP/2G2G1R1/LN2K2NL w 2P 32",
+      "info": [
+        "info depth 1 seldepth 10 multipv 1 score cp 77 nodes 479 pv 5a4b 1g1f 3c3d 7g1a+ 8b8f 1a2a 8f8i+ 5i5h",
+        "info depth 2 seldepth 11 multipv 1 score cp 72 nodes 2593 pv 5a4b 5g5f",
+        "info depth 3 seldepth 7 multipv 1 score cp 78 nodes 3396 pv 5a6a 3f3e",
+        "info depth 4 seldepth 11 multipv 1 score cp 52 nodes 8644 pv 5a6a 3d4e 7d7e 7f7e",
+        "info depth 5 seldepth 9 multipv 1 score cp 61 nodes 9072 pv 5a6a 3d4e 7d7e 5i4i 7e7f",
+        "info depth 6 seldepth 15 multipv 1 score cp 52 upperbound nodes 10013 pv 5a6a 4h4g"
+      ],
+      "bestmove": "bestmove 5a6a ponder 4h4g"
+    },
+    {
+      "idx": 8474,
+      "sfen": "sfen ln2k1snl/1r2g1gb1/3spp1p1/2pp2p1P/pp4P1p/2P4R1/PP1PPPS2/1BGKG4/LNS4NL w p 32",
+      "info": [
+        "info depth 1 seldepth 9 multipv 1 score cp 40 nodes 341 pv 9a9c 2f2c+ 2b8h+ 7h8h 3d3e 2c2a 1a1d",
+        "info depth 2 seldepth 8 multipv 1 score cp 40 nodes 705 pv 9a9c 2f2c+ 2b8h+ 7h8h 3d3e 2c2a 1a1d",
+        "info depth 3 seldepth 11 multipv 1 score cp -13 nodes 10022 pv 9a9c 2f2c+ 3b2c 8h2b+"
+      ],
+      "bestmove": "bestmove 9a9c ponder 2f2c+"
+    },
+    {
+      "idx": 8660,
+      "sfen": "sfen ln2k2nl/1r1g2gs1/p1sp1pbp1/2p1p1p1p/1pP4P1/P2P2P1P/1PBSPPS2/2G2G1R1/LN2K2NL w - 32",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 131 nodes 93 pv 1d1e 3f3e 1e1f 7e7d 3d3e",
+        "info depth 2 seldepth 7 multipv 1 score cp 131 nodes 268 pv 1d1e 3f3e 1e1f 7e7d 3d3e",
+        "info depth 3 seldepth 7 multipv 1 score cp 43 nodes 6864 pv 1d1e 5i4i 1e1f",
+        "info depth 4 seldepth 10 multipv 1 score cp 27 upperbound nodes 10016 pv 1d1e 5i4i"
+      ],
+      "bestmove": "bestmove 1d1e ponder 5i4i"
+    },
+    {
+      "idx": 8846,
+      "sfen": "sfen ln2k2nl/1r1sg1g2/3p1psp1/2pbp1p1p/pp5P1/2PP2P1P/PP1SPPN2/2GBGS3/LN1K3RL w - 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 76 nodes 98 pv 5a6a 2e2d 3c2d",
+        "info depth 2 seldepth 6 multipv 1 score cp 74 nodes 3060 pv 5a6a 2i2g",
+        "info depth 3 seldepth 4 multipv 1 score cp 61 nodes 3959 pv 5a6a 6h5i",
+        "info depth 4 seldepth 7 multipv 1 score cp 45 nodes 7321 pv 6b5c 6h7g 8b6b",
+        "info depth 5 seldepth 6 multipv 1 score cp 44 nodes 8081 pv 6b5c 6h7g 8b6b 6i6h",
+        "info depth 6 seldepth 8 multipv 1 score cp 34 upperbound nodes 10012 pv 6b5c 5g5f"
+      ],
+      "bestmove": "bestmove 6b5c ponder 5g5f"
+    },
+    {
+      "idx": 9032,
+      "sfen": "sfen ln2k2nl/1r1sg1gb1/3p1p3/p1p1ps1pp/1p4p2/2PSPS3/PP1P1P2P/2G4R1/LNBK1G1NL w 2p 32",
+      "info": [
+        "info depth 1 seldepth 11 multipv 1 score cp -42 nodes 198 pv 8e8f 8g8f 8b8f",
+        "info depth 2 seldepth 6 multipv 1 score cp -36 nodes 471 pv 3b3c 4f3e",
+        "info depth 3 seldepth 6 multipv 1 score cp -35 nodes 1305 pv 3b3c 1g1f",
+        "info depth 4 seldepth 7 multipv 1 score cp -52 nodes 6527 pv 5a4a 6f6e 6b5a 6e5d",
+        "info depth 5 seldepth 9 multipv 1 score cp -50 nodes 7164 pv 3b3c 6f6e 5a4a",
+        "info depth 6 seldepth 8 multipv 1 score cp -48 upperbound nodes 10032 pv 3b3c 2h4h"
+      ],
+      "bestmove": "bestmove 3b3c ponder 2h4h"
+    },
+    {
+      "idx": 9218,
+      "sfen": "sfen ln2k2nl/1r1sgsg2/3p5/pppbpppRp/9/P1P1PBP1P/1PSP1P3/2G2S3/LN2KG1NL w Pp 32",
+      "info": [
+        "info depth 1 seldepth 11 multipv 1 score cp 56 nodes 280 pv P*2c 4f6d 6c6d 2d3d",
+        "info depth 2 seldepth 5 multipv 1 score cp 56 nodes 832 pv P*2c 4f6d 6c6d 2d3d",
+        "info depth 3 seldepth 12 multipv 1 score cp 18 nodes 9879 pv P*2b 4f6d",
+        "info depth 4 seldepth 7 multipv 1 score cp 23 upperbound nodes 10008 pv P*2b 2d3d"
+      ],
+      "bestmove": "bestmove P*2b ponder 2d3d"
+    },
+    {
+      "idx": 9404,
+      "sfen": "sfen ln2k2nl/1r2g1g2/3spsbp1/p1pp1pp1p/1p5P1/P1PPPPP1P/1P4N2/2GBGS1R1/LNSK4L w - 32",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 161 nodes 73 pv 5a6b 1f1e 1d1e",
+        "info depth 2 seldepth 7 multipv 1 score cp 91 nodes 5199 pv 5a4a 4h4g",
+        "info depth 3 seldepth 7 multipv 1 score cp 43 nodes 9797 pv 3c2d 2e2d",
+        "info depth 4 seldepth 7 multipv 1 score cp 37 upperbound nodes 10000 pv 3c2d 5h4g"
+      ],
+      "bestmove": "bestmove 3c2d ponder 5h4g"
+    },
+    {
+      "idx": 9590,
+      "sfen": "sfen ln2k2nl/1r2g1gb1/p2p1sp2/2ps1p1pp/1p2p4/P1PP2P1P/1PB1PPN2/1SG1GS1R1/LNK5L w p 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp -11 nodes 87 pv 5a4a 2h2d",
+        "info depth 2 seldepth 5 multipv 1 score cp 1 nodes 370 pv 4c5d 8i9g",
+        "info depth 3 seldepth 5 multipv 1 score cp -16 nodes 753 pv 8b6b 8h9g",
+        "info depth 4 seldepth 5 multipv 1 score cp -22 nodes 1019 pv 4c5d 8i9g",
+        "info depth 5 seldepth 8 multipv 1 score cp -22 nodes 3766 pv 4d4e 7g9e 5b6b 9e6b+ 5a4b",
+        "info depth 6 seldepth 8 multipv 1 score cp -8 nodes 7374 pv 3b4b 2h2i 6d5c 9f9e",
+        "info depth 7 seldepth 10 multipv 1 score cp -8 nodes 9051 pv 3b2c 2h2i 2c3d 3f3e 2a1c 3e3d",
+        "info depth 8 seldepth 10 multipv 1 score cp -8 nodes 10004 pv 3b2c 2h2i 2c3d 3f3e 2a1c 3e3d"
+      ],
+      "bestmove": "bestmove 3b2c ponder 2h2i"
+    },
+    {
+      "idx": 9776,
+      "sfen": "sfen ln2k2nl/1r2gsgb1/2spp2p1/p1p2Bp1p/5P3/P1P3PP1/3PPSN1P/2GSKG3/LN5RL w 2Pp 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 21 nodes 66 pv 1d1e 1g1f",
+        "info depth 2 seldepth 5 multipv 1 score cp 44 nodes 500 pv 8b8d 1g1f",
+        "info depth 3 seldepth 5 multipv 1 score cp 53 nodes 572 pv 8b8d 1g1f",
+        "info depth 4 seldepth 5 multipv 1 score cp 184 nodes 828 pv 8b8g+ 7h8g",
+        "info depth 5 seldepth 9 multipv 1 score cp 33 nodes 8277 pv P*8h P*8e 8b8e",
+        "info depth 6 seldepth 7 multipv 1 score cp 47 upperbound nodes 10005 pv P*8h P*8e"
+      ],
+      "bestmove": "bestmove P*8h ponder P*8e"
+    },
+    {
+      "idx": 9962,
+      "sfen": "sfen ln2k2nl/2g3g1r/3s1psp1/ppppp1p1p/5P3/P1P1P1PPP/1PBP1S3/1SGK1G1R1/LN5NL w b 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 105 nodes 117 pv 9a9c 2f2e",
+        "info depth 2 seldepth 6 multipv 1 score cp 111 nodes 217 pv 5a6a 2f2e",
+        "info depth 3 seldepth 4 multipv 1 score cp 84 nodes 1491 pv B*9b 9i9h",
+        "info depth 4 seldepth 10 multipv 1 score cp 0 nodes 8468 pv 9d9e 2f2e 3b4b",
+        "info depth 5 seldepth 10 multipv 1 score cp -2 upperbound nodes 10019 pv 9d9e 6h7i"
+      ],
+      "bestmove": "bestmove 9d9e ponder 6h7i"
+    },
+    {
+      "idx": 10148,
+      "sfen": "sfen ln2k2nl/3sg1g2/pr3sbp1/2ppppp1p/Pp5P1/2PP1PP1P/1P2P1N2/1BGSKGS2/LN5RL w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 156 nodes 52 pv 5a6a 1f1e 1d1e",
+        "info depth 2 seldepth 4 multipv 1 score cp 156 nodes 104 pv 5a6a 1f1e 1d1e",
+        "info depth 3 seldepth 7 multipv 1 score cp 68 nodes 2009 pv 6b7c 3f3e 5a6b",
+        "info depth 4 seldepth 8 multipv 1 score cp 18 nodes 6464 pv 5b5c 3h4g",
+        "info depth 5 seldepth 8 multipv 1 score cp 1 upperbound nodes 10010 pv 5b5c 2i2f"
+      ],
+      "bestmove": "bestmove 5b5c ponder 2i2f"
+    },
+    {
+      "idx": 10335,
+      "sfen": "sfen ln2k3l/1r2g1g2/p1ppss+Bpn/4p1p1p/1p1P1p1P1/P1P1P3P/1P3RP2/2GSG4/LN2K1SNL w Bp 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp -14 nodes 49 pv 3b4b 3c2c",
+        "info depth 2 seldepth 4 multipv 1 score cp -14 nodes 86 pv 3b4b 3c2c",
+        "info depth 3 seldepth 7 multipv 1 score cp -32 nodes 617 pv 5a6a 3c6f",
+        "info depth 4 seldepth 7 multipv 1 score cp -23 nodes 1105 pv 5a6a 5h6g",
+        "info depth 5 seldepth 13 multipv 1 score cp -21 nodes 2786 pv 5a6a 5h6g 9c9d",
+        "info depth 6 seldepth 10 multipv 1 score cp -22 nodes 6063 pv 5a6a 7h6g 7c7d",
+        "info depth 7 seldepth 9 multipv 1 score cp -23 nodes 6760 pv 5a6a 7h6g 5c4d",
+        "info depth 8 seldepth 9 multipv 1 score cp -23 nodes 10005 pv 5a6a 7h6g 5c4d"
+      ],
+      "bestmove": "bestmove 5a6a ponder 7h6g"
+    },
+    {
+      "idx": 10521,
+      "sfen": "sfen ln2kg1nl/3sgs1b1/1r3p1p1/p1ppp1p1p/9/PPPPPSPPP/1pBS1P3/2G4R1/LN2KG1NL w - 32",
+      "info": [
+        "info depth 1 seldepth 3 multipv 1 score cp -14 nodes 67 pv 8c8f 7g8f",
+        "info depth 2 seldepth 3 multipv 1 score cp -14 nodes 196 pv 8c8f 7g8f",
+        "info depth 3 seldepth 7 multipv 1 score cp 37 nodes 381 pv 8g8h+ 7g8h 8c8f",
+        "info depth 4 seldepth 5 multipv 1 score cp 33 nodes 1082 pv 5a6a 7g6h",
+        "info depth 5 seldepth 9 multipv 1 score cp -43 nodes 9231 pv 8g8h+ 5i4h 8c5c 7h8h",
+        "info depth 6 seldepth 9 multipv 1 score cp -43 nodes 10113 pv 8g8h+ 5i4h 8c5c 7h8h"
+      ],
+      "bestmove": "bestmove 8g8h+ ponder 5i4h"
+    },
+    {
+      "idx": 10707,
+      "sfen": "sfen ln3g1nl/1rs1gk3/4ppspp/p1pp2p2/8P/P1P2PPP1/1PSPPS3/1G2G2R1/LN2K2NL w Bbp 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 184 nodes 105 pv 3c2b 1e1d 1c1d",
+        "info depth 2 seldepth 10 multipv 1 score cp 71 nodes 5709 pv B*5d B*2e",
+        "info depth 3 seldepth 4 multipv 1 score cp 65 upperbound nodes 10003 pv B*5d 1e1d"
+      ],
+      "bestmove": "bestmove B*5d ponder 1e1d"
+    },
+    {
+      "idx": 10893,
+      "sfen": "sfen ln3gknl/4g1sb1/3ps2pp/prp1p1p2/1p1P1p2P/P1PSP4/1PB2PPP1/2GR2S2/LN3GKNL w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 80 nodes 63 pv 8d8b 1e1d 1c1d",
+        "info depth 2 seldepth 4 multipv 1 score cp 55 nodes 1506 pv 5c4b 7h8h",
+        "info depth 3 seldepth 7 multipv 1 score cp 35 nodes 5617 pv 8d8c 7h8h",
+        "info depth 4 seldepth 8 multipv 1 score cp 37 nodes 6469 pv 3b4c 7h8h",
+        "info depth 5 seldepth 8 multipv 1 score cp 28 nodes 9160 pv 9d9e 6f5g 9a9c 6h6i",
+        "info depth 6 seldepth 10 multipv 1 score cp 26 nodes 9632 pv 9d9e 6f5g 9a9d 6h6g",
+        "info depth 7 seldepth 10 multipv 1 score cp 26 nodes 10011 pv 9d9e 6f5g 9a9d 6h6g"
+      ],
+      "bestmove": "bestmove 9d9e ponder 6f5g"
+    },
+    {
+      "idx": 11079,
+      "sfen": "sfen ln3k1nl/1r1sg1g2/3p1sbpp/2p1ppp2/Pp5P1/2PP1PP1P/1P2PS3/1BGSG2R1/LN1K3NL w P 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 48 nodes 50 pv 6b5c 1f1e",
+        "info depth 2 seldepth 5 multipv 1 score cp 52 nodes 236 pv 4a4b 1f1e",
+        "info depth 3 seldepth 5 multipv 1 score cp 63 nodes 346 pv 3b2b 1f1e",
+        "info depth 4 seldepth 8 multipv 1 score cp 17 nodes 6608 pv 4a5a 5g5f",
+        "info depth 5 seldepth 6 multipv 1 score cp 26 nodes 6795 pv 4a5a 5g5f 5a6a 6h5g",
+        "info depth 6 seldepth 9 multipv 1 score cp 13 upperbound nodes 10009 pv 4a5a 5g5f"
+      ],
+      "bestmove": "bestmove 4a5a ponder 5g5f"
+    },
+    {
+      "idx": 11265,
+      "sfen": "sfen ln3k1nl/1r1sg2b1/3p1gsp1/p1p1ppp1p/1p7/P1PPPPPPP/1PBG2N2/1S2GS1R1/LN1K4L w - 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 76 nodes 82 pv 5b4b 2f2e",
+        "info depth 2 seldepth 6 multipv 1 score cp 76 nodes 424 pv 8b9b 2f2e 5b4b 4f4e",
+        "info depth 3 seldepth 6 multipv 1 score cp 81 nodes 1709 pv 4d4e 3g4e",
+        "info depth 4 seldepth 7 multipv 1 score cp 43 upperbound nodes 10001 pv 4d4e 4f4e"
+      ],
+      "bestmove": "bestmove 4d4e ponder 4f4e"
+    },
+    {
+      "idx": 11451,
+      "sfen": "sfen ln3k1nl/1r2g1g2/2pspsbp1/p2p1pp1p/1p5P1/P1PPPPP1P/1PBS2NR1/2G1G4/LN2K1S1L w - 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 138 nodes 64 pv 4a3a 1f1e 1d1e",
+        "info depth 2 seldepth 4 multipv 1 score cp 137 nodes 254 pv 4a3a 2e2d 3c2d",
+        "info depth 3 seldepth 6 multipv 1 score cp 94 nodes 2783 pv 4a3a 2e2d 3c2d",
+        "info depth 4 seldepth 8 multipv 1 score cp 60 nodes 8511 pv 1a1c 5i4i 4a3a",
+        "info depth 5 seldepth 8 multipv 1 score cp 40 upperbound nodes 10005 pv 1a1c 5i4i"
+      ],
+      "bestmove": "bestmove 1a1c ponder 5i4i"
+    },
+    {
+      "idx": 11637,
+      "sfen": "sfen ln3k1nl/1r2g1gb1/p2pss1pp/2p1ppp2/1p6P/2PP1PP2/PP2P1N2/1BGSG1S2/LN2K2RL w P 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 158 nodes 40 pv 4a5a 2i2c+",
+        "info depth 2 seldepth 4 multipv 1 score cp 105 nodes 1187 pv 8b8c 8g8f",
+        "info depth 3 seldepth 6 multipv 1 score cp 60 nodes 2835 pv 5b4b 5i4i",
+        "info depth 4 seldepth 6 multipv 1 score cp 43 nodes 5249 pv 3d3e 6f6e",
+        "info depth 5 seldepth 10 multipv 1 score cp 38 nodes 9645 pv 1a1b 9g9f 8e8f 7h6g 8f8g+",
+        "info depth 6 seldepth 14 multipv 1 score cp 27 upperbound nodes 10014 pv 1a1b 3h4g"
+      ],
+      "bestmove": "bestmove 1a1b ponder 3h4g"
+    },
+    {
+      "idx": 11823,
+      "sfen": "sfen ln3k1nl/1r2gsg2/p1spppb1p/2p6/9/P5R1P/1PPPPPP1N/1BGS5/LN1KG1S1L w 2P2p 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 123 nodes 69 pv 7c6b 3f3c+ 3b3c",
+        "info depth 2 seldepth 6 multipv 1 score cp 42 nodes 3331 pv P*8d 8g8f P*2d",
+        "info depth 3 seldepth 6 multipv 1 score cp 33 nodes 7081 pv 4b5a 1f1e 3c1e",
+        "info depth 4 seldepth 6 multipv 1 score cp 23 nodes 8944 pv 5b5a 1f1e 8b5b",
+        "info depth 5 seldepth 10 multipv 1 score cp 27 nodes 9993 pv 4a3a 8g8f 3c2d 1f1e 2a3c",
+        "info depth 6 seldepth 10 multipv 1 score cp 27 nodes 10007 pv 4a3a 8g8f 3c2d 1f1e 2a3c"
+      ],
+      "bestmove": "bestmove 4a3a ponder 8g8f"
+    },
+    {
+      "idx": 12009,
+      "sfen": "sfen ln3k1nl/1r4gb1/p2spgsp1/2pp1pp1p/1p2P2P1/P1PS1PP2/1P1P1S2P/1BG1G2R1/LN1K3NL w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 44 nodes 51 pv 8b6b 1g1f",
+        "info depth 2 seldepth 4 multipv 1 score cp 65 nodes 106 pv 8b9b 1g1f",
+        "info depth 3 seldepth 5 multipv 1 score cp 16 nodes 5488 pv 4a5b 7h7i",
+        "info depth 4 seldepth 8 multipv 1 score cp 15 nodes 6893 pv 4a5b 3f3e 8b8d 5h5i 5b4b 8i9g",
+        "info depth 5 seldepth 9 multipv 1 score cp 7 nodes 7381 pv 8b8d 3f3e 4a4b 8i9g",
+        "info depth 6 seldepth 9 multipv 1 score cp 15 nodes 9572 pv 6c7b 8i9g 2b1c",
+        "info depth 7 seldepth 9 multipv 1 score cp 7 upperbound nodes 10010 pv 4a4b 8i9g"
+      ],
+      "bestmove": "bestmove 4a4b ponder 8i9g"
+    },
+    {
+      "idx": 12195,
+      "sfen": "sfen ln3k1nl/3sg1gb1/2ppp2pp/p4ps2/9/P1r2P3/1P1PP1SPP/1BGS2R2/LNK2G1NL w P3p 32",
+      "info": [
+        "info depth 1 seldepth 3 multipv 1 score cp 38 nodes 79 pv 5b4b 1g1f",
+        "info depth 2 seldepth 4 multipv 1 score cp 44 nodes 136 pv P*8b 1g1f",
+        "info depth 3 seldepth 5 multipv 1 score cp 54 nodes 541 pv 4a3a 1g1f",
+        "info depth 4 seldepth 6 multipv 1 score cp 61 nodes 1253 pv 7f7h+ 7i7h",
+        "info depth 5 seldepth 6 multipv 1 score cp 58 nodes 1398 pv 7f7h+ 7i7h 4a3a 6h5i",
+        "info depth 6 seldepth 9 multipv 1 score cp 52 nodes 4338 pv 7f5f 9i9h",
+        "info depth 7 seldepth 10 multipv 1 score cp 38 upperbound nodes 10001 pv 7f5f 5g5f"
+      ],
+      "bestmove": "bestmove 7f5f ponder 5g5f"
+    },
+    {
+      "idx": 12382,
+      "sfen": "sfen ln3kbnl/1r1sg1g2/3p1psp1/p3p1p1p/1pP6/P2P1P1PP/1P1SPSP2/2G1G2R1/LN1KB2NL w P 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 90 nodes 72 pv 4a4b 1f1e 1d1e",
+        "info depth 2 seldepth 6 multipv 1 score cp 35 nodes 3119 pv 3b2b 3g3f 4a5a 6g7f",
+        "info depth 3 seldepth 4 multipv 1 score cp 42 nodes 4136 pv 3b2b 1f1e",
+        "info depth 4 seldepth 10 multipv 1 score cp 5 nodes 9783 pv 5b5a 7e7d 3b4b",
+        "info depth 5 seldepth 6 multipv 1 score cp 7 nodes 10005 pv 5b5a 7e7d 3b4b 1f1e",
+        "info depth 6 seldepth 6 multipv 1 score cp 7 nodes 10008 pv 5b5a 7e7d 3b4b 1f1e"
+      ],
+      "bestmove": "bestmove 5b5a ponder 7e7d"
+    },
+    {
+      "idx": 12568,
+      "sfen": "sfen ln3kbnl/1rs1g1g2/3p2sp1/p1p1ppp1p/1p5P1/P1PPP1P1P/1PNS1P3/2G1GS1R1/L1BK3NL w - 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 56 nodes 77 pv 4a4b 7i9g 4b4a 9g3a+ 3b3a",
+        "info depth 2 seldepth 6 multipv 1 score cp 56 nodes 342 pv 4a4b 7i9g 4b4a 9g3a+ 3b3a",
+        "info depth 3 seldepth 6 multipv 1 score cp 57 nodes 709 pv 4a4b 2e2d 2c2d",
+        "info depth 4 seldepth 8 multipv 1 score cp 2 nodes 5511 pv 5b5c 7f7e 4a4b 7g6e",
+        "info depth 5 seldepth 8 multipv 1 score cp -10 upperbound nodes 10002 pv 5b5c 7g6e"
+      ],
+      "bestmove": "bestmove 5b5c ponder 7g6e"
+    },
+    {
+      "idx": 12754,
+      "sfen": "sfen ln3ksnl/1r4gb1/pp1g1p1P1/2pp2pBp/4s4/2P3P2/PPSP1PN1P/4GS1R1/LN1GK3L w P2p 32",
+      "info": [
+        "info depth 1 seldepth 7 multipv 1 score cp 44 nodes 88 pv 8a7c 1g1f 3b2c",
+        "info depth 2 seldepth 4 multipv 1 score cp 20 nodes 2152 pv 6c5c 2c2b+ 3a2b",
+        "info depth 3 seldepth 5 multipv 1 score cp 20 nodes 2336 pv 6c5c 2c2b+ 3a2b",
+        "info depth 4 seldepth 6 multipv 1 score cp -2 nodes 8080 pv 8c8d 5i6h 8b8c",
+        "info depth 5 seldepth 11 multipv 1 score cp -12 upperbound nodes 10010 pv 8c8d 5i6h"
+      ],
+      "bestmove": "bestmove 8c8d ponder 5i6h"
+    },
+    {
+      "idx": 12940,
+      "sfen": "sfen ln4knl/1r1sg1g2/p1pp1s1p1/4pppbp/PpP4P1/3P4P/1P1SPPP2/2GBGS1R1/LN1K3NL w - 32",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 95 nodes 83 pv 3a2b 2e2d 2c2d 2h2d 2b1b 2d1d 1b2b",
+        "info depth 2 seldepth 8 multipv 1 score cp 94 nodes 679 pv 2d4b 1f1e 3a2b 1e1d 4b7e",
+        "info depth 3 seldepth 6 multipv 1 score cp 114 nodes 5344 pv 2d1c 5h5i",
+        "info depth 4 seldepth 6 multipv 1 score cp 58 upperbound nodes 10013 pv 2d1c 5h5i"
+      ],
+      "bestmove": "bestmove 2d1c ponder 5h5i"
+    },
+    {
+      "idx": 13126,
+      "sfen": "sfen ln4knl/1r3ggs1/p2p1p1pp/3sp1P2/1pp5P/2PP1P1P1/PPS1P4/2G1GS1R1/LN2K2NL w BPb 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 73 nodes 96 pv 9c9d 7f7e",
+        "info depth 2 seldepth 5 multipv 1 score cp 72 nodes 928 pv B*3f 5i6h",
+        "info depth 3 seldepth 5 multipv 1 score cp 74 nodes 1520 pv B*3f B*4e",
+        "info depth 4 seldepth 8 multipv 1 score cp 13 upperbound nodes 10004 pv B*3f B*4g"
+      ],
+      "bestmove": "bestmove B*3f ponder B*4g"
+    },
+    {
+      "idx": 13312,
+      "sfen": "sfen ln4snl/1r2ggkb1/3p1p1p1/p2sp1p1p/1pp6/2PPP3P/PP1SGPPP1/2RB2SK1/LN3G1NL w - 32",
+      "info": [
+        "info depth 1 seldepth 9 multipv 1 score cp -61 nodes 95 pv 2b1c 2g2f 7e7f 7h7f",
+        "info depth 2 seldepth 5 multipv 1 score cp -53 nodes 169 pv 3b4a 1f1e",
+        "info depth 3 seldepth 5 multipv 1 score cp -41 nodes 234 pv 3b4a 1f1e",
+        "info depth 4 seldepth 7 multipv 1 score cp -42 nodes 626 pv 3b4a 1i1h 5d5e",
+        "info depth 5 seldepth 11 multipv 1 score cp -26 nodes 5615 pv 4b3c 7h9h",
+        "info depth 6 seldepth 8 multipv 1 score cp -11 nodes 7661 pv 4b3c 6h7g",
+        "info depth 7 seldepth 9 multipv 1 score cp -22 upperbound nodes 10035 pv 4b3c 7h7i"
+      ],
+      "bestmove": "bestmove 4b3c ponder 7h7i"
+    },
+    {
+      "idx": 13498,
+      "sfen": "sfen ln4snl/3sgk+Rb1/2pppp1p1/p7p/5N3/PrP3P1P/3PPP3/1BGK2S2/LNS2G2L w G3Pp 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 74 nodes 14 pv 4b3b 8h2b+ 3a2b",
+        "info depth 2 seldepth 4 multipv 1 score cp 74 nodes 26 pv 4b3b 8h2b+ 3a2b",
+        "info depth 3 seldepth 6 multipv 1 score cp -4 nodes 438 pv 4b3b 1i1g 2b8h+",
+        "info depth 4 seldepth 7 multipv 1 score cp -2 nodes 704 pv 4b3b 1i1g 6c6d",
+        "info depth 5 seldepth 10 multipv 1 score cp 1 nodes 1572 pv 4b3b 8h2b+ 3b4a",
+        "info depth 6 seldepth 12 multipv 1 score cp -11 nodes 7536 pv 4b3b 3f3e 6c6d",
+        "info depth 7 seldepth 10 multipv 1 score cp -2 lowerbound nodes 10012 pv 4b3b 3f3e"
+      ],
+      "bestmove": "bestmove 4b3b ponder 3f3e"
+    },
+    {
+      "idx": 13684,
+      "sfen": "sfen ln5nl/1r1sgkg2/2p1p1spp/p2p1pp2/9/PPPP1PPPP/2N1P1N2/1SGKG1SR1/L7L w BPb 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 76 nodes 165 pv 3b2b 2f2e 8b8f",
+        "info depth 2 seldepth 4 multipv 1 score cp 83 nodes 261 pv B*6c 1f1e",
+        "info depth 3 seldepth 6 multipv 1 score cp 25 upperbound nodes 10014 pv B*6c 3h2i"
+      ],
+      "bestmove": "bestmove B*6c ponder 3h2i"
+    },
+    {
+      "idx": 13870,
+      "sfen": "sfen ln5nl/1r2gkg2/3sppsp1/p1pp2p1p/1p7/P1P1SPPPP/1PSPP1N2/2G2G1R1/LN2K3L w Bb 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 94 nodes 95 pv 8a7c 2f2e",
+        "info depth 2 seldepth 6 multipv 1 score cp 28 nodes 4351 pv B*1c 2f2e 3d3e",
+        "info depth 3 seldepth 6 multipv 1 score cp 42 nodes 5299 pv 6c5d 3g4e",
+        "info depth 4 seldepth 8 multipv 1 score cp 34 nodes 5732 pv B*1c 5i4i",
+        "info depth 5 seldepth 6 multipv 1 score cp 17 upperbound nodes 10011 pv B*1c 5i4i"
+      ],
+      "bestmove": "bestmove B*1c ponder 5i4i"
+    },
+    {
+      "idx": 14056,
+      "sfen": "sfen ln5nl/1rs1gkgb1/p5sp1/2ppppp2/1p5PL/2P1P1PS1/PPSP1P3/LBG4R1/1N1K1G1N1 w Pp 32",
+      "info": [
+        "info depth 1 seldepth 9 multipv 1 score cp 356 nodes 132 pv 8b8d 1e1a+ 2b1a",
+        "info depth 2 seldepth 6 multipv 1 score cp 194 nodes 2642 pv 8b8d 2e2d 2c2d",
+        "info depth 3 seldepth 6 multipv 1 score cp 106 nodes 9598 pv 8b8d 4g4f",
+        "info depth 4 seldepth 6 multipv 1 score cp 125 upperbound nodes 10014 pv 8b8d 4g4f"
+      ],
+      "bestmove": "bestmove 8b8d ponder 4g4f"
+    },
+    {
+      "idx": 14242,
+      "sfen": "sfen lng1k1s1l/3s2g2/2ppppnpp/5bp2/p6PP/2r1B4/PPGPPPP2/3KGS1R1/LNS4NL w 2p 32",
+      "info": [
+        "info depth 1 seldepth 7 multipv 1 score cp 64 nodes 214 pv 3d3e 7g7f 4d9i+",
+        "info depth 2 seldepth 6 multipv 1 score cp 72 nodes 712 pv 4d7g+ 8i7g",
+        "info depth 3 seldepth 5 multipv 1 score cp 80 nodes 779 pv 4d7g+ 8i7g",
+        "info depth 4 seldepth 5 multipv 1 score cp 113 nodes 1181 pv 7f7g+ 8i7g",
+        "info depth 5 seldepth 7 multipv 1 score cp 64 upperbound nodes 10047 pv 7f7g+ 8i7g"
+      ],
+      "bestmove": "bestmove 7f7g+ ponder 8i7g"
+    },
+    {
+      "idx": 14429,
+      "sfen": "sfen lnkg3nl/2s1r1g2/2pp1sbp1/1p2ppp1p/p2P3P1/1PP3P2/P2GPPS1P/1BSG3R1/LNK4NL w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 68 nodes 65 pv 3c4b 1g1f 4b8f",
+        "info depth 2 seldepth 5 multipv 1 score cp 64 nodes 509 pv 3b2b 4g4f",
+        "info depth 3 seldepth 8 multipv 1 score cp 35 nodes 4737 pv 1a1b 4g4f 9a9d 8h6f",
+        "info depth 4 seldepth 7 multipv 1 score cp -7 nodes 9127 pv 3b3a 8h6f 9a9d 8i7g 4c3b 6f8d",
+        "info depth 5 seldepth 7 multipv 1 score cp -10 upperbound nodes 10001 pv 3b3a 4g4f"
+      ],
+      "bestmove": "bestmove 3b3a ponder 4g4f"
+    },
+    {
+      "idx": 14615,
+      "sfen": "sfen lns1k2nl/1r2g1g2/p1pp1sbpp/4ppp2/7P1/P1P1P3P/1P1PSPP1L/1BGSG1R2/LN1K3N1 w p 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 105 nodes 49 pv 1c1d 2e2d 2c2d",
+        "info depth 2 seldepth 4 multipv 1 score cp 62 nodes 1593 pv 3c4b 6h5i",
+        "info depth 3 seldepth 4 multipv 1 score cp 36 nodes 3967 pv 3c4b 6h5i",
+        "info depth 4 seldepth 8 multipv 1 score cp 18 nodes 7136 pv 1c1d 5f5e 2a1c 3g3f 5b6b",
+        "info depth 5 seldepth 10 multipv 1 score cp -6 nodes 10006 pv 1c1d 3h2h 7a7b"
+      ],
+      "bestmove": "bestmove 1c1d ponder 3h2h"
+    },
+    {
+      "idx": 14801,
+      "sfen": "sfen lns1kg1nl/1r4s2/p1gpppbp1/6p1p/1pP4P1/9/PPSPPPP1P/2GK3R1/LN3GSNL w BP 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 26 nodes 70 pv 5a6b 1g1f",
+        "info depth 2 seldepth 6 multipv 1 score cp 17 nodes 2087 pv 7c8c 8g8f 5a4b",
+        "info depth 3 seldepth 5 multipv 1 score cp 17 nodes 2456 pv 7c8c 8g8f 5a4b",
+        "info depth 4 seldepth 8 multipv 1 score cp 20 nodes 5605 pv 5a6b B*1h",
+        "info depth 5 seldepth 8 multipv 1 score cp 22 nodes 8123 pv 3c4d 3i4h 5a6b 2e2d 8b8c",
+        "info depth 6 seldepth 12 multipv 1 score cp 27 lowerbound nodes 10006 pv 5a6b 7g8h"
+      ],
+      "bestmove": "bestmove 5a6b ponder 7g8h"
+    },
+    {
+      "idx": 14987,
+      "sfen": "sfen lns3knl/3g1sg2/p1pppp2p/5bp2/2P6/Pr1PP2p1/1P3PP1P/1BG2S1R1/LNS1KG1NL w Pp 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 101 nodes 51 pv 2a3c 1g1f",
+        "info depth 2 seldepth 4 multipv 1 score cp 101 nodes 163 pv 2a3c 1g1f",
+        "info depth 3 seldepth 5 multipv 1 score cp 72 nodes 2053 pv 7a8b 4h5g",
+        "info depth 4 seldepth 7 multipv 1 score cp 15 nodes 4526 pv 2a3c 5i6h 8f6f P*6g",
+        "info depth 5 seldepth 8 multipv 1 score cp 56 nodes 5635 pv 8f9f 4h5g",
+        "info depth 6 seldepth 8 multipv 1 score cp 42 nodes 5873 pv 8f9f 7e7d",
+        "info depth 7 seldepth 9 multipv 1 score cp 25 upperbound nodes 10006 pv 8f9f 7e7d"
+      ],
+      "bestmove": "bestmove 8f9f ponder 7e7d"
+    },
+    {
+      "idx": 15173,
+      "sfen": "sfen lnsg1k1nl/5sg2/2pp1p1p1/pp3bp1P/9/2PP4R/PPB2PPPp/2S3S2/LN1G1GKNL w 2Pr 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 10 nodes 177 pv R*2d 1i1g",
+        "info depth 2 seldepth 5 multipv 1 score cp 5 nodes 1506 pv 4a3a 3i2h",
+        "info depth 3 seldepth 5 multipv 1 score cp 13 nodes 2019 pv R*7d 3i2h",
+        "info depth 4 seldepth 7 multipv 1 score cp -31 upperbound nodes 10010 pv R*7d 3i2h"
+      ],
+      "bestmove": "bestmove R*7d ponder 3i2h"
+    },
+    {
+      "idx": 15359,
+      "sfen": "sfen lnsg3nl/3k1sgb1/2ppp3p/p4pR2/9/PrP5P/3PPPP2/1BG1K1S2/LNS2G1NL w 2P3p 32",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 83 nodes 199 pv 4b4c 3d2d 8f7f",
+        "info depth 2 seldepth 4 multipv 1 score cp 88 nodes 458 pv P*3a 6g6f",
+        "info depth 3 seldepth 12 multipv 1 score cp 24 nodes 8708 pv 3b3c P*8g",
+        "info depth 4 seldepth 5 multipv 1 score cp 21 upperbound nodes 10011 pv 3b3c 3d3f 9a9b"
+      ],
+      "bestmove": "bestmove 3b3c ponder 3d3f"
+    },
+    {
+      "idx": 15545,
+      "sfen": "sfen lnsgk2nl/1r2g2s1/p1p+Bpp1pp/6p2/9/BP+r6/PSNGPPP1P/3K2S2/L4G1NL w 4Pp 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 0 nodes 294 pv 5a4b 6g7f",
+        "info depth 2 seldepth 4 multipv 1 score cp 5 nodes 586 pv 7f6g 6h6g",
+        "info depth 3 seldepth 4 multipv 1 score cp 14 nodes 696 pv 7f6g 6h6g",
+        "info depth 4 seldepth 6 multipv 1 score cp 43 nodes 912 pv 7f6g 6h6g",
+        "info depth 5 seldepth 9 multipv 1 score cp 18 nodes 4253 pv 7f6g 6h6g P*6f 6g6h",
+        "info depth 6 seldepth 11 multipv 1 score cp -13 nodes 9774 pv 7f7g 6h5i 7g7i 5i4h 7i4i",
+        "info depth 7 seldepth 11 multipv 1 score cp -13 nodes 10007 pv 7f7g 6h5i 7g7i 5i4h 7i4i"
+      ],
+      "bestmove": "bestmove 7f7g ponder 6h5i"
+    },
+    {
+      "idx": 15731,
+      "sfen": "sfen lnsgkg1nl/6s2/2pp2b2/p3ppppp/9/PrP2P1RP/3PP1P2/1BG3S1L/LNS1KG1N1 w 2Pp 32",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 171 nodes 284 pv 3b2c 2f2d 2c2d",
+        "info depth 2 seldepth 6 multipv 1 score cp 118 nodes 5497 pv 3b2c 8h4d 8f8i+ 4d3c+ 2a3c",
+        "info depth 3 seldepth 6 multipv 1 score cp 101 upperbound nodes 10019 pv 3b2c 3g3f"
+      ],
+      "bestmove": "bestmove 3b2c ponder 3g3f"
+    },
+    {
+      "idx": 15917,
+      "sfen": "sfen lr1gkg1nl/3s5/p2pppsp1/6p1p/PPPnB4/5P2P/1S1PP1PP1/2G2S1R1/LN2KG1NL w 2Pb 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 40 nodes 222 pv 6e7g 5e3c+ 2a3c 7h7g 8a8e",
+        "info depth 2 seldepth 6 multipv 1 score cp 45 nodes 344 pv 6a7b 2g2f",
+        "info depth 3 seldepth 4 multipv 1 score cp 46 nodes 1491 pv 6a7b 5e3c+ 2a3c",
+        "info depth 4 seldepth 8 multipv 1 score cp 21 nodes 7901 pv 6e5g+ 5e3c+ 2a3c 7e7d",
+        "info depth 5 seldepth 8 multipv 1 score cp 21 nodes 9433 pv B*6h 5i6h 6e5g+ 6h7i",
+        "info depth 6 seldepth 9 multipv 1 score cp 16 upperbound nodes 10000 pv B*6h 5i6h"
+      ],
+      "bestmove": "bestmove B*6h ponder 5i6h"
+    },
+    {
+      "idx": 16103,
+      "sfen": "sfen lr2kg1n1/2s1gb2l/2np1s1pp/ppp1ppp2/7PP/P1PP1PP2/1PB1P1N2/3SG1S2/LN1GK2RL w - 32",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 213 nodes 60 pv 5a6a 1e1d 1c1d",
+        "info depth 2 seldepth 7 multipv 1 score cp 162 nodes 2207 pv 8a8b 3h2g 5a6a",
+        "info depth 3 seldepth 5 multipv 1 score cp 176 nodes 2987 pv 5a6a 3h2g",
+        "info depth 4 seldepth 8 multipv 1 score cp 65 nodes 10008 pv 5a6a 5i4i"
+      ],
+      "bestmove": "bestmove 5a6a ponder 5i4i"
+    },
+    {
+      "idx": 16289,
+      "sfen": "sfen lr5nl/2sgksg2/2n2pbpp/ppp1p1p2/3P3PP/P1P1PPP2/1P1S5/1BG1GS1R1/LN2K2NL w P 32",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 236 nodes 135 pv 8a6a 8h3c+ 4b3c",
+        "info depth 2 seldepth 6 multipv 1 score cp 117 nodes 2855 pv 6b5c 2e2d 2c2d 8h3c+ 3b3c",
+        "info depth 3 seldepth 9 multipv 1 score cp 123 nodes 4530 pv 6b5c 2e2d 7c8e 8h3c+ 3b3c 2d2c+ 3c2c 2h2c+",
+        "info depth 4 seldepth 9 multipv 1 score cp 136 nodes 6121 pv 6b5c 9i9g 3c8h+",
+        "info depth 5 seldepth 10 multipv 1 score cp 93 nodes 10002 pv 6b5c 2e2d 3c2d 3f3e"
+      ],
+      "bestmove": "bestmove 6b5c ponder 2e2d"
+    },
+    {
+      "idx": 16648,
+      "sfen": "sfen ln3k1n1/1r1+Pgsg2/pKpsppbp1/2Sp2p1p/3+P3P1/3PP1P1P/1P1S1P2p/1BG1G2R1/LN+l4NL b - 103",
+      "info": [
+        "info depth 1 seldepth 15 multipv 1 score cp 34 nodes 152 pv 8c8b 7i8i 6b5b 4a5b",
+        "info depth 2 seldepth 8 multipv 1 score cp 34 nodes 172 pv 8c8b 7i8i 6b5b 4a5b",
+        "info depth 3 seldepth 10 multipv 1 score cp 30 nodes 297 pv 8c8b 7i7h 6b5b 6c5b 6g7h",
+        "info depth 4 seldepth 7 multipv 1 score cp 30 nodes 467 pv 8c8b 7i7h 6b5b 6c5b 6g7h",
+        "info depth 5 seldepth 7 multipv 1 score cp 30 nodes 483 pv 8c8b 7i7h 6b5b 6c5b 6g7h",
+        "info depth 6 seldepth 8 multipv 1 score cp 40 nodes 1528 pv 8c8b 7i7h 6b5b 4a5b",
+        "info depth 7 seldepth 16 multipv 1 score cp 34 nodes 3697 pv 8c8b 3b3a R*1b 7i8i 6b5b 4a5b",
+        "info depth 8 seldepth 18 multipv 1 score cp 34 nodes 3965 pv 8c8b 3b3a R*1b 7i8i 6b5b 4a5b 7d6c+ 5b6c",
+        "info depth 9 seldepth 18 multipv 1 score cp 34 nodes 10011 pv 8c8b 3b3a R*1b 7i8i 6b5b 4a5b 7d6c+ 5b6c"
+      ],
+      "bestmove": "bestmove 8c8b ponder 3b3a"
+    },
+    {
+      "idx": 17111,
+      "sfen": "sfen l1+RKG2nl/1G2g+Ng2/1P+Bp2spP/2p3p2/1p2P4/PnPP1PP2/1+pSk1SN+pP/4s+p+r2/L1+p4+bL b - 66",
+      "info": [
+        "info depth 1 seldepth 26 multipv 1 score cp 1 nodes 6948 pv 4b3b 6g7g 4g3h",
+        "info depth 2 seldepth 20 multipv 1 score cp 1 nodes 10001 pv 4b3b 6g7g 4g3h 5b5a 6a5a 2g3h",
+        "info depth 3 seldepth 20 multipv 1 score cp 1 nodes 11352 pv 4b3b 6g7g 4g3h 5b5a 6a5a 2g3h"
+      ],
+      "bestmove": "bestmove 4b3b ponder 6g7g"
+    },
+    {
+      "idx": 17457,
+      "sfen": "sfen lp3k1n1/1r2gsg2/p1n1pp3/1ppps1p1p/P3P4/1+lPP1PP1P/1P2PSN2/1BG2G3/LNS1K2RL w B 60",
+      "info": [
+        "info depth 1 seldepth 8 multipv 1 score cp 144 nodes 127 pv 8f7f 2i2a+ 4b3a",
+        "info depth 2 seldepth 8 multipv 1 score cp 142 nodes 391 pv 4a5a 5e5d",
+        "info depth 3 seldepth 8 multipv 1 score cp 115 nodes 2779 pv 4a5a 2i2a+ 3b3a",
+        "info depth 4 seldepth 12 multipv 1 score cp 63 nodes 9565 pv 8f7g 2i2a+ 4b3a 8h7g",
+        "info depth 5 seldepth 6 multipv 1 score cp 57 upperbound nodes 10003 pv 8f7g 2i2a+"
+      ],
+      "bestmove": "bestmove 8f7g ponder 2i2a+"
+    },
+    {
+      "idx": 17662,
+      "sfen": "sfen lb5nl/1s2gkgb1/2np1s1pp/ppp2pp2/3P5/2PSR2PP/PPNGPPPP1/2G2S1R1/L3K2NL b - 289",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 35 nodes 62 pv 9i9h 1c1d",
+        "info depth 2 seldepth 6 multipv 1 score cp 41 nodes 115 pv 1f1e 2c2d",
+        "info depth 3 seldepth 6 multipv 1 score cp 26 nodes 770 pv 9g9f 8b9c",
+        "info depth 4 seldepth 7 multipv 1 score cp 22 nodes 1256 pv 1i1h 3d3e",
+        "info depth 5 seldepth 11 multipv 1 score cp 61 nodes 2402 pv 5f5c+ 5b5c",
+        "info depth 6 seldepth 10 multipv 1 score cp 31 upperbound nodes 10011 pv 5i4i 1c1d"
+      ],
+      "bestmove": "bestmove 5i4i ponder 1c1d"
+    },
+    {
+      "idx": 17867,
+      "sfen": "sfen 1n1g3nl/1s4g2/p2p1pSpp/6p2/kR+b1ps1P1/P3P1+l2/1GNP1PP+SP/7R1/L3K1GNL w B2P2p 298",
+      "info": [
+        "info depth 1 seldepth 2 multipv 1 score mate -2 nodes 1 pv 9e9d",
+        "info depth 2 seldepth 3 multipv 1 score mate -2 nodes 3 pv 9e9d 9f9e",
+        "info depth 3 seldepth 3 multipv 1 score mate -2 nodes 5 pv 9e9d 9f9e",
+        "info depth 4 seldepth 3 multipv 1 score mate -2 nodes 7 pv 9e9d 9f9e",
+        "info depth 5 seldepth 3 multipv 1 score mate -2 nodes 9 pv 9e9d 9f9e",
+        "info depth 6 seldepth 3 multipv 1 score mate -2 nodes 11 pv 9e9d 9f9e",
+        "info depth 7 seldepth 3 multipv 1 score mate -2 nodes 13 pv 9e9d 9f9e",
+        "info depth 8 seldepth 3 multipv 1 score mate -2 nodes 15 pv 9e9d 9f9e",
+        "info depth 9 seldepth 3 multipv 1 score mate -2 nodes 17 pv 9e9d 9f9e",
+        "info depth 10 seldepth 3 multipv 1 score mate -2 nodes 19 pv 9e9d 9f9e",
+        "info depth 11 seldepth 3 multipv 1 score mate -2 nodes 21 pv 9e9d 9f9e"
+      ],
+      "bestmove": "bestmove 9e9d ponder 9f9e"
+    },
+    {
+      "idx": 18065,
+      "sfen": "sfen ln4bnl/1r1sk1g2/3ppgsp1/p1p2pp1p/1p2P4/P1PP1P1P1/1PBS2P1P/2GKG2R1/LN5NL w S 99",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 13 nodes 65 pv 5b4b 2f2e",
+        "info depth 2 seldepth 4 multipv 1 score cp 55 nodes 126 pv 9a9b 1g1f",
+        "info depth 3 seldepth 4 multipv 1 score cp 71 nodes 289 pv 9a9b 4f4e",
+        "info depth 4 seldepth 9 multipv 1 score cp -17 upperbound nodes 10007 pv 9a9b 6g5f"
+      ],
+      "bestmove": "bestmove 9a9b ponder 6g5f"
+    },
+    {
+      "idx": 18262,
+      "sfen": "sfen ln4G1l/1rg1k1gs1/2spppnp1/p1bB2pPp/P1PK1+p3/3P2P1P/PP1PP3N/2G3SR1/LNS5L b - 231",
+      "info": [
+        "info depth 1 seldepth 14 multipv 1 score cp -63 nodes 83 pv 7e7d 7c6d 6e7f",
+        "info depth 2 seldepth 9 multipv 1 score cp -57 nodes 230 pv 6e7f 6c6d 7e7d 9d9e 7d7c+ 8a7c 2d2c+ 3b2c",
+        "info depth 3 seldepth 11 multipv 1 score cp -21 nodes 534 pv 6e7f 7c6d 2d2c+",
+        "info depth 4 seldepth 6 multipv 1 score cp -21 nodes 1739 pv 6e7f 7c6d 2d2c+ 3b2c",
+        "info depth 5 seldepth 7 multipv 1 score cp -16 nodes 2913 pv 6e7f 7c6d 2d2c+ 4e3f 2c3b",
+        "info depth 6 seldepth 10 multipv 1 score cp -11 nodes 4918 pv 6e7f 7c6d 2d2c+ 2b3a",
+        "info depth 7 seldepth 11 multipv 1 score cp -42 upperbound nodes 10016 pv 6e7f 7c6d"
+      ],
+      "bestmove": "bestmove 6e7f ponder 7c6d"
+    },
+    {
+      "idx": 18561,
+      "sfen": "sfen 3p+P+P+L2/PgPSPk3/lPNpLs3/1splng3/rPPRPp3/NnpGpSG2/2P1p4/9/3K5 w BPb 44",
+      "info": [
+        "info depth 1 seldepth 9 multipv 1 score cp -63 nodes 53 pv 4b3c 8e8d 5d6f",
+        "info depth 2 seldepth 5 multipv 1 score cp -63 nodes 61 pv 4b3c 8e8d 5d6f",
+        "info depth 3 seldepth 11 multipv 1 score cp 4 nodes 371 pv 4b3c 4f5g 9e9f",
+        "info depth 4 seldepth 6 multipv 1 score cp 4 nodes 772 pv 4b3c 4f5g 9e9f 5g5f",
+        "info depth 5 seldepth 12 multipv 1 score cp -3 nodes 1333 pv 4b3c 4f5g 6a6b",
+        "info depth 6 seldepth 8 multipv 1 score cp 0 nodes 1846 pv 4b3c 4f5g B*8g 6i5i",
+        "info depth 7 seldepth 11 multipv 1 score cp -6 nodes 2540 pv 4b3c 4f5g 6a6b 9f8d B*8g 6i5i",
+        "info depth 8 seldepth 11 multipv 1 score cp -16 upperbound nodes 10016 pv 4b3c B*1a"
+      ],
+      "bestmove": "bestmove 4b3c ponder B*1a"
+    },
+    {
+      "idx": 18908,
+      "sfen": "sfen 2Spgkspp/2+NPnpLPL/2PPplPSP/2pPbPRN1/3Gpgpsl/2pPG1rBn/9/9/4K4 b - 157",
+      "info": [
+        "info depth 1 seldepth 18 multipv 1 score mate 3 nodes 263 pv 3b3a+ 4a3a S*3b",
+        "info depth 2 seldepth 4 multipv 1 score mate 3 nodes 433 pv 3b3a+ 4a3a S*3b",
+        "info depth 3 seldepth 4 multipv 1 score mate 3 nodes 493 pv 3b3a+ 4a3a S*3b",
+        "info depth 4 seldepth 4 multipv 1 score mate 3 nodes 541 pv 3b3a+ 4a3a S*3b",
+        "info depth 5 seldepth 4 multipv 1 score mate 3 nodes 594 pv 3b3a+ 4a3a S*3b",
+        "info depth 6 seldepth 4 multipv 1 score mate 3 nodes 648 pv 3b3a+ 4a3a S*3b",
+        "info depth 7 seldepth 4 multipv 1 score mate 3 nodes 706 pv 3b3a+ 4a3a S*3b",
+        "info depth 8 seldepth 4 multipv 1 score mate 3 nodes 758 pv 3b3a+ 4a3a S*3b",
+        "info depth 9 seldepth 4 multipv 1 score mate 3 nodes 815 pv 3b3a+ 4a3a S*3b",
+        "info depth 10 seldepth 4 multipv 1 score mate 3 nodes 875 pv 3b3a+ 4a3a S*3b",
+        "info depth 11 seldepth 4 multipv 1 score mate 3 nodes 927 pv 3b3a+ 4a3a S*3b",
+        "info depth 12 seldepth 4 multipv 1 score mate 3 nodes 981 pv 3b3a+ 4a3a S*3b",
+        "info depth 13 seldepth 4 multipv 1 score mate 3 nodes 1042 pv 3b3a+ 4a3a S*3b"
+      ],
+      "bestmove": "bestmove 3b3a+ ponder 4a3a"
+    },
+    {
+      "idx": 19241,
+      "sfen": "sfen 4k4/9/2l3rP1/1NbpPpSn1/2sNPLg2/1pPnlRSB1/2GppPsp1/1GPppPgP1/1+pKPL4 b - 79",
+      "info": [
+        "info depth 1 seldepth 22 multipv 1 score cp -46 nodes 770 pv 7i8i 3e3f",
+        "info depth 2 seldepth 4 multipv 1 score cp -46 nodes 786 pv 7i8i 3e3f",
+        "info depth 3 seldepth 13 multipv 1 score cp -36 nodes 1304 pv 7i8i 3e4f",
+        "info depth 4 seldepth 11 multipv 1 score cp -22 nodes 1569 pv 7i8i 3e4f",
+        "info depth 5 seldepth 10 multipv 1 score cp -5 nodes 2885 pv 7i8i 3e4f 7g6g",
+        "info depth 6 seldepth 15 multipv 1 score cp -18 nodes 5671 pv 7i8i 6f7h+ 7g7h 3c3d 2f3g 7e7f",
+        "info depth 7 seldepth 15 multipv 1 score cp 0 lowerbound nodes 10172 pv 7i8i 6f7h+"
+      ],
+      "bestmove": "bestmove 7i8i ponder 6f7h+"
+    },
+    {
+      "idx": 19422,
+      "sfen": "sfen +P+P+s6/+r+p+nppP3/+lpp+bp+n3/+Lp+sGgKp2/+Pg+P+Pplb2/+l+PnP+Rg3/1+p1s1sn2/6k2/9 b - 253",
+      "info": [
+        "info depth 1 seldepth 20 multipv 1 score cp -48 nodes 3331 pv 4d4c 4g5f+",
+        "info depth 2 seldepth 21 multipv 1 score cp -48 nodes 3611 pv 4d4c 5e5f 9a9b 9c9b 6d5d 6c5d 6e5d",
+        "info depth 3 seldepth 9 multipv 1 score cp -43 lowerbound nodes 10425 pv 4d4c 4f5f"
+      ],
+      "bestmove": "bestmove 4d4c ponder 4f5f"
+    },
+    {
+      "idx": 19479,
+      "sfen": "sfen 9/6k2/2+p6/pR+p+b+pP3/L+Sg+p+pK3/Ns+spg+N3/+pGLsG+P3/+p+N+L+BlP+P2/+r+p+n+p+p+P+P2 b - 299",
+      "info": [
+        "info depth 1 seldepth 30 multipv 1 score cp -65 nodes 61178 pv 4e3f 8f8g+ 7h8g 9g8g",
+        "info depth 2 seldepth 9 multipv 1 score cp -65 nodes 61217 pv 4e3f 8f8g+ 7h8g 9g8g"
+      ],
+      "bestmove": "bestmove 4e3f ponder 8f8g+"
+    },
+    {
+      "idx": 19534,
+      "sfen": "sfen 1+P+L+P+P1+p2/2B+Pg+pG2/1PsPPP+p+S1/1+N+NLK+B+L+P1/2+sPR+P+p2/1G+S+LrP+p+N1/3+pg1+n2/4k4/9 b - 136",
+      "info": [
+        "info depth 1 seldepth 25 multipv 1 score cp 15 nodes 206984 pv 5a5b 7e8f",
+        "info depth 2 seldepth 4 multipv 1 score cp 15 nodes 206997 pv 5a5b 7e8f"
+      ],
+      "bestmove": "bestmove 5a5b ponder 7e8f"
+    },
+    {
+      "idx": 19586,
+      "sfen": "sfen 9/9/3G+sl1nG/3P+spL+LP/1k2ps+p+P+p/3+pK+pp+np/3pPN+p+bg/3+s+R+b+p+P+r/3+lg+P1+p+N b - 288",
+      "info": [
+        "info depth 1 seldepth 24 multipv 1 score cp -55 nodes 3050 pv 5f6f 3h2h 1i1h 5i5h",
+        "info depth 2 seldepth 9 multipv 1 score cp -55 nodes 3090 pv 5f6f 3h2h 1i1h 5i5h",
+        "info depth 3 seldepth 7 multipv 1 score cp -54 nodes 3524 pv 5f6f 4h5h",
+        "info depth 4 seldepth 5 multipv 1 score cp -54 nodes 4508 pv 5f6f 4h5h",
+        "info depth 5 seldepth 9 multipv 1 score cp -84 nodes 5390 pv 5f6f 4h5h 6f7g 5h4i",
+        "info depth 6 seldepth 7 multipv 1 score cp -96 lowerbound nodes 10022 pv 5f6f 5i5h"
+      ],
+      "bestmove": "bestmove 5f6f ponder 5i5h"
+    },
+    {
+      "idx": 19661,
+      "sfen": "sfen 2+PG1+P3/1+S+S+l+PK+PG1/2+L+p+P+P+s+N1/1+p+p+l+P+PG+N1/1+N+n+P+R+P+P+s1/2g+L+B+P+P+p1/3+R2+B+p1/9/1k7 b - 132",
+      "info": [
+        "info depth 1 seldepth 25 multipv 1 score cp -28 nodes 289436 pv 2d2e 6b5c 4c5c"
+      ],
+      "bestmove": "bestmove 2d2e ponder 6b5c"
+    },
+    {
+      "idx": 19726,
+      "sfen": "sfen 1k7/9/2+P1+b+P1G1/2+p+P+P+S+P+L+s/2g+L+P+p+P+S+n/3+PGG+P+N+p/3+R+p+N+b+R1/2+pK+P+S+L+p+p/4+L+n+P2 b - 232",
+      "info": [
+        "info depth 1 seldepth 24 multipv 1 score cp -13 nodes 66594 pv 6h5g 4i4h 3h4h",
+        "info depth 2 seldepth 12 multipv 1 score cp -13 nodes 73286 pv 6h5g 4i4h 3h4h"
+      ],
+      "bestmove": "bestmove 6h5g ponder 4i4h"
+    },
+    {
+      "idx": 19782,
+      "sfen": "sfen 2n+P+Lp+p+B+p/2+N+B+nK+p+p+L/2+np+pp+r+p+p/3+sGPgg1/2+pS+pspp+s/2G+plkprL/9/9/9 b - 81",
+      "info": [
+        "info depth 0 multipv 1 score mate -1 nodes 0 pv resign"
+      ],
+      "bestmove": "bestmove resign"
+    },
+    {
+      "idx": 19841,
+      "sfen": "sfen 9/+S+N+L+b1+S3/+P+ppGP+P3/+P+P+p+R+lg3/g+P+P+PBl3/+pN+sPK+N3/L+Ps+Pgn3/+p1PP1+R3/3k5 b - 286",
+      "info": [
+        "info depth 1 seldepth 28 multipv 1 score cp -26 nodes 69434 pv 6g5g 9e8e 6c6b 5d6d 9g9f",
+        "info depth 2 seldepth 26 multipv 1 score cp -26 nodes 71324 pv 6g5g 9f9g"
+      ],
+      "bestmove": "bestmove 6g5g ponder 9f9g"
+    },
+    {
+      "idx": 19984,
+      "sfen": "sfen ln1gk2nl/1r4g2/2p3bpp/ppS1ppp2/1s7/P1P2PP2/1PBPP2PP/2G1G1R2/LNSK3NL w SP 38",
+      "info": [
+        "info depth 1 seldepth 10 multipv 1 score cp 107 nodes 154 pv 3c2d 7d8e 8d8e 7g4d 2d4f 4d1a+ 4f1i+",
+        "info depth 2 seldepth 9 multipv 1 score cp 107 nodes 358 pv 3c2d 7d8e 8d8e 7g4d 2d4f 4d1a+ 4f1i+",
+        "info depth 3 seldepth 9 multipv 1 score cp 51 nodes 9023 pv 7c7d 3f3e 3d3e",
+        "info depth 4 seldepth 8 multipv 1 score cp 50 upperbound nodes 10007 pv 7c7d 3f3e 5d5e"
+      ],
+      "bestmove": "bestmove 7c7d ponder 3f3e"
+    },
+    {
+      "idx": 20184,
+      "sfen": "sfen lr1g3nl/2s1k2b1/p1n1ppgs1/2pp2ppp/4P4/2PPS3P/PPNS1PP2/2GB3R1/L3KG1NL w 2p 38",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 151 nodes 96 pv 5b4b 1f1e 1d1e",
+        "info depth 2 seldepth 4 multipv 1 score cp 48 nodes 6876 pv 8a8d 4g4f",
+        "info depth 3 seldepth 4 multipv 1 score cp 53 upperbound nodes 10005 pv 8a8d 4g4f"
+      ],
+      "bestmove": "bestmove 8a8d ponder 4g4f"
+    },
+    {
+      "idx": 20384,
+      "sfen": "sfen lnsgk2nl/1r4g2/2pppp1pp/p4sp2/7P1/P1P5P/1P1PPPP2/1S3KSR1/LN4GNL b 2Bgp 33",
+      "info": [
+        "info depth 1 seldepth 6 multipv 1 score cp 63 nodes 129 pv B*5f 8b8g+ 8h8g",
+        "info depth 2 seldepth 4 multipv 1 score cp 68 nodes 252 pv B*6f 3d3e",
+        "info depth 3 seldepth 6 multipv 1 score cp 11 upperbound nodes 10075 pv B*6f 9d9e"
+      ],
+      "bestmove": "bestmove B*6f ponder 9d9e"
+    },
+    {
+      "idx": 20584,
+      "sfen": "sfen ln1gkg1nl/1r5b1/2psp1spp/p2p1p3/5P3/PpPB2R2/3PP1NPP/1SGKG4/LN4S1L b P2p 35",
+      "info": [
+        "info depth 1 seldepth 10 multipv 1 score cp 192 nodes 141 pv 3g2e 3c2d 4e4d 2d2e",
+        "info depth 2 seldepth 5 multipv 1 score cp 192 nodes 496 pv 3g2e 3c2d 4e4d 2d2e",
+        "info depth 3 seldepth 6 multipv 1 score cp 56 nodes 10007 pv 3f1f 1c1d 5h4h 5a5b"
+      ],
+      "bestmove": "bestmove 3f1f ponder 1c1d"
+    },
+    {
+      "idx": 20784,
+      "sfen": "sfen ln5nl/1r1sgk3/4psbg1/p1pp2ppp/1p2Pp3/P1P1S1P1P/1P1P2N2/1BG1GS1R1/LN1K4L w 2p 38",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 148 nodes 69 pv 4e4f 1f1e 1d1e",
+        "info depth 2 seldepth 4 multipv 1 score cp 148 nodes 259 pv 4e4f 1f1e 1d1e",
+        "info depth 3 seldepth 7 multipv 1 score cp 44 nodes 6732 pv 4e4f 9f9e 9d9e",
+        "info depth 4 seldepth 9 multipv 1 score cp 47 nodes 10015 pv 7d7e 2h2d 3c2d 7f7e"
+      ],
+      "bestmove": "bestmove 7d7e ponder 2h2d"
+    },
+    {
+      "idx": 20983,
+      "sfen": "sfen l6nl/1r2gkg2/p1npppspp/3s5/1p5P1/2PPBSp2/PPS1PP2P/2G1K1GR1/LN5NL b Pbp 37",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 28 nodes 53 pv 1i1h 1c1d",
+        "info depth 2 seldepth 5 multipv 1 score cp 71 nodes 1171 pv 5h6h 1c1d",
+        "info depth 3 seldepth 7 multipv 1 score cp 41 nodes 4752 pv 5f6g B*9d",
+        "info depth 4 seldepth 6 multipv 1 score cp 32 nodes 6281 pv 5f7d B*3a",
+        "info depth 5 seldepth 7 multipv 1 score cp 33 nodes 7011 pv 5h6h 8e8f 5f4e 7c8e",
+        "info depth 6 seldepth 8 multipv 1 score cp 11 upperbound nodes 10003 pv 5h6h 8e8f"
+      ],
+      "bestmove": "bestmove 5h6h ponder 8e8f"
+    },
+    {
+      "idx": 21183,
+      "sfen": "sfen ln3kbnl/1r4g2/p1sp1gspp/2p1ppp2/1p5P1/2PPP1P2/PPSG1PS1P/2G5R/LNBK3NL b - 35",
+      "info": [
+        "info depth 1 seldepth 4 multipv 1 score cp 92 nodes 66 pv 3g2h 1c1d",
+        "info depth 2 seldepth 4 multipv 1 score cp 97 nodes 112 pv 4g4f 1c1d",
+        "info depth 3 seldepth 6 multipv 1 score cp 77 nodes 676 pv 6i5i 8b8d",
+        "info depth 4 seldepth 6 multipv 1 score cp -32 upperbound nodes 10002 pv 6i5i 1c1d"
+      ],
+      "bestmove": "bestmove 6i5i ponder 1c1d"
+    },
+    {
+      "idx": 21383,
+      "sfen": "sfen ln3k1nl/1r1sgsg2/p6p1/2p1ppP1p/3p3P1/2P1PS2P/PPNS1P3/2G4R1/L3KG1NL w B2Pbp 38",
+      "info": [
+        "info depth 1 seldepth 5 multipv 1 score cp 132 nodes 194 pv B*4c 7g6e 4c3d",
+        "info depth 2 seldepth 4 multipv 1 score cp 58 upperbound nodes 10011 pv B*4c 5i4h"
+      ],
+      "bestmove": "bestmove B*4c ponder 5i4h"
+    },
+    {
+      "idx": 21583,
+      "sfen": "sfen ln1g1k1nl/6gs1/1p1spp3/p2p2R1p/2r6/P1pP4P/1P2PPP2/2GS1S3/LN1K1G1NL b B3Pbp 33",
+      "info": [
+        "info depth 1 seldepth 9 multipv 1 score cp 170 nodes 218 pv B*2g 1d1e 2g6c+ 4a3a",
+        "info depth 2 seldepth 10 multipv 1 score cp 74 nodes 8904 pv B*2g 4c4d 2g6c+ 4a3a 6c5c 3a4a 3d4d 4a5a 4d6d",
+        "info depth 3 seldepth 10 multipv 1 score cp 88 upperbound nodes 10008 pv B*2g 4c4d"
+      ],
+      "bestmove": "bestmove B*2g ponder 4c4d"
+    },
+    {
+      "idx": 21783,
+      "sfen": "sfen ln1gs4/1r1k2gbl/2pp1pnpp/p2sp1p2/1PP6/7R1/P1BPPPPPP/1S1G1K3/LN3GSNL b P 33",
+      "info": [
+        "info depth 1 seldepth 3 multipv 1 score cp 173 nodes 49 pv 2f1f 6d7e",
+        "info depth 2 seldepth 3 multipv 1 score cp 173 nodes 178 pv 2f1f 6d7e",
+        "info depth 3 seldepth 6 multipv 1 score cp 58 nodes 4815 pv 6h5h 8b8e",
+        "info depth 4 seldepth 16 multipv 1 score cp 8 nodes 8899 pv 7g3c+ 5d5e 3c3b 8b8e 2f2c+ 8e8h+ 2c1b 8h8i 1b2b 8i9i 2b1c 9i9g 3b4c",
+        "info depth 5 seldepth 14 multipv 1 score cp 11 upperbound nodes 10010 pv 7g3c+ 5d5e"
+      ],
+      "bestmove": "bestmove 7g3c+ ponder 5d5e"
+    }
+  ]
+}

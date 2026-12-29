@@ -15,7 +15,7 @@ fn drive(input: &str) -> String {
 fn full_usi_to_usiok_golden() {
     let out = drive("usi\nquit\n");
     let expected = "\
-id name Attic 9.96git\n\
+id name Attic 9.96.1\n\
 id author Kei Ishida <ishida.kei@gmail.com>\n\
 option name USI_Hash type spin default 1024 min 1 max 33554432\n\
 option name Threads type spin default 4 min 1 max 1024\n\
@@ -65,6 +65,40 @@ usiok\n";
             attic_search::FV_SCALE_DEFAULT
         ),
     );
+    // p2shogi v9 declares its own book off and adds its own options (see
+    // `p2_declarations`); the golden is the YaneuraOu list.
+    if cfg!(feature = "p2nnue") {
+        return;
+    }
+    // Rijin's build ships its release defaults: every logical core, resign at 3000, and its
+    // own options last.
+    let expected = if cfg!(feature = "yo10") {
+        expected.replace("Attic 9.96.1", "Attic 10.00beta")
+    } else if cfg!(feature = "rijin") {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        expected
+            .replace(
+                "option name Threads type spin default 4 ",
+                &format!("option name Threads type spin default {cores} "),
+            )
+            .replace(
+                "option name ResignValue type spin default 99999 ",
+                "option name ResignValue type spin default 3000 ",
+            )
+            .replace(
+                "usiok\n",
+                "option name QuietDecay type check default true\n\
+option name QuietDecayStart type spin default 16 min 0 max 1000\n\
+option name QuietDecayEnd type spin default 24 min 1 max 1001\n\
+option name QuietDecayBucket type spin default 4 min 1 max 1000\n\
+option name OpeningTimeRatio type spin default 40 min 1 max 100\n\
+option name OpeningTimePly type spin default 30 min 0 max 1000\n\
+option name OpeningTimeEval type spin default 100 min 0 max 100000\n\
+usiok\n",
+            )
+    } else {
+        expected
+    };
     assert_eq!(out, expected);
 }
 
@@ -125,7 +159,11 @@ fn oversized_line_emits_command_too_long() {
 #[cfg_attr(miri, ignore)]
 fn full_handshake_then_setoption_then_quit() {
     let out = drive("usi\nsetoption name USI_Hash value 256\nisready\nquit\n");
-    assert!(out.starts_with("id name Attic 9.96git\n"));
+    assert!(out.starts_with(if cfg!(feature = "yo10") {
+        "id name Attic 10.00beta\n"
+    } else {
+        "id name Attic 9.96.1\n"
+    }));
     assert!(out.contains("usiok\n"));
     assert!(!out.contains("rejected"));
     // The default `EvalDir` has no `nn.bin` for a network shape; a hand-crafted
